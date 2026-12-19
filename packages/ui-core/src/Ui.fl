@@ -1,0 +1,14 @@
+/// Portable MVU UI core for Flick.
+/// Exposes the core MVU primitives, host-neutral node vocabulary, per-root
+/// message log and in-memory test host.
+module Ui exposing (
+  module Ui.Core,
+  module Ui.Node,
+  module Ui.Log,
+  module Ui.Host,
+)
+
+import Ui.Core
+import Ui.Node
+import Ui.Log
+import Ui.Host

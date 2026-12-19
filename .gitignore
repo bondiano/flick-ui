@@ -1,0 +1,14 @@
+# Build outputs and compiler caches
+dist/
+**/.flick/*
+!**/.flick/plugin-snapshots/
+
+# JS runtime packages
+node_modules/
+
+# Future Rust / Lean artifacts
+target/
+.lake/
+
+# OS metadata
+.DS_Store

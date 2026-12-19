@@ -1,2 +1,37 @@
 # flick-ui
-UI for Flick: MVU runtime, desktop host and native UI targets built on the generic ui {} block
+
+Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop VM host, and native UI targets for [Flick](https://github.com/bondiano/flick-lang), built over Flick's generic `ui {}` block ([flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)).
+
+## Goals
+
+`flick-ui` implements the MVU architecture defined in the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md) with one pure Flick core shared across the VM, JS (`rt`), and Go backends, keeping only host operations in platform code:
+
+- **MVU core (`packages/ui-core`, [#8](https://github.com/bondiano/flick-ui/issues/8)):** per-component MVU loops, pure `update` and handlers, command concurrency policies, keyed subscriptions, effect-row stores, per-root message log, node-operation host interface, and an in-memory test host.
+- **Testing & replay ([#9](https://github.com/bondiano/flick-ui/issues/9)):** Story, Scene, Play, and deterministic session replay integrated with `flick test`.
+- **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** headless accessible `ui-kit`, typed router, and derived forms.
+- **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus `flick dev` time-travel devtools and loopback MCP server.
+- **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7)):** native desktop VM runner and renderer (`zgui`/GPUI), Wasm plugin sample, 120 fps frame-time harness, and the Flick Desk reference application.
+- **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
+
+## Repository layout
+
+| Path | Role |
+| - | - |
+| [`flick.toml`](./flick.toml) | Flick workspace root and canonical `[scripts]` |
+| [`packages/ui-core/`](./packages/ui-core/) | Portable MVU core (`Ui.*`) and in-memory test host |
+| [`docs/architecture.md`](./docs/architecture.md) | Architecture contracts, `flick-lang` boundary, and roadmap (`#1`–`#16`) |
+| [`docs/agents/validation.md`](./docs/agents/validation.md) | Behavioral validation matrix for all tracks |
+| [`AGENTS.md`](./AGENTS.md) | Instructions and invariants for coding agents |
+| [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Toolchain setup, workflow, and PR checklist |
+| [`justfile`](./justfile) | Multi-target verification and development recipes |
+
+## Quick start
+
+```sh
+just setup     # install Flick std and JS runtime dependencies
+just check     # format check + strict type/lint check (--warnings-as-errors)
+just test      # run tests on VM (Engine native, --native off, Reference), JS (rt) and Go
+just ci        # full gate: lint + build (VM, JS) + test (VM, JS, Go)
+```
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for pinned toolchain versions and [docs/architecture.md](./docs/architecture.md) for the roadmap.

@@ -1,0 +1,99 @@
+module Ui.CounterTest
+
+import Test exposing (expect, to)
+import Ui.Core exposing (Program, format_path, root_path, stay, with_cmd)
+import Ui.Host as Host exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node exposing (DefaultAction(..), EventSnapshot(..), Node, button, on_click, stack, text)
+
+type alias CounterModel = { count : Int }
+
+type CounterMsg = Increment | ResetLater
+  deriving Eq, Show
+
+type CounterCmd = ScheduleReset
+  deriving Eq, Show
+
+counter_program : Program CounterModel CounterMsg (Node CounterMsg) CounterCmd
+let counter_program = {
+  name = "Counter"
+  init = { count = 0 }
+  update = fun model msg ->
+    match msg with
+    | Increment -> stay { count = model.count + 1 }
+    | ResetLater -> with_cmd { count = 0 } ScheduleReset
+  view = fun model ->
+    stack [
+      text (show model.count),
+      button [on_click Increment] [text "+1"],
+    ]
+}
+
+suite "counter acceptance baseline" {
+  test "mount sends no message, click updates one text hole, close revokes bindings" {
+    let root = Host.mount counter_program
+    expect (Host.texts root) |> to.equal ["0", "+1"]
+    expect (Log.length (Host.log root)) |> to.equal 0
+    expect (Host.binding_ids root) |> to.equal [BindingId 0]
+    let mounted_stats = Host.stats root
+    expect mounted_stats.live_bindings |> to.equal 1
+    expect mounted_stats.commits |> to.equal 1
+    expect mounted_stats.text_updates |> to.equal 0
+
+    let action = Host.dispatch root (BindingId 0) ClickEvent
+    expect action |> to.equal AllowDefault
+    expect (Host.texts root) |> to.equal ["1", "+1"]
+    expect (Host.model root) |> to.equal { count = 1 }
+    expect (Log.length (Host.log root)) |> to.equal 1
+    let clicked_stats = Host.stats root
+    expect clicked_stats.live_bindings |> to.equal 1
+    expect clicked_stats.commits |> to.equal 2
+    expect clicked_stats.text_updates |> to.equal 1
+
+    Host.close root
+    let closed_stats = Host.stats root
+    expect closed_stats.live_bindings |> to.equal 0
+    expect closed_stats.live_nodes |> to.equal 0
+    expect (Host.binding_ids root) |> to.equal []
+
+    let ops_after_close = List.length (Host.ops root)
+    Host.close root
+    expect (List.length (Host.ops root)) |> to.equal ops_after_close
+
+    let late_action = Host.dispatch root (BindingId 0) ClickEvent
+    expect late_action |> to.equal AllowDefault
+    expect (Host.model root) |> to.equal { count = 1 }
+    expect (Log.length (Host.log root)) |> to.equal 1
+  }
+
+  test "unknown binding sends no message and returns AllowDefault" {
+    let root = Host.mount counter_program
+    let action = Host.dispatch root (BindingId 99) ClickEvent
+    expect action |> to.equal AllowDefault
+    expect (Host.model root) |> to.equal { count = 0 }
+    expect (Log.length (Host.log root)) |> to.equal 0
+    Host.close root
+  }
+
+  test "replaying a recorded log reproduces final model and started commands" {
+    let root = Host.mount counter_program
+    let _ = Host.dispatch root (BindingId 0) ClickEvent
+    let _ = Host.dispatch root (BindingId 0) ClickEvent
+    let recorded = Host.log root
+    let with_reset =
+      Log.record
+        {
+          path = root_path "Counter"
+          source = Log.FromHandler
+          msg = ResetLater
+          commands = [ScheduleReset]
+        }
+        recorded
+    let (replayed_model, replayed_cmds) =
+      Log.replay counter_program.update counter_program.init with_reset
+    expect replayed_model |> to.equal { count = 0 }
+    expect replayed_cmds |> to.equal [ScheduleReset]
+    expect (format_path (root_path "Counter")) |> to.equal "Counter"
+    Host.close root
+  }
+}

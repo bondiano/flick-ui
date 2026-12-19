@@ -1,0 +1,132 @@
+/// Host-neutral portable element vocabulary and pure event bindings.
+module Ui.Node exposing (
+  ElementKind(..),
+  EventKind(..),
+  EventSnapshot(..),
+  DefaultAction(..),
+  Attr,
+  EventBinding,
+  ElementSpec,
+  Node(..),
+  empty,
+  text,
+  fragment,
+  element,
+  keyed,
+  on_click,
+  on_input,
+  stack,
+  row,
+  button,
+  input,
+)
+
+/// Portable element kinds shared across DOM, terminal, desktop and test hosts.
+type ElementKind = Stack | Row | ListNode | Button | Input | Image | Link | Scroll
+  deriving Eq, Show
+
+/// Portable host event kinds.
+type EventKind = Click | InputChanged | Submit
+  deriving Eq, Show
+
+/// Immutable event payload copied by the host before dispatching to Flick.
+type EventSnapshot = ClickEvent | InputEvent String | SubmitEvent
+  deriving Eq, Show
+
+/// Synchronous default-action decision returned by event dispatch.
+type DefaultAction = AllowDefault | PreventDefault
+  deriving Eq, Show
+
+/// Typed element attribute pair.
+type alias Attr = { name : String; value : String }
+
+/// Pure event binding: turns a host snapshot into a message without effects.
+type alias EventBinding msg = {
+  event : EventKind
+  to_msg : EventSnapshot -> Option msg
+  prevent_default : EventSnapshot -> DefaultAction
+}
+
+/// Description of one portable element node.
+type alias ElementSpec msg = {
+  tag : ElementKind
+  key : Option String
+  attrs : List Attr
+  events : List (EventBinding msg)
+  children : List (Node msg)
+}
+
+/// Host-neutral UI tree produced by a pure view.
+type Node msg = Empty | Text String | Element (ElementSpec msg) | Fragment (List (Node msg))
+
+/// An empty node producing no host elements.
+empty : Node msg
+let empty = Empty
+
+/// Escaped text node.
+text : String -> Node msg
+let text = Text
+
+/// Groups sibling nodes without introducing a wrapper element.
+fragment : List (Node msg) -> Node msg
+let fragment = Fragment
+
+/// Constructs a portable element node with attributes, events and children.
+element : ElementKind -> List Attr -> List (EventBinding msg) -> List (Node msg) -> Node msg
+let element tag attrs events children =
+  Element { tag = tag; key = None; attrs = attrs; events = events; children = children }
+
+/// Attaches a stable identity key to an element node.
+keyed : String -> Node msg -> Node msg
+let keyed key = fun
+  | Element spec -> Element { ...spec; key = Some key }
+  | Empty -> Empty
+  | Text value -> Text value
+  | Fragment children -> Fragment children
+
+always_allow : EventSnapshot -> DefaultAction
+let always_allow _ = AllowDefault
+
+click_mapper : msg -> EventSnapshot -> Option msg
+let click_mapper msg = fun
+  | ClickEvent -> Some msg
+  | InputEvent _ -> None
+  | SubmitEvent -> None
+
+input_mapper : (String -> msg) -> EventSnapshot -> Option msg
+let input_mapper to_msg = fun
+  | InputEvent value -> Some (to_msg value)
+  | ClickEvent -> None
+  | SubmitEvent -> None
+
+/// Pure click binding returning `msg` on a click event.
+on_click : msg -> EventBinding msg
+let on_click msg = {
+  event = Click
+  to_msg = click_mapper msg
+  prevent_default = always_allow
+}
+
+/// Pure input binding mapping typed text into a message.
+on_input : (String -> msg) -> EventBinding msg
+let on_input to_msg = {
+  event = InputChanged
+  to_msg = input_mapper to_msg
+  prevent_default = always_allow
+}
+
+/// Vertical stack container.
+stack : List (Node msg) -> Node msg
+let stack = element Stack [] []
+
+/// Horizontal row container.
+row : List (Node msg) -> Node msg
+let row = element Row [] []
+
+/// Interactive button element.
+button : List (EventBinding msg) -> List (Node msg) -> Node msg
+let button = element Button []
+
+/// Controlled text input element.
+input : String -> List (EventBinding msg) -> Node msg
+let input value events = element Input [{ name = "value"; value = value }] events []

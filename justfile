@@ -1,0 +1,65 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Pin std resolution to flick.lock even if `flick` was installed from a moving
+# local flick-lang checkout. Override with `FLICK_NO_CHECKOUT_STD=0` when
+# intentionally co-developing against a matching local flick-lang checkout.
+export FLICK_NO_CHECKOUT_STD := env("FLICK_NO_CHECKOUT_STD", "1")
+
+default:
+    @just --list
+
+# Install locked Flick packages and JS runtime dependencies.
+setup:
+    flick install --locked
+    pnpm --dir packages/ui-core install --frozen-lockfile
+
+# Check installed toolchains for VM, JS, and Go targets.
+doctor:
+    flick doctor --project packages/ui-core --target vm
+    flick doctor --project packages/ui-core --target js
+    flick doctor --project packages/ui-core --target go
+
+# Format all Flick sources in place.
+fix:
+    flick fmt
+
+# Verify formatting without modifying files.
+fmt-check:
+    flick fmt --check
+
+# Format check and strict type/lint check across the workspace.
+check: fmt-check
+    flick check --warnings-as-errors
+
+# Build library artifacts for targets that support library builds.
+build:
+    flick build --target vm --warnings-as-errors
+    flick build --target js --warnings-as-errors
+
+# Run tests on all three Flick VM execution tiers.
+test-vm:
+    flick test --target vm --forbid-only --warnings-as-errors
+    flick test --target vm --native off --forbid-only --warnings-as-errors
+    flick test --target vm --vm-tier reference --forbid-only --warnings-as-errors
+
+# Run tests on JavaScript using Flick's own `rt` runtime (no React, no Effect).
+test-js:
+    flick test --target js --forbid-only --warnings-as-errors
+
+# Run tests compiled to native Go.
+test-go:
+    flick test --target go --forbid-only --warnings-as-errors
+
+# Run tests on VM, JS, and Go.
+test: test-vm test-js test-go
+
+# Generate local stdlib Markdown reference for the pinned Flick compiler.
+std-docs:
+    flick doc --std --out-dir .flick/std-docs
+
+# Remove workspace build artifacts.
+clean:
+    flick clean
+
+# Full local and CI gate.
+ci: check build test

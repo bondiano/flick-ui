@@ -1,0 +1,27 @@
+schema-version = 1
+
+# flick-ui workspace: portable MVU UI core, test harnesses, headless ui-kit,
+# router/forms and example apps. Member packages grow under `packages/` and
+# `examples/`; commands at the root run across every member in dependency order.
+[workspace]
+members = ["packages/ui-core"]
+
+[scripts]
+fix = "flick fmt"
+lint = [
+  "flick fmt --check",
+  "flick check --warnings-as-errors",
+]
+build = [
+  "flick build --target vm --warnings-as-errors",
+  "flick build --target js --warnings-as-errors",
+]
+test-vm = [
+  "flick test --target vm --forbid-only --warnings-as-errors",
+  "flick test --target vm --native off --forbid-only --warnings-as-errors",
+  "flick test --target vm --vm-tier reference --forbid-only --warnings-as-errors",
+]
+test-js = "flick test --target js --forbid-only --warnings-as-errors"
+test-go = "flick test --target go --forbid-only --warnings-as-errors"
+test = ["@test-vm", "@test-js", "@test-go"]
+ci = ["@lint", "@build", "@test"]

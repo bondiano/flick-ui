@@ -1,0 +1,8 @@
+# Written by `flick install`; do not edit it by hand.
+version = 1
+
+[[package]]
+name = "std"
+version = "0.4.0"
+source = "git+https://github.com/bondiano/flick-lang?tag=std-v0.4.0&subdir=packages/std#0ee625f798c19b1f82dc078fc5f278df90a5c0ad"
+checksum = "sha256:95b82dd2165a3c5b36d6e02ce0eabc2a47c317ba30a1b5adbad3cc5a8306a46c"
