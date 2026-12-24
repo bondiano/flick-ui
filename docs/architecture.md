@@ -26,7 +26,7 @@ See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)
 | Issue | Boundary | Verification |
 | - | - | - |
 | [#17](https://github.com/bondiano/flick-ui/issues/17) (formerly flick-lang#476) | DOM, server markup, state and adoption in `packages/ui-web/` | [DOM and HTML](https://github.com/bondiano/flick-ui/issues/20), [recovery](https://github.com/bondiano/flick-ui/issues/21), [streaming](https://github.com/bondiano/flick-ui/issues/22), [compiled holes](https://github.com/bondiano/flick-ui/issues/23) |
-| [#18](https://github.com/bondiano/flick-ui/issues/18) | Go server rendering with the shared Flick writer | Cross-target HTML, browser consumption, HTTP cancellation |
+| [#18](https://github.com/bondiano/flick-ui/issues/18) | Go server rendering with the shared Flick writer | Two-root HTML, browser consumption and HTTP/1.1 disconnect checks in `just test-web` |
 | [#19](https://github.com/bondiano/flick-ui/issues/19) | Terminal renderer | Pseudo-terminal input, resize, release |
 
 The browser host receives a portable view from Flick. `Ui.Web` projects elements and event handlers. `Ui.Html` writes escaped HTML and supplies the attribute checks used by both hosts. Server HTTP routing, identity and API handlers stay with Void. Each request owns its snapshot. A server must project only public data into it.

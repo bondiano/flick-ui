@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { runBrowser } from './driver.mjs';
 import * as Root from '../dist/Ui/Web/Root.js';
 import { app } from '../dist/Ui/WebExample.js';
-import { renderRoot, streamRoot } from '../js/server.mjs';
+import { renderRoot, responseStream, streamRoot } from '../js/server.mjs';
 
 const model = count => ({ ...app.init, count });
 const injection = '</script><img src=x onerror=alert(1)>';
@@ -55,6 +55,64 @@ test('Chromium runs the compiled Flick application against real server markup', 
     'run', '--target', 'go', '--warnings-as-errors', '--offline', '--quiet',
   ], { cwd: new URL('fixtures/go/', root), timeout: 120000 });
   const goMarkup = pageHtml.trimEnd();
-  assert.equal(goMarkup, renderRoot(Root, app, 'B', model(9)));
-  await runBrowser(t, root, renderRoot(Root, app, 'A', model(5)) + goMarkup);
+  const expected = renderRoot(Root, app, 'A', model(5)) + '\n' + renderRoot(Root, app, 'B', model(9));
+  assert.equal(goMarkup, expected);
+  await runBrowser(t, root, goMarkup);
+});
+
+test('two requests load independent snapshots and close their own scopes', async () => {
+  const events = [];
+  const reader = (count, application) => responseStream(Root, application, 'same-id', async signal => {
+    signal.addEventListener('abort', () => events.push(count));
+    return model(count);
+  }).getReader();
+  const cancelled = reader(5, { ...app, view: assert.fail });
+  const healthy = reader(9, app);
+  const text = async output => new TextDecoder().decode((await output.read()).value);
+  const [a, b] = await Promise.all([text(cancelled), text(healthy)]);
+  assert.match(a, /data-ui-state="same-id"/);
+  assert.notEqual(a, b);
+  assert.deepEqual(events, []);
+  await cancelled.cancel();
+  await cancelled.cancel();
+  assert.deepEqual(events, [5]);
+  assert.equal(b + await text(healthy), renderRoot(Root, app, 'same-id', model(9)));
+  assert.equal((await healthy.read()).done, true);
+  assert.deepEqual(events, [5, 9]);
+});
+
+test('abort interrupts a pending load and late data never renders', async () => {
+  const request = new AbortController();
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let released = 0;
+  let views = 0;
+  const application = { ...app, view: state => { views++; return app.view(state); } };
+  const stream = responseStream(Root, application, 'A', signal => {
+    signal.addEventListener('abort', () => released++);
+    started.resolve();
+    return pending.promise;
+  }, request.signal);
+  const result = new Response(stream).text();
+  await started.promise;
+  request.abort(new Error('disconnected'));
+  await assert.rejects(result, /disconnected/);
+  assert.equal(released, 1);
+  pending.resolve(model(7));
+  await pending.promise;
+  assert.equal(views, 0);
+  assert.equal(released, 1);
+});
+
+test('failed and already aborted requests release resources and do not write HTML', async () => {
+  let released = 0;
+  const failed = responseStream(Root, app, 'A', signal => {
+    signal.addEventListener('abort', () => released++);
+    throw new Error('load failed');
+  });
+  await assert.rejects(new Response(failed).text(), /load failed/);
+  assert.equal(released, 1);
+  const aborted = AbortSignal.abort(new Error('closed'));
+  const early = responseStream(Root, app, 'A', assert.fail, aborted);
+  await assert.rejects(early.getReader().read(), /closed/);
 });

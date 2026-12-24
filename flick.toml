@@ -24,5 +24,5 @@ test-vm = [
 test-js = "flick test --target js --forbid-only --warnings-as-errors"
 test-go = "flick test --target go --forbid-only --warnings-as-errors"
 test = ["@test-vm", "@test-js", "@test-go"]
-test-web = "node --test packages/ui-web/test/web.test.mjs packages/ui-router/test/router.test.mjs"
+test-web = "node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs"
 ci = ["@lint", "@build", "@test", "@test-web"]
