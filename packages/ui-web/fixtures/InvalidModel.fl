@@ -1,0 +1,17 @@
+module InvalidModel exposing (app)
+
+import Ui.Web as Web
+import Ui.Node as N
+import Ui.Core as Core
+
+type alias Model = { callback : Int -> Int }
+  deriving Schema
+
+app : Web.Application Model Unit Unit
+let app =
+  Web.application Model.schema {
+    name = "Invalid"
+    init = { callback = identity }
+    view = fun _ -> N.empty
+    update = fun model _ -> Core.stay model
+  }

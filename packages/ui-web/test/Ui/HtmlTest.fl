@@ -1,0 +1,59 @@
+module Ui.HtmlTest
+
+import Test exposing (expect, to)
+import Ui.Html as Html
+import Ui.Node as N
+
+example : N.Node Unit
+let example =
+  N.stack [
+    N.text "5 < 10 & 7 > 6",
+    N.keyed "a\"b" (N.button [N.on_click ()] [N.text "it's \"ok\""]),
+    N.fragment [N.empty, N.input "a&b" []],
+  ]
+
+attribute : String -> String -> N.Attr
+let attribute name value = { name = name; value = value }
+
+suite "portable web markup" {
+  test "JS, Go and VM emit the same escaped keyed tree without event code" {
+    let output =
+      "<div data-ui=\"stack\">5 &lt; 10 &amp; 7 &gt; 6"
+        ++ "<button data-ui-key=\"a&quot;b\">it&#39;s &quot;ok&quot;</button>"
+        ++ "<input value=\"a&amp;b\"></div>"
+    expect (Html.render example) |> to.equal (Ok output)
+  }
+
+  test "render rejects unsafe names, URL schemes, duplicate names and void children" {
+    let invalid = [
+      attribute "onclick" "run()",
+      attribute "style" "display:none",
+      attribute "data-ui-key" "overridden",
+      attribute "data-x y" "x",
+      attribute "srcdoc" "x",
+      attribute "href" " JavaScript:alert(1)",
+      attribute "href" "jav\nascript:alert(1)",
+      attribute "src" "//host",
+      attribute "href" "/\\host",
+    ]
+    let rejects = fun attr -> Result.is_err (Html.validate "a" [attr] false)
+    expect (List.all rejects invalid) |> to.equal true
+    let title = attribute "title" "x"
+    expect (Result.is_err (Html.validate "div" [title, title] false)) |> to.equal true
+    expect (Result.is_err (Html.validate "img" [] true)) |> to.equal true
+    expect (Result.is_err (Html.validate "input" [] true)) |> to.equal true
+  }
+
+  test "relative links, https, accessibility and data attributes remain usable" {
+    let attrs = [attribute "href" "/notes?q=1&x=2", attribute "aria-label" "a", attribute "data-id" "b"]
+    expect (Html.validate "a" attrs false) |> to.equal (Ok ())
+    expect (Html.validate "a" [attribute "href" "https://example.org"] false) |> to.equal (Ok ())
+  }
+
+  test "duplicate sibling keys fail even inside a fragment" {
+    let item = N.keyed "same" (N.button [N.on_click ()] [])
+    expect (Result.is_err (Html.render (N.stack [item, N.fragment [item]]))) |> to.equal true
+    expect (Result.is_err (Html.render (N.fragment [item, item]))) |> to.equal true
+    expect (Result.is_ok (Html.render (N.row [N.stack [item], N.stack [item]]))) |> to.equal true
+  }
+}

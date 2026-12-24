@@ -4,10 +4,10 @@
 
 ## Boundary with `bondiano/flick-lang`
 
-Per the architecture decision in [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385) (2026-12-16) and the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md):
+See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385) and the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md):
 
-- **`bondiano/flick-lang`** owns the compiler-neutral generic `ui {}` block, template-with-holes compilation, the generic host interface, and base hosts (DOM with SSR/hydration, terminal, Go server HTML).
-- **`bondiano/flick-ui`** owns the MVU architecture built on top: components, stores, commands, subscriptions, message logging, Story/Scene/Play/Replay testing, formal model and Lean proofs, headless `ui-kit`, router and forms, devtools/MCP, desktop VM host and Flick Desk, 120 fps VM frame budgets, and native SwiftUI/Compose codegen and bridges.
+- **`bondiano/flick-lang`** owns generic plugin APIs, checking and the portable interface for `ui {}`. Existing applications stay on the shipped UI until the coordinated migration in #14.
+- **`bondiano/flick-ui`** owns DOM, SSR, hydration, Go HTML, terminal rendering and the MVU architecture, including components, stores, commands, subscriptions, message logging, Story/Scene/Play/Replay testing, formal model and Lean proofs, headless `ui-kit`, router and forms, devtools/MCP, desktop VM host and Flick Desk, 120 fps VM frame budgets, and native SwiftUI/Compose codegen and bridges.
 
 `flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`.
 
@@ -21,7 +21,17 @@ Per the architecture decision in [bondiano/flick-lang#385](https://github.com/bo
 6. **Message log and replay determinism:** one message log per root records `(seq, path, source, msg, commands)` without copying Models. Folding `update` over the log from the initial snapshot recomputes the exact Model and command starts without executing effects.
 7. **Native targets (messages in, snapshots out):** SwiftUI and Compose consume checked UI facts; the native Flick core owns Models and commands and publishes versioned snapshots across the ABI/JNI boundary.
 
-## Roadmap (issues `#1`–`#16`)
+## Concrete hosts
+
+| Issue | Boundary | Verification |
+| - | - | - |
+| [#17](https://github.com/bondiano/flick-ui/issues/17) (formerly flick-lang#476) | DOM, server markup, state and adoption in `packages/ui-web/` | [DOM and HTML](https://github.com/bondiano/flick-ui/issues/20), [recovery](https://github.com/bondiano/flick-ui/issues/21), [streaming](https://github.com/bondiano/flick-ui/issues/22), [compiled holes](https://github.com/bondiano/flick-ui/issues/23) |
+| [#18](https://github.com/bondiano/flick-ui/issues/18) | Go server rendering with the shared Flick writer | Cross-target HTML, browser consumption, HTTP cancellation |
+| [#19](https://github.com/bondiano/flick-ui/issues/19) | Terminal renderer | Pseudo-terminal input, resize, release |
+
+The browser host receives a portable view from Flick. `Ui.Web` projects elements and event handlers. `Ui.Html` writes escaped HTML and supplies the attribute checks used by both hosts. Server HTTP routing, identity and API handlers stay with Void. Each request owns its snapshot. A server must project only public data into it.
+
+## Roadmap
 
 ### Track 1: Portable MVU core & testing
 

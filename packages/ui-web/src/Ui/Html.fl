@@ -1,0 +1,108 @@
+/// Portable HTML writer. The DOM host checks the same attributes before attach.
+module Ui.Html exposing (render, validate)
+
+import Ui.Node exposing (Attr, Node)
+import Ui.Web as Web
+
+escape : String -> String
+let escape value =
+  value
+  |> String.replace_all "&" "&amp;"
+  |> String.replace_all "<" "&lt;"
+  |> String.replace_all ">" "&gt;"
+  |> String.replace_all "\"" "&quot;"
+  |> String.replace_all "'" "&#39;"
+
+name_char : String -> Bool
+let name_char = String.contains _ "abcdefghijklmnopqrstuvwxyz0123456789_-"
+
+extension : String -> Bool
+let extension name =
+  (String.starts_with "aria-" name || String.starts_with "data-" name)
+    && String.length name > 5
+    && not (List.contains name ["data-ui", "data-ui-key"])
+    && List.all name_char (String.chars name)
+
+known : String -> Bool
+let known name =
+  List.contains name [
+    "id", "class", "role", "title", "lang", "dir", "hidden", "tabindex", "type", "name", "value",
+    "disabled", "checked", "readonly", "required", "autocomplete", "placeholder", "maxlength",
+    "min", "max", "step", "href", "rel", "src", "alt", "width", "height", "loading",
+  ]
+    || extension name
+
+url_char : String -> Bool
+let url_char char =
+  match String.char_code_at 0 char with
+  | None -> false
+  | Some code -> code > 32 && code != 127 && char != "\\"
+
+safe_url : String -> Bool
+let safe_url value =
+  let lower = String.to_lower value
+  let allowed =
+    String.starts_with "https://" lower
+      || String.starts_with "http://" lower
+      || not (String.contains ":" value)
+  allowed && not (String.starts_with "//" value) && List.all url_char (String.chars value)
+
+safe_attr : Attr -> Bool
+let safe_attr attr =
+  known attr.name && (not (List.contains attr.name ["href", "src"]) || safe_url attr.value)
+
+unique : List String -> Bool
+let unique names = List.length names == List.length (List.dedupe names)
+
+is_void : String -> Bool
+let is_void tag = tag == "input" || tag == "img"
+
+/// Reject the whole element on an invalid attribute. The host can abandon a
+/// failed attachment before publishing any event handlers.
+validate : String -> List Attr -> Bool -> Result String Unit
+let validate tag attrs has_children =
+  if not (List.contains tag ["div", "button", "input", "img", "a", "ul"]) then
+    Err "unknown portable element"
+  else if is_void tag && has_children then
+    Err "void element with children"
+  else if not (List.all safe_attr attrs) then
+    Err "unsafe web attribute"
+  else if unique (List.map .name attrs) then
+    Ok ()
+  else
+    Err "duplicate attribute"
+
+type alias Part = { key : Option String; markup : Result String String }
+
+siblings : List Part -> Result String String
+let siblings parts =
+  if unique (List.filter_map .key parts) then
+    Result.all (List.map .markup parts) |> Result.map (String.join "")
+  else
+    Err "duplicate sibling key"
+
+attribute : Attr -> String
+let attribute attr = " " ++ attr.name ++ "=\"" ++ escape attr.value ++ "\""
+
+markup : Web.Element msg Part -> Result String String
+let markup node =
+  match validate node.tag node.attrs (not (List.is_empty node.children)) with
+  | Err reason -> Err reason
+  | Ok () ->
+    let attrs = List.append node.generated node.attrs
+    let start = "<" ++ node.tag ++ String.join "" (List.map attribute attrs) ++ ">"
+    if is_void node.tag then
+      Ok start
+    else
+      siblings node.children |> Result.map (start ++ _ ++ "</" ++ node.tag ++ ">")
+
+/// Emit the portable view only. Events and commands never run during SSR.
+render : Node msg -> Result String String
+let render view =
+  Web.project
+    {
+      text = fun value -> { key = None; markup = Ok (escape value) }
+      element = ({ key = _1.key; markup = markup _1 })
+    }
+    view
+  |> siblings

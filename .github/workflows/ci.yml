@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: "24"
           cache: pnpm
-          cache-dependency-path: packages/ui-core/pnpm-lock.yaml
+          cache-dependency-path: packages/*/pnpm-lock.yaml
 
       - name: Install dependencies
         run: just setup
