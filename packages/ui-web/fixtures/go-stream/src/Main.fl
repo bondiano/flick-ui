@@ -1,0 +1,63 @@
+module Main exposing (main)
+
+import Deferred
+import Host
+import Http.Server as Server
+import Http.ServerError
+import Http.ServerRequest exposing (ServerRequest)
+import Http.ServerResponse as Response
+import Platform
+import PubSub
+import Stream
+import Ui.Web.Root as Root
+import Ui.WebExample exposing (app)
+
+type alias Released = Deferred.Deferred {} Unit
+
+/// Replay delivers the markup only once the body owns a live subscription.
+/// With no further publications the response stays open until disconnected.
+handle : Released -> PubSub.PubSub String -> String -> ServerRequest -> Response.ServerResponse
+let handle released hub state _ =
+  let body =
+    Stream.succeed state
+    |> Stream.concat (Stream.from_pubsub hub)
+    |> Stream.ensuring
+      (task {
+        Host.raw_stdout_line "released"
+        ignore (Deferred.succeed () released)
+      })
+  Response.stream_text body { ...Response.defaults; contentType = Some "text/html; charset=utf-8" }
+
+serve : String -> String ->{Host.Console, Async; AppError} Unit
+let serve state markup =
+  let hub : PubSub.PubSub String = PubSub.unbounded { replay = Some 1 }
+  let released : Released = Deferred.make ()
+  ignore (PubSub.publish markup hub)
+  try
+    scope {
+      let server =
+        Server.serve
+          { host = "127.0.0.1"; port = 0; gracefulShutdownTimeout = None }
+          (handle released hub state)
+      Platform.stdout_line (Server.format_address (Server.address server))
+      // Closing the server must not be what wakes the finalizer.
+      Deferred.await_ released
+    }
+    // A leaked subscriber would keep the next publication queued.
+    let published = PubSub.publish "after" hub
+    if published && PubSub.is_empty hub && not (PubSub.is_shutdown hub) then
+      Platform.stdout_line "unsubscribed"
+    else
+      Platform.stdout_line "unexpected subscription state"
+  with
+  | Http.ServerError.ServeError message -> Platform.stdout_line message
+
+main : Unit ->{Host.Console, Async; AppError} Unit
+let main () =
+  let model = { ...app.init; count = 7; query = "a < b" }
+  match Root.state app "live" model with
+  | Err reason -> Platform.stdout_line reason
+  | Ok state ->
+    match Root.markup app "live" model with
+    | Err reason -> Platform.stdout_line reason
+    | Ok markup -> serve state markup

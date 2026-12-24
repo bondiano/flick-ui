@@ -37,6 +37,34 @@ import { renderRoot } from './js/server.mjs';
 const html = renderRoot(Root, app, 'cart', { ...app.init, count: 5 });
 ```
 
+### A streaming HTTP response
+
+For a Fetch handler, pass the request signal and a loader returning the
+public model. The loader receives a separate signal for this response.
+Use it to cancel pending work and release request-owned subscriptions.
+The first read waits for the model and writes its state. The second writes
+the view. Finishing, failing or cancelling the stream ends its scope once.
+
+```js
+import { responseStream } from './js/server.mjs';
+
+export function handle(request) {
+  const body = responseStream(Root, app, 'cart', async signal => {
+    const count = await readCartCount(request, signal);
+    return { ...app.init, count };
+  }, request.signal);
+  return new Response(body, {
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  });
+}
+```
+
+The [Go streaming example](fixtures/go-stream/src/Main.fl) uses the official
+HTTP and stream packages. Its response sends state followed by HTML from a
+live subscription. The [HTTP test](test/go-stream.test.mjs) disconnects
+while that subscription is open. The server waits for the release signal,
+then verifies the subscription is gone.
+
 ## Attach in a browser
 
 Use the modules from the same Flick build as the application. Resolve
@@ -72,7 +100,7 @@ and notify `onRestart`. Late chunks after recovery or close are ignored.
 
 This implementation projects a full view per batch and patches retained
 nodes. Compiled read paths, per-component/store/query snapshots, client-only
-components, async HTTP stream ownership and load measurements remain in
+components, partial updates to nested streams and load measurements remain in
 [#17](https://github.com/bondiano/flick-ui/issues/17) and
 [#18](https://github.com/bondiano/flick-ui/issues/18).
 
@@ -81,17 +109,25 @@ components, async HTTP stream ownership and load measurements remain in
 From the repository root run `just setup` followed by `just ci`.
 `just test-web` invokes a real browser. Set `CHROME_BIN` to a Chrome or
 Chromium executable, or `PLAYWRIGHT_PATH` to an installed Playwright ESM
-entry point. The browser test renders one root through the Go fixture
-offline, compares its bytes with JS output and hydrates both roots.
+entry point. The browser test renders both roots through the Go fixture
+offline, compares the response with JS output and hydrates both roots.
+A forced mismatch replaces only the first root.
 
 ## Сервер на Go
 
-В [примере на Go](fixtures/go/src/Main.fl) вызов
-`Root.render app "B" model` формирует снимок состояния и HTML для одного
-корня. Для поэтапной отправки сначала запишите результат `Root.state`,
+В [примере на Go](fixtures/go/src/Main.fl) вызовы
+`Root.render` формируют снимок состояния и HTML для каждого из двух корней. Для поэтапной отправки сначала запишите результат `Root.state`,
 затем `Root.markup` с той же моделью и идентификатором. В браузере передайте
 контейнер в `mount` с параметром `hydrate: true`. Для каждого корня нужен
 отдельный идентификатор. В модель включайте только данные, доступные
 клиенту. Проверка `just test-web` сравнивает байты Go и JS и запускает
-гидратацию в браузере. Потоковый HTTP с отменой и освобождением подписок
-остаётся в [#18](https://github.com/bondiano/flick-ui/issues/18).
+гидратацию в браузере. [Отдельный HTTP-сервер](fixtures/go-stream/src/Main.fl)
+передаёт состояние и разметку по открытой подписке. Когда клиент обрывает
+соединение, тест проверяет, что финализатор вызван один раз и подписка
+снята.
+
+На JS `responseStream` принимает загрузчик модели и сигнал входящего
+запроса. Для каждой загрузки создаётся отдельный сигнал. Привяжите к нему
+отмену запросов и освобождение ресурсов. Он срабатывает при завершении
+ответа, ошибке загрузки или отключении клиента. Если клиент ушёл до
+получения модели, запоздалый результат не вызывает отрисовку.

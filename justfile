@@ -14,6 +14,7 @@ default:
 # Install locked Flick packages and JS runtime dependencies.
 setup:
     flick install --locked
+    flick install --locked --project packages/ui-web/fixtures/go-stream
     pnpm --dir packages/ui-core install --frozen-lockfile
     pnpm --dir packages/ui-web install --frozen-lockfile
     pnpm --dir packages/ui-router install --frozen-lockfile
@@ -21,6 +22,7 @@ setup:
 # Verify that a populated store satisfies the committed locks without a network.
 install-offline:
     flick install --locked --offline
+    flick install --locked --offline --project packages/ui-web/fixtures/go-stream
 
 # Check installed toolchains for VM, JS, and Go targets.
 doctor:
@@ -72,7 +74,7 @@ clean:
 
 # Verify SSR and hydration against a compiled Flick view in Chromium.
 test-web: build test-go
-    node --test packages/ui-web/test/web.test.mjs packages/ui-router/test/router.test.mjs
+    node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
 
 # Full local and CI gate.
 ci: check build test test-web

@@ -5,8 +5,13 @@ import Platform
 import Ui.Web.Root as Root
 import Ui.WebExample exposing (app)
 
-main : Unit ->{Host.Console; AppError} Unit
-let main () =
-  match Root.render app "B" { ...app.init; count = 9 } with
+write_root : String -> Int ->{Host.Console; AppError} Unit
+let write_root name count =
+  match Root.render app name { ...app.init; count = count } with
   | Ok html -> Platform.stdout_line html
   | Err reason -> Platform.stdout_line reason
+
+main : Unit ->{Host.Console; AppError} Unit
+let main () =
+  write_root "A" 5
+  write_root "B" 9
