@@ -5,6 +5,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # intentionally co-developing against a matching local flick-lang checkout.
 export FLICK_NO_CHECKOUT_STD := env("FLICK_NO_CHECKOUT_STD", "1")
 
+# Keep official release contents isolated from compiler development checkouts.
+export FLICK_STORE := env("FLICK_STORE", justfile_directory() / ".flick" / "store")
+
 default:
     @just --list
 
@@ -12,6 +15,10 @@ default:
 setup:
     flick install --locked
     pnpm --dir packages/ui-core install --frozen-lockfile
+
+# Verify that a populated store satisfies the committed locks without a network.
+install-offline:
+    flick install --locked --offline
 
 # Check installed toolchains for VM, JS, and Go targets.
 doctor:

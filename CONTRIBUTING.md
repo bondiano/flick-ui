@@ -15,11 +15,14 @@ Future tracks will add pinned Rust (for `desktop/`, `#1`–`#5`) and Lean 4 (for
 
 ```sh
 just setup
-just doctor
 just ci
+just doctor
+just install-offline
 ```
 
 `just setup` installs the locked Flick standard library (`flick install --locked` or `flick install`) and the JS runtime dependency (`pnpm --dir packages/ui-core install --frozen-lockfile`).
+
+The first build and test fetch the JS and Go backends pinned in the lockfile. Run `just doctor` after that first run. The recipes use `.flick/store` to isolate the release packages from development checkouts. Set `FLICK_STORE` to reuse a compatible store.
 
 ### Note on `FLICK_NO_CHECKOUT_STD`
 
