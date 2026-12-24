@@ -19,7 +19,7 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Web hosts (#17, #18) | `packages/ui-web/` | Active |
 | Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Planned |
 | Headless accessible `ui-kit` (`#12`) | `packages/ui-kit/` | Planned |
-| Typed router & forms (`#13`) | `packages/ui-router/` | Planned |
+| Typed router & forms (`#13`) | `packages/ui-router/` | Active (explicit field descriptors) |
 | Reference model & Lean proofs (`#10`) | `formal/` | Planned |
 | Desktop VM runner, renderer & Flick Desk (`#1`–`#7`) | `desktop/`, `examples/flick-desk/` | Planned |
 | Native Apple & Android targets (`#15`, `#16`) | `targets/` | Planned |

@@ -1,0 +1,104 @@
+/// A profile editor reachable by typed URL on the server and in the browser.
+module Ui.RouterExample exposing (
+  Page(..),
+  Tab(..),
+  Key(..),
+  Draft,
+  ProfileData,
+  spec,
+  app,
+  request,
+  server,
+  unavailable,
+)
+
+import Checks
+import Ui.Form as Form
+import Ui.Node as N
+import Ui.Router as Router
+import Ui.Web as Web
+import Ui.Web.Root as Root
+
+type Tab = Favorites
+  deriving Eq, Show, Schema
+
+type Page = Home | Profile String (Option Tab) | Search { q : String; page : Option Int }
+  deriving Eq, Show, Schema, Url
+
+request : String -> Router.Model Page
+let request = Router.request Page.url
+
+type Key = Email | Bio
+  deriving Eq, Show, Schema
+
+type alias Draft = { email : String; bio : String }
+  deriving Schema
+
+refined type Address = String where Checks.email
+  deriving Eq, Show, Schema
+
+type alias ProfileData = { email : Address; bio : String }
+  deriving Schema
+
+email : Form.Field Draft Key
+let email = {
+  key = Email
+  name = "email"
+  label = "Email"
+  input_type = "email"
+  read = .email
+  write = ({ ..._2; email = _1 })
+}
+
+bio : Form.Field Draft Key
+let bio = {
+  key = Bio
+  name = "bio"
+  label = "Bio"
+  input_type = "text"
+  read = .bio
+  write = ({ ..._2; bio = _1 })
+}
+
+validate : Draft -> Result (List (Form.Issue Key)) ProfileData
+let validate draft =
+  match Address.parse draft.email with
+  | Err _ -> Err [{ key = Email; message = "Enter a valid email address" }]
+  | Ok address -> Ok { email = address; bio = String.trim draft.bio }
+
+spec : Form.Spec Draft Key ProfileData
+let spec = {
+  initial = { email = ""; bio = "" }
+  fields = [email, bio]
+  validate = validate
+}
+
+unavailable : Int -> Form.Msg Key
+let unavailable attempt =
+  Form.Rejected attempt [{ key = Email; message = "Address already registered" }]
+
+view : Form.Model Draft Key -> N.Node (Form.Msg Key)
+let view model =
+  N.stack [
+    Router.link Page.url Home [N.text "Home"],
+    Router.link Page.url (Profile "ada" (Some Favorites)) [N.text "Favorites"],
+    Form.input "profile" identity model email,
+    Form.input "profile" identity model bio,
+    Form.submit identity model "Save",
+  ]
+
+app : Web.Application (Form.Model Draft Key) (Form.Msg Key) (Form.Submission ProfileData)
+let app =
+  Web.application (Form.Model.schema Draft.schema Key.schema) {
+    name = "Profile"
+    init = Form.init spec
+    update = Form.update spec
+    view = view
+  }
+
+server : String -> Result String String
+let server address =
+  match (request address).page with
+  | Some (Profile name _) ->
+    Root.render app "profile" { ...app.init; draft = { ...spec.initial; bio = name } }
+  | _ -> Err "not found"

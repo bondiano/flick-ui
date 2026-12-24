@@ -1,0 +1,62 @@
+module Ui.FormTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Form as Form
+import Ui.RouterExample exposing (Draft, Key(..), spec, unavailable, server)
+
+edit : Form.Model Draft Key -> Form.Msg Key -> Form.Model Draft Key
+let edit model message = Core.next_model (Form.update spec model message)
+
+suite "typed profile form" {
+  test "touched fields and client validation gate a typed submission" {
+    let empty = Form.init spec
+    expect empty.submitted |> to.equal false
+    expect (Form.field_error empty Email) |> to.equal None
+    let bio = edit empty (Form.Input Bio "  programmer  ")
+    expect bio.touched |> to.equal [Bio]
+    expect (Form.field_error bio Email) |> to.equal None
+    let touched = edit bio (Form.Touch Email)
+    expect (Form.field_error touched Email) |> to.equal (Some "Enter a valid email address")
+    let invalid = Form.update spec bio Form.Submit
+    expect (Core.next_cmds invalid) |> to.equal []
+    let submitted = Core.next_model invalid
+    expect submitted.submitted |> to.equal true
+    expect (Form.field_error submitted Email) |> to.equal (Some "Enter a valid email address")
+    let valid = edit submitted (Form.Input Email "ada@example.org")
+    expect (Form.field_error valid Email) |> to.equal None
+    let sent = Form.update spec valid Form.Submit
+    expect (List.map .payload.bio (Core.next_cmds sent)) |> to.equal ["programmer"]
+    let pending = Core.next_model sent
+    expect pending.pending |> to.equal (Some 1)
+    expect (Core.next_cmds (Form.update spec pending Form.Submit)) |> to.equal []
+    expect (edit pending (Form.Accepted 1)).pending |> to.equal None
+  }
+
+  test "editing, reset and resubmission reject stale server replies" {
+    let ready = edit (Form.init spec) (Form.Input Email "ada@example.org")
+    let pending = edit ready Form.Submit
+    let failed = edit pending (unavailable 1)
+    expect (Form.field_error failed Email) |> to.equal (Some "Address already registered")
+    let changed = edit failed (Form.Input Bio "new")
+    expect (Form.field_error changed Email) |> to.equal (Some "Address already registered")
+    let corrected = edit changed (Form.Input Email "new@example.org")
+    expect (Form.field_error corrected Email) |> to.equal None
+    let again = edit corrected Form.Submit
+    expect again.pending |> to.equal (Some 2)
+    expect (edit again (unavailable 1)) |> to.equal again
+    let modified = edit again (Form.Input Email "ada2@example.org")
+    expect (edit modified (unavailable 2)) |> to.equal modified
+    let reset = edit modified Form.Reset
+    let latest = edit (edit reset (Form.Input Email "ada@example.org")) Form.Submit
+    expect latest.pending |> to.equal (Some 3)
+    expect (edit latest (Form.Accepted 2)) |> to.equal latest
+  }
+
+  test "the server renders the matched route with escaped input" {
+    let body = server "/profile/ada%26bob/favorites" |> Result.with_default ""
+    expect (String.contains "value=\"ada&amp;bob\"" body) |> to.equal true
+    expect (String.contains "aria-labelledby=\"profile-email-label\"" body) |> to.equal true
+    expect (server "/profile/ada/unknown") |> to.equal (Err "not found")
+  }
+}

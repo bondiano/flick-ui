@@ -1,0 +1,36 @@
+schema-version = 1
+
+[package]
+name = "ui-router"
+version = "0.1.0"
+flick = ">=0.4, <0.5"
+
+[project]
+kind = "lib"
+source-dir = "src"
+test-dir = "test"
+
+[dependencies]
+std = "0.4.0"
+ui-core = { path = "../ui-core" }
+ui-web = { path = "../ui-web" }
+
+[build]
+out-dir = "dist"
+profile = "debug"
+target = "vm"
+
+[target.js]
+runtime = "rt"
+
+[tools]
+"flick/go" = ["go"]
+"flick/js" = ["pnpm"]
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4
