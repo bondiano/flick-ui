@@ -52,8 +52,9 @@ just ci        # lint + build + test (same gate as GitHub Actions)
 
 ## Flick 0.4.0 conventions
 
-Each package manifest enforces strict lint settings (`--warnings-as-errors`, `short-functions = "require"`, `provider-lists = "require"`, `no-let-assert = true`, `max-function-lines = 60`, `max-nesting = 4`, `max-complexity = 10`, `max-params = 4`):
+Each package manifest enforces strict lint settings (`--warnings-as-errors`, `short-functions = "require"`, `no-let-assert = true`, `max-function-lines = 60`, `max-nesting = 4`, `max-complexity = 10`, `max-params = 4`):
 
+- **Provider lists:** keep the default `require` on newer compilers. Flick 0.4.0 rejects the explicit `provider-lists` key (FLICK-P005).
 - **Short functions (`FLICK-T097`):** use `.field`, `(+ 1)`, `(_.field == x)`, `(f _2 _1)` instead of verbose lambdas; `flick check --fix` rewrites safe forms.
 - **Explicit record fields:** Flick 0.4.0 does not have record field punning; write `{ field = value }`. Wrap records directly after `then` / `else` in parentheses (`FLICK-T074`).
 - **Reserved words:** `kind` is a keyword in Flick; use `tag` or a domain-specific name for record fields and parameters.

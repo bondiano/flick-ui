@@ -28,7 +28,6 @@ runtime = "rt"
 [lint]
 no-let-assert = true
 short-functions = "require"
-provider-lists = "require"
 max-function-lines = 60
 max-nesting = 4
 max-complexity = 10

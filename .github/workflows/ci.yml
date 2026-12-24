@@ -45,8 +45,11 @@ jobs:
       - name: Install dependencies
         run: just setup
 
-      - name: Check toolchains
-        run: just doctor
-
+      # The release fetches locked backend components on first use.
       - name: Run full CI gate
         run: just ci
+
+      - name: Check installed backends and offline resolution
+        run: |
+          just doctor
+          just install-offline
