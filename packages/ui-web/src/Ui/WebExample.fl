@@ -1,0 +1,42 @@
+/// Browser acceptance fixture. Compiled with the same package as the host.
+module Ui.WebExample exposing (Model, Msg(..), app)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Model = { count : Int; query : String; rows : List String }
+  deriving Schema
+
+type Msg = Increment | Edit String | Select String | SetRows (List String)
+  deriving Eq, Show
+
+update : Model -> Msg -> Core.Next Model String
+let update model = fun
+  | Increment -> Core.stay { ...model; count = model.count + 1 }
+  | Edit query -> Core.stay { ...model; query = query }
+  | Select row -> Core.with_cmd { ...model; query = row } row
+  | SetRows rows -> Core.stay { ...model; rows = rows }
+
+row : String -> N.Node Msg
+let row name = N.keyed name (N.button [N.on_click (Select name)] [N.text name])
+
+view : Model -> N.Node Msg
+let view model =
+  let click = { ...N.on_click Increment; prevent_default = fun _ -> N.PreventDefault }
+  N.element N.Stack [] [N.on_click (Select "outer")] [
+    N.text (show model.count),
+    N.button [click] [N.text "+1"],
+    N.input model.query [N.on_input Edit],
+    N.row (List.map row model.rows),
+    N.fragment [N.text "query: ", N.text model.query],
+  ]
+
+app : Web.Application Model Msg String
+let app =
+  Web.application Model.schema {
+    name = "Counter"
+    init = { count = 0; query = ""; rows = ["a", "b"] }
+    view = view
+    update = update
+  }

@@ -1,0 +1,97 @@
+# ui-web
+
+A portable Flick application can produce server HTML on Go or JS and attach
+to browser DOM. [Ui.WebExample](src/Ui/WebExample.fl) is a working counter
+with an editable value, keyed rows and a command. It runs on Flick 0.4.0
+and the JS `rt` backend.
+
+## Define the application
+
+Give the program's model a derived `Schema` and call
+`Ui.Web.application Model.schema program`. The program uses
+[`Ui.Core.Program`](../ui-core/src/Ui/Core.fl) with a pure view returning
+`Ui.Node.Node Msg`. The schema must describe exactly that model. A function
+field in a server model fails at derivation and at the use of
+`Model.schema`. Keep credentials and server-only state out of the model.
+Everything encoded in the model is public to the browser.
+
+## Write HTML
+
+[Ui.Web.Root](src/Ui/Web/Root.fl) offers a complete response fragment with
+`Root.render app "cart" model`, returning `Result String String`. A server
+can also write `Root.state app "cart" model` followed by
+`Root.markup app "cart" model`. Keep the same immutable model and a unique
+root ID across both calls. The ID accepts ASCII letters, digits and
+`._:-`. The first fragment is inert JSON in a script tag. The second is
+a sibling container. Preserve their order and adjacency.
+
+See [the Go entry point](fixtures/go/src/Main.fl) for a complete example.
+On JS, [streamRoot](js/server.mjs) yields the two fragments in the same
+order. Returning from the iterator after the first fragment skips the view.
+
+```js
+import * as Root from './dist/Ui/Web/Root.js';
+import { app } from './dist/Ui/WebExample.js';
+import { renderRoot } from './js/server.mjs';
+
+const html = renderRoot(Root, app, 'cart', { ...app.init, count: 5 });
+```
+
+## Attach in a browser
+
+Use the modules from the same Flick build as the application. Resolve
+`@flick-lang/runtime` through the application's bundler or import map.
+
+```js
+import { app } from './dist/Ui/WebExample.js';
+import { project } from './dist/Ui/Web.js';
+import { validate } from './dist/Ui/Html.js';
+import { mount } from './js/dom.mjs';
+
+const root = mount(document.querySelector('[data-ui-root="cart"]'), app, {
+  project, validate, hydrate: true,
+  onError: ({ root, error }) => console.error(root, error),
+  onCommand: (command, signal) => console.log(command, signal.aborted),
+});
+
+// When the owner of the container is disposed, call root.close().
+```
+
+With `hydrate: false`, the initial view replaces the container contents.
+With hydration enabled, the client validates the snapshot version, root ID,
+program name and model. A valid snapshot survives a markup mismatch. Invalid
+state falls back to `init`. Adoption preserves pre-boot input through input
+messages, with focus and selection retained on unchanged nodes.
+
+`root.send(...messages)` runs a batch in order and commits once. A command
+sink receives each command and the root's abort signal. A failed patch or
+attachment releases listeners and ends the root. `root.close()` is idempotent.
+A live adopted root accepts a complete, validated snapshot string through
+`root.applyChunk(text)`. Invalid chunks end that stream, keep the prior model
+and notify `onRestart`. Late chunks after recovery or close are ignored.
+
+This implementation projects a full view per batch and patches retained
+nodes. Compiled read paths, per-component/store/query snapshots, client-only
+components, async HTTP stream ownership and load measurements remain in
+[#17](https://github.com/bondiano/flick-ui/issues/17) and
+[#18](https://github.com/bondiano/flick-ui/issues/18).
+
+## Verify
+
+From the repository root run `just setup` followed by `just ci`.
+`just test-web` invokes a real browser. Set `CHROME_BIN` to a Chrome or
+Chromium executable, or `PLAYWRIGHT_PATH` to an installed Playwright ESM
+entry point. The browser test renders one root through the Go fixture
+offline, compares its bytes with JS output and hydrates both roots.
+
+## Сервер на Go
+
+В [примере на Go](fixtures/go/src/Main.fl) вызов
+`Root.render app "B" model` формирует снимок состояния и HTML для одного
+корня. Для поэтапной отправки сначала запишите результат `Root.state`,
+затем `Root.markup` с той же моделью и идентификатором. В браузере передайте
+контейнер в `mount` с параметром `hydrate: true`. Для каждого корня нужен
+отдельный идентификатор. В модель включайте только данные, доступные
+клиенту. Проверка `just test-web` сравнивает байты Go и JS и запускает
+гидратацию в браузере. Потоковый HTTP с отменой и освобождением подписок
+остаётся в [#18](https://github.com/bondiano/flick-ui/issues/18).

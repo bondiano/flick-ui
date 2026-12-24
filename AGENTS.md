@@ -1,6 +1,6 @@
 # Working on flick-ui
 
-These instructions govern all work in `flick-ui`. Read [docs/architecture.md](docs/architecture.md) for the system contracts and roadmap (`#1`–`#16`), and [docs/agents/validation.md](docs/agents/validation.md) to select checks before finishing any change.
+These instructions govern all work in `flick-ui`. Read [docs/architecture.md](docs/architecture.md) for the system contracts and roadmap including web hosts, and [docs/agents/validation.md](docs/agents/validation.md) to select checks before finishing any change.
 
 ## Start here
 
@@ -16,6 +16,7 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | - | - | - |
 | Workspace root & scripts | `flick.toml`, `justfile` | Active |
 | Portable MVU core & in-memory host (`#8`) | `packages/ui-core/` (`Ui`, `Ui.Core`, `Ui.Node`, `Ui.Log`, `Ui.Host`) | Active (baseline) |
+| Web hosts (#17, #18) | `packages/ui-web/` | Active |
 | Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Planned |
 | Headless accessible `ui-kit` (`#12`) | `packages/ui-kit/` | Planned |
 | Typed router & forms (`#13`) | `packages/ui-router/` | Planned |
@@ -36,7 +37,8 @@ just test-vm   # VM Engine (native), Engine (--native off), and Reference
 just test-js   # JavaScript target on Flick `rt` runtime (no Effect, no React)
 just test-go   # Go native target
 just test      # all three backends (VM + JS + Go)
-just ci        # lint + build + test (same gate as GitHub Actions)
+just test-web  # real browser and server rendering
+just ci        # lint + build + test, including web hosts
 ```
 
 `flick run ci` invokes the equivalent workspace scripts directly (prefix `FLICK_NO_CHECKOUT_STD=1` if your `flick` binary was built from a moving `flick-lang` checkout).

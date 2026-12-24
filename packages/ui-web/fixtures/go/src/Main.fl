@@ -1,0 +1,12 @@
+module Main exposing (main)
+
+import Host
+import Platform
+import Ui.Web.Root as Root
+import Ui.WebExample exposing (app)
+
+main : Unit ->{Host.Console; AppError} Unit
+let main () =
+  match Root.render app "B" { ...app.init; count = 9 } with
+  | Ok html -> Platform.stdout_line html
+  | Err reason -> Platform.stdout_line reason

@@ -1,0 +1,46 @@
+module Ui.WebTest
+
+import Test exposing (expect, to)
+import Ui.Node as N
+import Ui.Web as Web
+import Ui.WebExample exposing (app)
+
+button_names : Web.Renderer String String
+let button_names = {
+  text = identity
+  element = fun el ->
+    match List.head el.events with
+    | None -> el.tag ++ "/" ++ String.join "," el.children
+    | Some binding ->
+      let (prevent, msg) = binding.dispatch "abc"
+      el.tag ++ "/" ++ binding.name ++ "/" ++ show prevent ++ "/" ++ Option.with_default "" msg
+}
+
+suite "web projection" {
+  test "flatten fragments and dispatch typed snapshots" {
+    let tree = N.stack [
+      N.empty,
+      N.fragment [N.text "", N.text "hello", N.button [N.on_click "add"] []],
+      N.input "" [N.on_input String.to_upper],
+    ]
+    expect (Web.project button_names tree) |> to.equal ["div/hello,button/click/false/add,input/input/false/ABC"]
+  }
+}
+
+suite "versioned application snapshots" {
+  test "typed state is inert and cannot be decoded by a different root" {
+    let model = { ...app.init; query = "</script>" }
+    let encoded = app.encode "A" model
+    let expected =
+      "{\"name\":\"Counter\",\"root\":\"A\",\"state\":{\"count\":0,\"query\":\"\\u003c/script>\",\"rows\":[\"a\",\"b\"]},\"version\":1}"
+    expect encoded |> to.equal (Ok expected)
+    expect (app.decode "A" expected) |> to.equal (Ok model)
+    expect (app.decode "B" expected) |> to.equal (Err "incompatible root snapshot")
+    let next = String.replace_all "\"version\":1" "\"version\":2" expected
+    expect (app.decode "A" next) |> to.equal (Err "incompatible root snapshot")
+    let bad_model = String.replace_all "\"count\":0" "\"count\":null" expected
+    expect (app.decode "B" bad_model) |> to.equal (Err "incompatible root snapshot")
+    expect (app.decode "A" bad_model) |> to.equal (Err "invalid root model")
+    expect (app.decode "A" "{}") |> to.equal (Err "invalid root snapshot")
+  }
+}

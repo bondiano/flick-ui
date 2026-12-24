@@ -15,6 +15,7 @@ default:
 setup:
     flick install --locked
     pnpm --dir packages/ui-core install --frozen-lockfile
+    pnpm --dir packages/ui-web install --frozen-lockfile
 
 # Verify that a populated store satisfies the committed locks without a network.
 install-offline:
@@ -68,5 +69,9 @@ std-docs:
 clean:
     flick clean
 
+# Verify SSR and hydration against a compiled Flick view in Chromium.
+test-web: build test-go
+    node --test packages/ui-web/test/web.test.mjs
+
 # Full local and CI gate.
-ci: check build test
+ci: check build test test-web

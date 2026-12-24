@@ -17,6 +17,7 @@ Commands run from the repository root. `just` exports `FLICK_NO_CHECKOUT_STD=1` 
 | - | - |
 | `packages/ui-core` MVU core (`Ui.Core`, `Ui.Log`, `Ui.Node`) | `just check`, `just build`, `just test` (VM Engine native, Engine `--native off`, Reference, JS `rt`, Go). Verify pure `update`, exhaustive constructors, and deterministic log replay. |
 | `packages/ui-core` host operations & lifecycle (`Ui.Host`) | `just check`, `just test`. Cover mount without messages, minimal hole/text mutations, unknown/revoked binding rejection (`AllowDefault`), idempotent close, and zero leaked nodes/bindings. |
+| Web rendering, snapshots, hydration (`packages/ui-web`) | `just ci` including `just test-web`. Exercise DOM identity, controlled inputs, event revocation, per-root recovery, safe markup and differential renders. Verify the same literal HTML on VM, JS and Go. |
 | Workspace manifests, lockfiles, `justfile`, CI (`flick.toml`, `package.json`, `.github/`) | `just doctor`, `just ci`. Verify locked/offline behavior where changed and confirm no React or Effect-adapter dependencies entered `packages/ui-core`. |
 | Documentation & agent harness only (`AGENTS.md`, `CONTRIBUTING.md`, `README.md`, `docs/`) | Verify every referenced file path, module name, and command against the checkout; run `git diff --check`. |
 
