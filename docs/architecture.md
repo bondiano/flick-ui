@@ -46,7 +46,7 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
 | [#12](https://github.com/bondiano/flick-ui/issues/12) (U8) | Headless accessible `ui-kit` (select, tabs, dialog, menu, popover, combobox, toast, tooltip, checkbox, radio, switch, field/form) | `packages/ui-kit/` | Planned |
-| [#13](https://github.com/bondiano/flick-ui/issues/13) (U9) | Typed router store + `deriving Form` on the MVU core | `packages/ui-router/` | Planned |
+| [#13](https://github.com/bondiano/flick-ui/issues/13) (U9) | Typed navigation, route data and forms on the MVU core | [`packages/ui-router/`](../packages/ui-router/README.md) | Active with explicit fields. Automatic `deriving Form` is pending. |
 | [#11](https://github.com/bondiano/flick-ui/issues/11) (U7) | `flick dev` time-travel devtools panel and loopback MCP server | `tools/devtools/` | Planned |
 | [#14](https://github.com/bondiano/flick-ui/issues/14) (U13) | Hard switch of `flick-lang` consumers to MVU and deletion of atoms/React | cross-repo | Planned |
 

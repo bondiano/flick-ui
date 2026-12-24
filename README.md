@@ -9,7 +9,7 @@ Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop 
 - **MVU core (`packages/ui-core`, [#8](https://github.com/bondiano/flick-ui/issues/8)):** per-component MVU loops, pure `update` and handlers, command concurrency policies, keyed subscriptions, effect-row stores, per-root message log, node-operation host interface, and an in-memory test host.
 - **Web hosts ([#17](https://github.com/bondiano/flick-ui/issues/17), [#18](https://github.com/bondiano/flick-ui/issues/18))** — shared Flick HTML rendering and browser mounting, updates and hydration. See [ui-web](./packages/ui-web/README.md) for the current scope.
 - **Testing & replay ([#9](https://github.com/bondiano/flick-ui/issues/9)):** Story, Scene, Play, and deterministic session replay integrated with `flick test`.
-- **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** headless accessible `ui-kit`, typed router, and derived forms.
+- **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** [typed navigation, loaders and forms](./packages/ui-router/README.md). Headless widgets and automatic field generation remain on the roadmap.
 - **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus `flick dev` time-travel devtools and loopback MCP server.
 - **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7)):** native desktop VM runner and renderer (`zgui`/GPUI), Wasm plugin sample, 120 fps frame-time harness, and the Flick Desk reference application.
 - **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
@@ -21,6 +21,7 @@ Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop 
 | [`flick.toml`](./flick.toml) | Flick workspace root and canonical `[scripts]` |
 | [`packages/ui-core/`](./packages/ui-core/) | Portable MVU core (`Ui.*`) and in-memory test host |
 | [`packages/ui-web/`](./packages/ui-web/) | DOM, server HTML and per-root hydration |
+| [`packages/ui-router/`](./packages/ui-router/) | Typed URLs, route loads, browser history and form updates |
 | [`docs/architecture.md`](./docs/architecture.md) | Architecture contracts, `flick-lang` boundary, and host roadmap |
 | [`docs/agents/validation.md`](./docs/agents/validation.md) | Behavioral validation matrix for all tracks |
 | [`AGENTS.md`](./AGENTS.md) | Instructions and invariants for coding agents |

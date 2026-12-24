@@ -1,0 +1,46 @@
+/// Conduit route vocabulary, including the optional feed query and profile tab.
+module Ui.ConduitTest
+
+import Test exposing (expect, to)
+import Ui.Router as Router
+import Route
+
+type Tab = Favorites
+  deriving Eq, Show, Schema
+
+type alias Listing = { feed : Option String; page : Option Int }
+
+type Page =
+  | Home Listing
+  | Tag String { page : Option Int }
+  | Login
+  | Register
+  | Editor (Option String)
+  | Settings
+  | Profile String (Option Tab)
+  | Article String
+  deriving Eq, Show, Schema, Url
+
+examples : List (String, Page)
+let examples = [
+  ("/", Home { feed = None; page = None }),
+  ("/?feed=following&page=2", Home { feed = Some "following"; page = Some 2 }),
+  ("/tag/fl%20lang?page=2", Tag "fl lang" { page = Some 2 }),
+  ("/login", Login),
+  ("/register", Register),
+  ("/editor", Editor None),
+  ("/editor/new-article", Editor (Some "new-article")),
+  ("/settings", Settings),
+  ("/profile/ada", Profile "ada" None),
+  ("/profile/ada/favorites", Profile "ada" (Some Favorites)),
+  ("/article/hello", Article "hello"),
+]
+
+suite "Conduit routes" {
+  test "parse and print the client URLs without a server or legacy UI package" {
+    for pair <- examples do
+      let (address, page) = pair
+      expect (Router.request Page.url address).page |> to.equal (Some page)
+      expect (Route.print Page.url page) |> to.equal address
+  }
+}

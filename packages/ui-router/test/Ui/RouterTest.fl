@@ -1,0 +1,72 @@
+module Ui.RouterTest
+
+import Test exposing (expect, to)
+import Route
+import Ui.Node as N
+import Ui.Html as Html
+import Ui.Router as Router
+import Ui.Router.Load as Load
+import Ui.Core as Core
+
+type Tab = Favorites
+  deriving Eq, Show, Schema
+
+type Page = Home | Profile String (Option Tab) | Search { q : String; page : Int }
+  deriving Eq, Show, Schema, Url
+
+suite "checked routes" {
+  test "typed optional segment and query" {
+    expect (Route.parse Page.url "/profile/ada/favorites") |> to.equal (Some (Profile "ada" (Some Favorites)))
+    expect (Route.parse Page.url "/search?q=a%20b&page=3") |> to.equal (Some (Search { q = "a b"; page = 3 }))
+  }
+}
+
+suite "history commands" {
+  test "server request, typed navigation and browser traversal" {
+    let requested = Router.request Page.url "https://example.test/profile/ada/favorites#top"
+    expect requested.page |> to.equal (Some (Profile "ada" (Some Favorites)))
+    expect requested.address |> to.equal "/profile/ada/favorites"
+    let navigate = Router.update Page.url requested
+    let target = Search { q = "a b"; page = 3 }
+    let push = navigate (Router.Navigate target)
+    expect (Core.next_model push) |> to.equal requested
+    expect (Core.next_cmds push) |> to.equal [Router.Push (Route.print Page.url target)]
+    expect (Core.next_cmds (navigate (Router.Replace Home))) |> to.equal [Router.ReplaceUrl "/"]
+    expect (Core.next_cmds (navigate Router.Back)) |> to.equal [Router.Go (-1)]
+    expect (Core.next_cmds (navigate Router.Forward)) |> to.equal [Router.Go 1]
+    let arrived = Core.next_model (navigate (Router.Location "/"))
+    expect arrived.page |> to.equal (Some Home)
+    let invalid = Router.request Page.url "/search?q=a&page=not-an-int"
+    expect invalid.page |> to.equal None
+    expect (Html.render (Router.link Page.url target [N.text "search"])) |> to.equal (
+      Ok "<a href=\"/search?page=3&amp;q=a+b\" data-ui-route=\"\">search</a>"
+    )
+  }
+}
+
+type Failure = NotFound
+  deriving Eq, Show, Schema
+
+suite "route loaders" {
+  test "hydrate server data once and reject superseded completions after back" {
+    let profile = Router.request Page.url "/profile/ada"
+    let first = Load.start profile
+    expect (Core.next_cmds first) |> to.equal [{ generation = 1; page = Profile "ada" None }]
+    let rendered = Load.finish (Core.next_model first) 1 (Ok "Ada" : Result Failure String)
+    let hydrated = Load.visit rendered profile
+    expect (Core.next_cmds hydrated) |> to.equal []
+    expect (Core.next_model hydrated).result |> to.equal (Some (Ok "Ada"))
+    let other = Core.next_model (Load.visit rendered (Router.request Page.url "/profile/missing"))
+    let failed = Load.finish other 2 (Err NotFound)
+    expect failed.result |> to.equal (Some (Err NotFound))
+    let back = Load.visit failed profile
+    expect (Core.next_cmds back) |> to.equal [{ generation = 3; page = Profile "ada" None }]
+    let pending = Core.next_model back
+    expect (Load.finish pending 1 (Ok "stale")).result |> to.equal None
+    let fresh = Load.finish pending 3 (Ok "updated")
+    expect (Load.finish fresh 3 (Err NotFound)).result |> to.equal (Some (Ok "updated"))
+    let missing = Load.visit fresh (Router.request Page.url "/unknown")
+    expect (Core.next_cmds missing) |> to.equal []
+    expect (Core.next_model missing).result |> to.equal None
+  }
+}
