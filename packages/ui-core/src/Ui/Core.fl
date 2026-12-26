@@ -70,7 +70,7 @@ let root_path name = [{ component = name; key = None }]
 
 /// Appends a child segment to an existing instance path.
 child_path : InstancePath -> String -> Option String -> InstancePath
-let child_path parent name key = List.append parent [{ component = name; key = key }]
+let child_path parent name key = List.append parent [{ component = name; key }]
 
 format_segment : PathSegment -> String
 let format_segment seg =

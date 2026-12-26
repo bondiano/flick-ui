@@ -1,6 +1,6 @@
 # flick-ui
 
-Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop VM host, and native UI targets for [Flick](https://github.com/bondiano/flick-lang), built over Flick's generic `ui {}` block ([flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)).
+Portable MVU runtime, web hosts, typed routes and forms for [Flick 0.5.0](https://github.com/bondiano/flick-lang/releases/tag/v0.5.0). The current packages build views with `Ui.Node`. The [roadmap](./docs/architecture.md) covers compiled templates, testing tools, accessible components and native hosts.
 
 ## Goals
 

@@ -176,13 +176,13 @@ importers:
   .:
     dependencies:
       '@flick-lang/runtime':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.5.0
+        version: 0.5.0
 
 packages:
 
-  '@flick-lang/runtime@0.4.0':
-    resolution: {integrity: sha512-+I4cyGBc/XurYWMp/pdLNG9Q89A7mSGoHiiRa+g+K+uZMHUWY1cu4M++OzCN/aempj6RInBRkm9IyVk/RnI80Q==}
+  '@flick-lang/runtime@0.5.0':
+    resolution: {integrity: sha512-zpbKbg9JsqkANWLqD/463oelrVxu+Cbo0WATJsz1kDLqK5mvaP7TYVvNIYJIXOdoUFBruXVTJuSorGNBQc8XEA==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
@@ -194,4 +194,4 @@ packages:
 
 snapshots:
 
-  '@flick-lang/runtime@0.4.0': {}
+  '@flick-lang/runtime@0.5.0': {}

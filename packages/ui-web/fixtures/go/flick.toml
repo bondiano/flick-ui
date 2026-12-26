@@ -6,7 +6,7 @@ entry = "Main"
 source-dir = "src"
 
 [dependencies]
-std = "0.4.0"
+std = "0.5.0"
 ui-web = { path = "../.." }
 
 [build]

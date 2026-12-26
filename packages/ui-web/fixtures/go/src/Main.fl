@@ -7,7 +7,7 @@ import Ui.WebExample exposing (app)
 
 write_root : String -> Int ->{Host.Console; AppError} Unit
 let write_root name count =
-  match Root.render app name { ...app.init; count = count } with
+  match Root.render app name { ...app.init; count } with
   | Ok html -> Platform.stdout_line html
   | Err reason -> Platform.stdout_line reason
 

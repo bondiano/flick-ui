@@ -14,9 +14,9 @@ type Msg = Increment | Edit String | Select String | SetRows (List String)
 update : Model -> Msg -> Core.Next Model String
 let update model = fun
   | Increment -> Core.stay { ...model; count = model.count + 1 }
-  | Edit query -> Core.stay { ...model; query = query }
+  | Edit query -> Core.stay { ...model; query }
   | Select row -> Core.with_cmd { ...model; query = row } row
-  | SetRows rows -> Core.stay { ...model; rows = rows }
+  | SetRows rows -> Core.stay { ...model; rows }
 
 row : String -> N.Node Msg
 let row name = N.keyed name (N.button [N.on_click (Select name)] [N.text name])
@@ -37,6 +37,6 @@ let app =
   Web.application Model.schema {
     name = "Counter"
     init = { count = 0; query = ""; rows = ["a", "b"] }
-    view = view
-    update = update
+    view
+    update
   }

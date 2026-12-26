@@ -1,5 +1,14 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Allow checkout-local tools without replacing system installations.
+local_bin := justfile_directory() / ".flick" / "bin"
+export PATH := local_bin + ":" + env("PATH")
+headless_shell := local_bin / "chrome-headless-shell"
+# Chrome locates its data files relative to the executable.
+export CHROME_BIN := env("CHROME_BIN", if path_exists(headless_shell) == "true" {
+    canonicalize(headless_shell)
+} else { "" })
+
 # Pin std resolution to flick.lock even if `flick` was installed from a moving
 # local flick-lang checkout. Override with `FLICK_NO_CHECKOUT_STD=0` when
 # intentionally co-developing against a matching local flick-lang checkout.
@@ -14,6 +23,7 @@ default:
 # Install locked Flick packages and JS runtime dependencies.
 setup:
     flick install --locked
+    flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
     pnpm --dir packages/ui-core install --frozen-lockfile
     pnpm --dir packages/ui-web install --frozen-lockfile
@@ -22,6 +32,7 @@ setup:
 # Verify that a populated store satisfies the committed locks without a network.
 install-offline:
     flick install --locked --offline
+    flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
 
 # Check installed toolchains for VM, JS, and Go targets.
@@ -33,10 +44,12 @@ doctor:
 # Format all Flick sources in place.
 fix:
     flick fmt
+    flick fmt packages/ui-web/fixtures
 
 # Verify formatting without modifying files.
 fmt-check:
     flick fmt --check
+    flick fmt --check packages/ui-web/fixtures
 
 # Format check and strict type/lint check across the workspace.
 check: fmt-check
@@ -66,7 +79,7 @@ test: test-vm test-js test-go
 
 # Generate local stdlib Markdown reference for the pinned Flick compiler.
 std-docs:
-    flick doc --std --out-dir .flick/std-docs
+    flick doc --std --project packages/ui-core --out-dir "$PWD/.flick/std-docs"
 
 # Remove workspace build artifacts.
 clean:

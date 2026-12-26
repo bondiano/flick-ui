@@ -4,15 +4,22 @@ Read [docs/architecture.md](docs/architecture.md) for the design and roadmap, [A
 
 ## Prerequisites
 
-- **Flick `0.4.0`** (`flick --version`)
+- **[Flick `0.5.0`](https://github.com/bondiano/flick-lang/releases/tag/v0.5.0)** (`flick --version`)
 - **[just](https://just.systems/)** task runner
 - **Node.js `>= 24.18.0`** and **pnpm `12.21.0`** (for the JS `rt` backend)
-- **Chrome or Chromium** for `just test-web`. Set `CHROME_BIN` to an installed executable for a nonstandard location.
+- **Chrome or Chromium** for `just test-web`. To use Chrome Headless Shell locally,
+  link its executable at `.flick/bin/chrome-headless-shell`. An explicit
+  `CHROME_BIN` takes precedence over that link and the system browser.
 - **Go `>= 1.23`** (for the Go backend)
 
 Future tracks will add pinned Rust (for `desktop/`, `#1`–`#5`) and Lean 4 (for `formal/`, `#10`) toolchains when those directories are introduced.
 
 ## Setup
+
+The `just` recipes look in `.flick/bin/` before the system `PATH`. To keep
+another Flick version installed globally, unpack the release for your platform
+into that directory. For direct CLI commands in the same shell, run
+`export PATH="$PWD/.flick/bin:$PATH"` from the repository root.
 
 ```sh
 just setup
@@ -21,13 +28,16 @@ just doctor
 just install-offline
 ```
 
-`just setup` installs the locked Flick standard library (`flick install --locked` or `flick install`) and the JS runtime dependency from each package’s frozen pnpm lockfile.
+`just setup` checks the Flick locks of all three workspace packages and both
+Go fixtures. It installs the JS runtime from each package's frozen pnpm lockfile.
 
-The first build and test fetch the JS and Go backends pinned in the lockfile. Run `just doctor` after that first run. The recipes use `.flick/store` to isolate the release packages from development checkouts. Set `FLICK_STORE` to reuse a compatible store.
+Flick fetches each pinned backend on first use. Run `just doctor` after
+the first `just ci`. The recipes use `.flick/store` to isolate the release
+packages from development checkouts. Set `FLICK_STORE` to reuse a compatible store.
 
 ### Note on `FLICK_NO_CHECKOUT_STD`
 
-A `flick` binary built locally from a `flick-lang` git checkout automatically loads `packages/std` from that checkout unless `FLICK_NO_CHECKOUT_STD=1` is set. If your `flick-lang` checkout moves ahead of the installed `flick 0.4.0` binary, `flick` fails with `FLICK-P043`.
+A `flick` binary built locally from a `flick-lang` git checkout automatically loads `packages/std` from that checkout unless `FLICK_NO_CHECKOUT_STD=1` is set. A mismatch between that library and the compiler can cause `FLICK-P043`.
 
 The `justfile` defaults `FLICK_NO_CHECKOUT_STD=1` so builds stay pinned to the member lockfiles. To test intentionally against a matching local `flick-lang` checkout, override it:
 

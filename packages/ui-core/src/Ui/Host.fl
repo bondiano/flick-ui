@@ -121,7 +121,7 @@ register_binding :
 let register_binding node_id binding acc =
   let (ids, state) = acc
   let id = BindingId state.next_binding_id
-  let active = { id = id; node_id = node_id; binding = binding }
+  let active = { id; node_id; binding }
   let next = {
     ...state
     next_binding_id = state.next_binding_id + 1
@@ -173,12 +173,12 @@ rec {
       let (children, state5) = mount_children spec.children state4
       let mounted =
         MElement {
-          id = id
+          id
           tag = spec.tag
           key = spec.key
           attrs = spec.attrs
           binding_ids = b_ids
-          children = children
+          children
         }
       (mounted, state5)
     | Fragment children ->
@@ -299,7 +299,7 @@ rec {
             key = spec.key
             attrs = spec.attrs
             binding_ids = b_ids
-            children = children
+            children
           }
         (mounted, state3)
       else
@@ -327,7 +327,7 @@ apply_patch_state :
   RootState model msg cmd -> MountedNode -> PatchState msg -> RootState model msg cmd
 let apply_patch_state st tree patch = {
   ...st
-  tree = tree
+  tree
   next_node_id = patch.next_node_id
   next_binding_id = patch.next_binding_id
   live_nodes = patch.live_nodes
@@ -346,7 +346,7 @@ let rec collect_texts = fun
 
 /// Mounts a component program onto a fresh in-memory test host.
 /// Building the initial tree sends no message and records zero log entries.
-mount : Program model msg (Node msg) cmd ->{} MountedRoot model msg cmd
+mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
 let mount program =
   let initial_patch = {
     next_node_id = 0
@@ -359,9 +359,9 @@ let mount program =
   let initial_view = program.view program.init
   let (tree, patch) = mount_node initial_view initial_patch
   let state = {
-    program = program
+    program
     model = program.init
-    tree = tree
+    tree
     next_node_id = patch.next_node_id
     next_binding_id = patch.next_binding_id
     live_nodes = patch.live_nodes
@@ -382,7 +382,7 @@ let apply_message st msg =
   let entry_input = {
     path = root_path st.program.name
     source = FromHandler
-    msg = msg
+    msg
     commands = cmds
   }
   let next_log = Log.record entry_input st.log
@@ -414,43 +414,43 @@ let dispatch_step binding_id snapshot st =
 
 /// Dispatches a host event snapshot to an active binding.
 /// A closed root or revoked binding sends no message and returns `AllowDefault`.
-dispatch : MountedRoot model msg cmd -> BindingId -> EventSnapshot ->{} DefaultAction
+dispatch : MountedRoot model msg cmd -> BindingId -> EventSnapshot ->{State} DefaultAction
 let dispatch root binding_id snapshot =
   match root with
   | MountedRoot cell -> Ref.modify cell (dispatch_step binding_id snapshot)
 
 /// Lists currently active binding IDs in registration order.
-binding_ids : MountedRoot model msg cmd ->{} List BindingId
+binding_ids : MountedRoot model msg cmd ->{State} List BindingId
 let binding_ids root =
   match root with
   | MountedRoot cell -> List.map .id (Ref.get cell).bindings
 
 /// Returns all rendered text nodes in tree order.
-texts : MountedRoot model msg cmd ->{} List String
+texts : MountedRoot model msg cmd ->{State} List String
 let texts root =
   match root with
   | MountedRoot cell -> collect_texts (Ref.get cell).tree
 
 /// Returns the current root Model.
-model : MountedRoot model msg cmd ->{} model
+model : MountedRoot model msg cmd ->{State} model
 let model root =
   match root with
   | MountedRoot cell -> (Ref.get cell).model
 
 /// Returns the root's recorded message log.
-log : MountedRoot model msg cmd ->{} MessageLog msg cmd
+log : MountedRoot model msg cmd ->{State} MessageLog msg cmd
 let log root =
   match root with
   | MountedRoot cell -> (Ref.get cell).log
 
 /// Returns all imperative host operations emitted so far.
-ops : MountedRoot model msg cmd ->{} List HostOp
+ops : MountedRoot model msg cmd ->{State} List HostOp
 let ops root =
   match root with
   | MountedRoot cell -> (Ref.get cell).ops
 
 /// Returns live node, live binding, commit and text-update counts.
-stats : MountedRoot model msg cmd ->{} RuntimeStats
+stats : MountedRoot model msg cmd ->{State} RuntimeStats
 let stats root =
   match root with
   | MountedRoot cell ->
@@ -478,7 +478,7 @@ let close_state st =
     }
 
 /// Closes the root idempotently, revoking all bindings and releasing host nodes.
-close : MountedRoot model msg cmd ->{} Unit
+close : MountedRoot model msg cmd ->{State} Unit
 let close root =
   match root with
   | MountedRoot cell -> Ref.update cell close_state

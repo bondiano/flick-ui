@@ -73,8 +73,7 @@ let fragment = Fragment
 
 /// Constructs a portable element node with attributes, events and children.
 element : ElementKind -> List Attr -> List (EventBinding msg) -> List (Node msg) -> Node msg
-let element tag attrs events children =
-  Element { tag = tag; key = None; attrs = attrs; events = events; children = children }
+let element tag attrs events children = Element { tag; key = None; attrs; events; children }
 
 /// Attaches a stable identity key to an element node.
 keyed : String -> Node msg -> Node msg
@@ -129,4 +128,4 @@ let button = element Button []
 
 /// Controlled text input element.
 input : String -> List (EventBinding msg) -> Node msg
-let input value events = element Input [{ name = "value"; value = value }] events []
+let input value events = element Input [{ name = "value"; value }] events []

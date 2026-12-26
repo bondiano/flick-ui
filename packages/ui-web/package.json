@@ -5,10 +5,10 @@
   "type": "module",
   "packageManager": "pnpm@12.21.0",
   "dependencies": {
-    "@flick-lang/runtime": "0.4.0"
+    "@flick-lang/runtime": "0.5.0"
   },
   "flick": {
-    "compiler": "0.4.0",
+    "compiler": "0.5.0",
     "source-dir": "src"
   }
 }

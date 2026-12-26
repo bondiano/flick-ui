@@ -13,7 +13,7 @@ let example =
   ]
 
 attribute : String -> String -> N.Attr
-let attribute name value = { name = name; value = value }
+let attribute name value = { name; value }
 
 suite "portable web markup" {
   test "JS, Go and VM emit the same escaped keyed tree without event code" {

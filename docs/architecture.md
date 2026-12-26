@@ -6,10 +6,10 @@
 
 See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385) and the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md):
 
-- **`bondiano/flick-lang`** owns generic plugin APIs, checking and the portable interface for `ui {}`. Existing applications stay on the shipped UI until the coordinated migration in #14.
+- **`bondiano/flick-lang`** owns generic plugin APIs and checking. Flick 0.5.0 loads `ui` and `component` syntax from a package. Existing applications stay on the shipped UI until the coordinated migration in #14.
 - **`bondiano/flick-ui`** owns DOM, SSR, hydration, Go HTML, terminal rendering and the MVU architecture, including components, stores, commands, subscriptions, message logging, Story/Scene/Play/Replay testing, formal model and Lean proofs, headless `ui-kit`, router and forms, devtools/MCP, desktop VM host and Flick Desk, 120 fps VM frame budgets, and native SwiftUI/Compose codegen and bridges.
 
-`flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`.
+`flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`. Current views use `Ui.Node` constructors. The in-memory host declares `Alloc` when mounting a root and `State` when reading or changing it. The program's `update`, `view`, event handlers and replay fold stay pure.
 
 ## Core architectural contracts
 
@@ -81,3 +81,23 @@ The initial harness ships a verified cross-target slice of [#8](https://github.c
 - `test/Ui/CounterTest.fl` (counter acceptance baseline, unknown/revoked binding dispatch, idempotent close, and deterministic log replay)
 
 Remaining scope for `#8` builds directly on these modules: child component instances and scopes, keyed list reconciliation, command runners with `exhaust`/`latest`/`queue n`/`concurrent n` policies, keyed subscriptions, effect-row stores, failure boundaries, and checked-facts export.
+
+### Suggested first steps for [#8](https://github.com/bondiano/flick-ui/issues/8)
+
+1. **Preserve keyed rows on reorder.** [`Ui.Host.patch_children`](../packages/ui-core/src/Ui/Host.fl)
+   currently pairs siblings by position. Start with a test beside
+   [`CounterTest`](../packages/ui-core/test/Ui/CounterTest.fl) for the
+   [browser's existing row sequence](../packages/ui-web/test/browser.mjs).
+   Moving `[a, b]` to `[b, a]` should change text order in one commit, preserve
+   both nodes and binding IDs, and route clicks to the right row. Removing
+   `a` revokes its binding. A late click must return `AllowDefault` without
+   logging a message. Reinserting `a` gives it a fresh identity. Run `just test`
+   across VM, JS and Go.
+2. **Give each child its own Model and scope.** Reordering siblings or changing
+   props should preserve a child's instance path and Model. Removing a child
+   closes its scope once. Reinserting it starts from `init`.
+3. **Tie commands and subscriptions to that scope.** Exercise reentry, overflow
+   and cancellation per instance. Verify that close joins active runs and
+   ignores late completions. Record three clicks and one command result for
+   [Replay (#9)](https://github.com/bondiano/flick-ui/issues/9). Replaying
+   the session should reproduce the Models and command starts without running effects.

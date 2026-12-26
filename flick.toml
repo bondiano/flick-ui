@@ -7,9 +7,10 @@ schema-version = 1
 members = ["packages/ui-core", "packages/ui-web", "packages/ui-router"]
 
 [scripts]
-fix = "flick fmt"
+fix = ["flick fmt", "flick fmt packages/ui-web/fixtures"]
 lint = [
   "flick fmt --check",
+  "flick fmt --check packages/ui-web/fixtures",
   "flick check --warnings-as-errors",
 ]
 build = [

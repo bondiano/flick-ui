@@ -26,9 +26,12 @@ let handle released hub state _ =
         Host.raw_stdout_line "released"
         ignore (Deferred.succeed () released)
       })
-  Response.stream_text body { ...Response.defaults; contentType = Some "text/html; charset=utf-8" }
+  Response.stream_text_io body {
+    ...Response.defaults
+    contentType = Some "text/html; charset=utf-8"
+  }
 
-serve : String -> String ->{Host.Console, Async; AppError} Unit
+serve : String -> String ->{State, Host.Console, Async; AppError} Unit
 let serve state markup =
   let hub : PubSub.PubSub String = PubSub.unbounded { replay = Some 1 }
   let released : Released = Deferred.make ()
@@ -52,7 +55,7 @@ let serve state markup =
   with
   | Http.ServerError.ServeError message -> Platform.stdout_line message
 
-main : Unit ->{Host.Console, Async; AppError} Unit
+main : Unit ->{State, Host.Console, Async; AppError} Unit
 let main () =
   let model = { ...app.init; count = 7; query = "a < b" }
   match Root.state app "live" model with

@@ -48,7 +48,7 @@ record : RecordInput msg cmd -> MessageLog msg cmd -> MessageLog msg cmd
 let record input log =
   let seq = List.length log.entries
   let entry = {
-    seq = seq
+    seq
     path = input.path
     source = input.source
     msg = input.msg
