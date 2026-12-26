@@ -16,6 +16,9 @@ module Ui.Host exposing (
   close,
 )
 
+import EqHash
+import HashMap
+import HashSet
 import Ref
 import Ui.Core exposing (Program, next_cmds, next_model, root_path)
 import Ui.Log as Log exposing (MessageLog, MsgSource(..))
@@ -132,11 +135,8 @@ let register_binding node_id binding acc =
 register_events :
   NodeId -> List (EventBinding msg) -> PatchState msg -> (List BindingId, PatchState msg)
 let register_events node_id events state =
-  match events with
-  | [] -> ([], state)
-  | _ ->
-    let (ids, state1) = List.fold_left (register_binding node_id _2 _1) ([], state) events
-    (ids, push_op (SetEvents node_id ids) state1)
+  let (ids, state1) = List.fold_left (register_binding node_id _2 _1) ([], state) events
+  (ids, push_op (SetEvents node_id ids) state1)
 
 apply_initial_attrs : NodeId -> List Attr -> PatchState msg -> PatchState msg
 let apply_initial_attrs node_id attrs state =
@@ -145,18 +145,32 @@ let apply_initial_attrs node_id attrs state =
     state
     attrs
 
+// Fragments introduce no parent. Index the rendered siblings together.
+siblings : forall msg. List (Node msg) -> List (Node msg)
+let rec siblings nodes =
+  List.flat_map
+    (fun node ->
+      match node with
+      | Empty -> []
+      | Fragment children -> siblings children
+      | Element _ -> [node]
+      | Text _ -> [node]
+    )
+    nodes
+
 rec {
   mount_children :
     forall msg. List (Node msg) -> PatchState msg -> (List MountedNode, PatchState msg)
   let mount_children children state =
-    List.fold_left
-      (fun acc child ->
-        let (mounted_list, st) = acc
-        let (mounted_child, st1) = mount_node child st
-        (List.append mounted_list [mounted_child], st1)
-      )
-      ([], state)
-      children
+    let (patch, mounted) =
+      List.map_accum
+        state
+        (fun st child ->
+          let (node, updated) = mount_node child st
+          (updated, node)
+        )
+        (siblings children)
+    (mounted, patch)
 
   mount_node : forall msg. Node msg -> PatchState msg -> (MountedNode, PatchState msg)
   let mount_node node state =
@@ -169,7 +183,8 @@ rec {
       let (id, state1) = alloc_node state
       let state2 = push_op (CreateElement id spec.tag) state1
       let state3 = apply_initial_attrs id spec.attrs state2
-      let (b_ids, state4) = register_events id spec.events state3
+      let (b_ids, state4) =
+        if List.is_empty spec.events then ([], state3) else register_events id spec.events state3
       let (children, state5) = mount_children spec.children state4
       let mounted =
         MElement {
@@ -260,21 +275,71 @@ let patch_attrs node_id old_attrs next_attrs state =
       List.fold_left (fun st attr -> push_op (SetAttr node_id attr.name None) st) state old_attrs
     apply_initial_attrs node_id next_attrs cleared
 
+type Slot = ByKey String | ByPosition Int
+  deriving Eq, Hash
+
+slot : Int -> Option String -> Slot
+let slot index = fun
+  | Some key -> ByKey key
+  | None -> ByPosition index
+
+mounted_key : MountedNode -> Option String
+let mounted_key = fun
+  | MElement el -> el.key
+  | MText _ _ -> None
+  | MEmpty -> None
+  | MFragment _ -> None
+
+node_key : Node msg -> Option String
+let node_key = fun
+  | Element spec -> spec.key
+  | Text _ -> None
+  | Empty -> None
+  | Fragment _ -> None
+
+// Each old slot can be claimed once. Even malformed duplicate keys must
+// neither share a binding nor leave an unreachable node mounted.
+align_children : List MountedNode -> List (Node msg) -> (List MountedNode, List MountedNode)
+let align_children old next =
+  let entries = List.map_indexed (fun i node -> (slot i (mounted_key node), (i, node))) old
+  let index = HashMap.from_list EqHash.canonical entries
+  let slots = List.map_indexed (fun i node -> slot i (node_key node)) next
+  let (used, aligned) =
+    List.map_accum
+      HashSet.empty
+      (fun seen key ->
+        match HashMap.get key index with
+        | Some (i, node) when not (HashSet.member i seen) -> (HashSet.insert i seen, node)
+        | _ -> (seen, MEmpty)
+      )
+      slots
+  let stale =
+    List.filter_map
+      (fun (_, (i, node)) -> if HashSet.member i used then None else Some node)
+      entries
+  (aligned, stale)
+
 rec {
   patch_children :
     forall msg.
     List MountedNode -> List (Node msg) -> PatchState msg -> (List MountedNode, PatchState msg)
   let patch_children old_list next_list state =
-    match (old_list, next_list) with
-    | ([], []) -> ([], state)
-    | ([], rest) -> mount_children rest state
-    | (rest, []) ->
-      let state1 = List.fold_left (unmount_node _2 _1) state rest
-      ([], state1)
-    | ([old_head, ...old_tail], [next_head, ...next_tail]) ->
-      let (patched_head, state1) = patch_node old_head next_head state
-      let (patched_tail, state2) = patch_children old_tail next_tail state1
-      (List.append [patched_head] patched_tail, state2)
+    let children = siblings next_list
+    let (aligned, stale) =
+      if List.map mounted_key old_list == List.map node_key children then
+        (old_list, [])
+      else
+        align_children old_list children
+    let cleared = List.fold_left (unmount_node _2 _1) state stale
+    let (patch, mounted) =
+      List.map_accum
+        cleared
+        (fun st (old, next) ->
+          let (child, updated) = patch_node old next st
+          (updated, child)
+        )
+        (List.zip aligned children)
+    (mounted, patch)
 
   patch_node :
     forall msg. MountedNode -> Node msg -> PatchState msg -> (MountedNode, PatchState msg)
@@ -344,6 +409,10 @@ let rec collect_texts = fun
   | MElement el -> List.flat_map collect_texts el.children
   | MFragment children -> List.flat_map collect_texts children
 
+// The root container owns a sibling list even when the view returns one row.
+root_view : Program model msg (Node msg) cmd -> model -> Node msg
+let root_view program model = Fragment [program.view model]
+
 /// Mounts a component program onto a fresh in-memory test host.
 /// Building the initial tree sends no message and records zero log entries.
 mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
@@ -356,7 +425,7 @@ let mount program =
     ops = []
     text_updates = 0
   }
-  let initial_view = program.view program.init
+  let initial_view = root_view program program.init
   let (tree, patch) = mount_node initial_view initial_patch
   let state = {
     program
@@ -386,7 +455,7 @@ let apply_message st msg =
     commands = cmds
   }
   let next_log = Log.record entry_input st.log
-  let next_view = st.program.view next_m
+  let next_view = root_view st.program next_m
   let (tree, patch) = patch_node st.tree next_view (to_patch_state st)
   let updated = { ...st; model = next_m; log = next_log }
   apply_patch_state updated tree patch

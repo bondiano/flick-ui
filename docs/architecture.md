@@ -76,28 +76,33 @@ The initial harness ships a verified cross-target slice of [#8](https://github.c
 - `Ui.Core` (`Next`, `Policy`, `InstancePath`, `Program`)
 - `Ui.Node` (portable `ElementKind`, `EventKind`, `EventSnapshot`, `DefaultAction`, `EventBinding`, `Node`, pure constructors)
 - `Ui.Log` (`MsgSource`, `LogEntry`, `MessageLog`, pure `replay` fold)
-- `Ui.Host` (`NodeId`, `BindingId`, `HostOp`, `RuntimeStats`, `MountedRoot` in-memory test host with retained-node text patching, binding preservation/revocation, and idempotent `close`)
+- `Ui.Host` (`NodeId`, `BindingId`, `HostOp`, `RuntimeStats`, `MountedRoot` in-memory test host with keyed reconciliation, retained-node text patching, binding preservation/revocation, and idempotent `close`)
 - `Ui` (public facade module)
-- `test/Ui/CounterTest.fl` (counter acceptance baseline, unknown/revoked binding dispatch, idempotent close, and deterministic log replay)
+- [`test/Ui/CounterTest.fl`](../packages/ui-core/test/Ui/CounterTest.fl) (counter acceptance baseline, unknown/revoked binding dispatch, idempotent close, and deterministic log replay)
+- [`test/Ui/KeyedTest.fl`](../packages/ui-core/test/Ui/KeyedTest.fl) (row identity, binding lifetime, mixed sibling lists and fragments)
 
-Remaining scope for `#8` builds directly on these modules: child component instances and scopes, keyed list reconciliation, command runners with `exhaust`/`latest`/`queue n`/`concurrent n` policies, keyed subscriptions, effect-row stores, failure boundaries, and checked-facts export.
+### Keyed rows in the in-memory host
 
-### Suggested first steps for [#8](https://github.com/bondiano/flick-ui/issues/8)
+[`Ui.Host`](../packages/ui-core/src/Ui/Host.fl) matches elements within each
+parent by key and element kind. Use unique keys among siblings. Fragments
+share the enclosing sibling list. Unkeyed nodes match by position and kind.
 
-1. **Preserve keyed rows on reorder.** [`Ui.Host.patch_children`](../packages/ui-core/src/Ui/Host.fl)
-   currently pairs siblings by position. Start with a test beside
-   [`CounterTest`](../packages/ui-core/test/Ui/CounterTest.fl) for the
-   [browser's existing row sequence](../packages/ui-web/test/browser.mjs).
-   Moving `[a, b]` to `[b, a]` should change text order in one commit, preserve
-   both nodes and binding IDs, and route clicks to the right row. Removing
-   `a` revokes its binding. A late click must return `AllowDefault` without
-   logging a message. Reinserting `a` gives it a fresh identity. Run `just test`
-   across VM, JS and Go.
-2. **Give each child its own Model and scope.** Reordering siblings or changing
+Moving `[a, b]` to `[b, a]` changes tree order in memory and records one
+`Commit`. `Host.texts` follows tree order. `Host.binding_ids` stays in
+registration order. Retained bindings dispatch to the latest handler.
+Removal revokes the old binding, and reinsertion allocates a fresh ID.
+The [browser test](../packages/ui-web/test/browser.mjs) checks the corresponding DOM identities.
+
+### Next steps for [#8](https://github.com/bondiano/flick-ui/issues/8)
+
+1. **Give each child its own Model and scope.** Reordering siblings or changing
    props should preserve a child's instance path and Model. Removing a child
    closes its scope once. Reinserting it starts from `init`.
-3. **Tie commands and subscriptions to that scope.** Exercise reentry, overflow
+2. **Tie commands and subscriptions to that scope.** Exercise reentry, overflow
    and cancellation per instance. Verify that close joins active runs and
    ignores late completions. Record three clicks and one command result for
    [Replay (#9)](https://github.com/bondiano/flick-ui/issues/9). Replaying
    the session should reproduce the Models and command starts without running effects.
+3. **Add effect-row stores, failure boundaries and checked-facts export.**
+   Verify that a missing provider fails at the mount site and that the counter's
+   checked facts survive optimization.
