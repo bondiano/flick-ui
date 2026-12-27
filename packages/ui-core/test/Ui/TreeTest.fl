@@ -1,0 +1,191 @@
+module Ui.TreeTest
+
+import Flick.Defect as Defect
+import Ref
+import Test exposing (expect, to)
+import Ui.Core as C
+import Ui.Command as Cmd
+import Ui.Component exposing (Action(..))
+import Ui.Effects as Fx
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (EventSnapshot(..))
+import Ui.Tree as T
+
+type Props = Page | Group String | Counter String
+type Model = Layout Bool Int | Panel | Value Int
+type Msg = Count | Changed Int | Replace | Crash | BadView
+  deriving Eq, Show
+
+type alias Spec = T.Spec Props Model Msg Int
+type alias Root = H.MountedRoot (T.Snapshot Props Model Msg Int) (T.Message Msg) (T.Work Int)
+
+page : Spec
+let page = {
+  name = "Page"
+  init = Layout false 0
+  update = fun model msg ->
+    match (model, msg) with
+    | (Layout swap n, Replace) -> C.stay (Layout (not swap) n)
+    | (Layout swap _, Changed value) -> C.stay (Layout swap value)
+    | _ -> C.stay model
+  view = fun model ->
+    match model with
+    | Layout swap n ->
+      let key = if swap then "new" else "one"
+      [
+        T.content [N.button [N.on_click Replace] [N.text (show n)]],
+        T.child key (Group "L") identity,
+        T.child "two" (Group "R") identity,
+      ]
+    | Panel -> []
+    | Value _ -> []
+  subscriptions = fun _ -> []
+  fallback = N.text
+}
+
+group : String -> Spec
+let group label = {
+  name = "Group"
+  init = Panel
+  update = fun model msg -> C.with_cmd model (Emit msg)
+  view = fun _ ->
+    let mapped = fun
+      | Changed value -> Changed (value + 10)
+      | msg -> msg
+    [T.child "same" (Counter label) mapped]
+  subscriptions = fun _ -> []
+  fallback = N.text
+}
+
+counter : String -> Spec
+let counter label = {
+  name = "Counter"
+  init = Value 0
+  update = fun model msg ->
+    match (model, msg) with
+    | (Value n, Count) -> C.with_cmds (Value (n + 1)) [Run n, Emit (Changed (n + 1))]
+    | (_, Crash) -> Defect.defect "update failed"
+    | (_, BadView) -> C.stay (Value (-1))
+    | _ -> C.stay model
+  view = fun model ->
+    match model with
+    | Value n when n < 0 -> Defect.defect "view failed"
+    | Value n -> [T.content [N.button [N.on_click Count] [N.text (label ++ show n)]]]
+    | Panel -> []
+    | Layout _ _ -> []
+  subscriptions = fun _ -> ["timer"]
+  fallback = fun reason -> N.text (label ++ reason)
+}
+
+app : T.App Props Model Msg Int
+let app = {
+  root = Page
+  define = fun
+    | Page -> page
+    | Group label -> group label
+    | Counter label -> counter label
+}
+
+click : Root -> Int ->{State} Unit
+let click root id = ignore (H.dispatch root (BindingId id) ClickEvent)
+
+left : C.InstanceScope
+let left = {
+  path =
+    C.child_path (C.child_path (C.root_path "Page") "Group" (Some "one")) "Counter" (Some "same")
+  generation = 1
+}
+
+suite "nested component scopes" {
+  test "identical keys under different parents isolate state and map outputs once per level" {
+    let root = T.mount app
+    expect (H.texts root) |> to.equal ["0", "L0", "R0"]
+    click root 1
+    expect (H.texts root) |> to.equal ["11", "L1", "R0"]
+    expect (H.stats root).commits |> to.equal 2
+    let entries = Log.entries (H.log root)
+    expect (List.map (C.format_path _.path) entries) |> to.equal ["Page/Group[one]/Counter[same]", "Page/Group[one]", "Page"]
+    expect (List.map .source entries) |> to.equal [Log.FromHandler, Log.FromChild left.path, Log.FromChild (List.take 2 left.path)]
+    click root 2
+    click root 2
+    expect (H.texts root) |> to.equal ["12", "L1", "R2"]
+    let (state, work) = T.replay app (H.log root)
+    expect (List.map .value work) |> to.equal [0, 0, 1]
+    let replayed = H.mount { name = "Replay"; init = state; update = fun m _ -> C.stay m; view = T.render }
+    expect (H.texts replayed) |> to.equal ["12", "L1", "R2"]
+    H.close replayed
+    H.close root
+  }
+
+  test "removal stops the subtree's subscriptions and commands before releasing providers leaf-first" {
+    let order = Ref.make []
+    let mark = fun label -> Ref.update order (List.append _ [label])
+    let perform = fun
+      | Fx.Unlisten source -> mark ("stop " ++ show source.id)
+      | Fx.Interrupt id -> mark ("cancel " ++ show id)
+      | Fx.Join id -> mark ("join " ++ show id)
+      | _ -> ()
+    let root = T.managed app (fun _ -> ("load", C.Exhaust)) perform
+    let group_one = { path = List.take 2 left.path; generation = 0 }
+    let _ = H.on_scope_close root left (fun _ -> mark "leaf")
+    let _ = H.on_scope_close root group_one (fun _ -> mark "group")
+    click root 1
+    click root 2
+    click root 1
+    expect (List.map .id (Cmd.active (H.activity root).commands)) |> to.equal [0, 1]
+    click root 0
+    expect (Ref.get order) |> to.equal ["stop 0", "cancel 0", "join 0", "leaf", "group"]
+    expect (H.texts root) |> to.equal ["12", "L0", "R1"]
+    expect (H.resolve root 0 (T.At left Count)) |> to.equal false
+    expect (H.emit_source root 0 (T.At left Count)) |> to.equal false
+    expect (H.send root Log.FromHandler (T.At left Count)) |> to.equal false
+    expect (List.map .id (Cmd.active (H.activity root).commands)) |> to.equal [1]
+    H.close root
+    H.close root
+    expect (List.take_right 2 (Ref.get order)) |> to.equal ["cancel 1", "join 1"]
+  }
+
+  test "a failed child stays on its fallback across parent updates and remounts on a key change" {
+    let root = T.managed app (fun _ -> ("load", C.Latest)) (fun _ -> ())
+    click root 1
+    expect (H.reject root 0 "offline" (T.Failure left "offline")) |> to.equal true
+    expect (H.texts root) |> to.equal ["11", "Loffline", "R0"]
+    click root 1
+    click root 2
+    expect (H.texts root) |> to.equal ["11", "Loffline", "R1"]
+    expect (H.send root Log.FromHandler (T.At left Count)) |> to.equal false
+    click root 0
+    expect (H.texts root) |> to.equal ["11", "L0", "R1"]
+    H.close root
+  }
+
+  test "a pure update or view defect cannot take down its sibling" {
+    let root = T.mount app
+    let _ = H.send root Log.FromHandler (T.At left Crash)
+    expect (H.texts root) |> to.equal ["0", "Lupdate failed", "R0"]
+    click root 2
+    expect (H.texts root) |> to.equal ["11", "Lupdate failed", "R1"]
+    H.close root
+    let another = T.mount app
+    let _ = H.send another Log.FromHandler (T.At left BadView)
+    expect (H.texts another) |> to.equal ["0", "Lview failed", "R0"]
+    H.close another
+  }
+}
+
+suite "root failure" {
+  test "a failed root revokes its own sources and work while retaining fallback text" {
+    let example = { ...app; root = Counter "root" }
+    let root = T.managed example (fun _ -> ("load", C.Exhaust)) (fun _ -> ())
+    click root 0
+    expect (List.length (Cmd.active (H.activity root).commands)) |> to.equal 1
+    let target = T.root_scope "Counter"
+    let _ = H.send root Log.FromHandler (T.Failure target "offline")
+    expect (H.texts root) |> to.equal ["rootoffline"]
+    expect (H.activity root).sources |> to.equal []
+    expect (Cmd.active (H.activity root).commands) |> to.equal []
+    expect (H.resolve root 0 (T.At target Count)) |> to.equal false
+    H.close root
+  }
+}

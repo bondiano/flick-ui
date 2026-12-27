@@ -10,7 +10,21 @@ module Ui.Host exposing (
   mount_runtime,
   scopes,
   on_scope_close,
+  on_close,
   dispatch,
+  send,
+  manage,
+  manage_scoped,
+  activity,
+  receipts,
+  resolve,
+  reject,
+  emit_source,
+  enqueue,
+  flush,
+  try_mount,
+  ElementInfo,
+  elements,
   binding_ids,
   texts,
   model,
@@ -20,6 +34,9 @@ module Ui.Host exposing (
   close,
 )
 
+import Effect
+import Ui.Command as Cmd
+import Ui.Effects as Fx
 import EqHash
 import HashMap
 import HashSet
@@ -31,6 +48,7 @@ import Ui.Node exposing (
   DefaultAction(..),
   ElementKind,
   EventBinding,
+  EventKind,
   EventSnapshot,
   Node(..),
 )
@@ -114,6 +132,17 @@ type alias RootState model msg cmd = {
   patch : PatchState msg
   commits : Int
   log : MessageLog msg cmd
+  driver : Option (Fx.Driver model cmd)
+  root_live : model -> Bool
+  outbox : List (Fx.Change cmd)
+  running : List Int
+  listening : List Int
+  draining : Bool
+  activity : Fx.Activity cmd
+  receipts : List (Int, Int, Option String)
+  queue : List (MsgSource, msg)
+  ready : Bool
+  finalizers : List Finalizer
   closed : Bool
 }
 
@@ -421,8 +450,8 @@ let rec collect_texts = fun
 
 /// Mount a pure runtime in the same commit, event and teardown machinery as
 /// a single Program. The root container always owns a sibling list.
-mount_runtime : Runtime model msg cmd -> model ->{Alloc} MountedRoot model msg cmd
-let mount_runtime runtime initial =
+prepare : Bool -> Runtime model msg cmd -> model ->{Alloc} MountedRoot model msg cmd
+let prepare ready runtime initial =
   let initial_patch = {
     next_node_id = 0
     next_binding_id = 0
@@ -438,17 +467,29 @@ let mount_runtime runtime initial =
     runtime
     model = initial
     tree
-    patch = commit patch
-    commits = 1
+    patch = if ready then commit patch else patch
+    commits = if ready then 1 else 0
     log = Log.empty
+    driver = None
+    root_live = fun _ -> true
+    outbox = []
+    running = []
+    listening = []
+    draining = false
+    activity = Fx.empty
+    receipts = []
+    queue = []
+    ready
+    finalizers = []
     closed = false
   }
   MountedRoot (Ref.make state)
 
-/// Mounts a component program onto a fresh in-memory test host.
-/// Building the initial tree sends no message and records zero log entries.
-mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
-let mount program =
+mount_runtime : Runtime model msg cmd -> model ->{Alloc} MountedRoot model msg cmd
+let mount_runtime = prepare true
+
+program_runtime : Program model msg (Node msg) cmd -> Runtime model msg cmd
+let program_runtime program =
   let deliver = fun model msg ->
     let outcome = program.update model msg
     let entry = {
@@ -458,14 +499,54 @@ let mount program =
       commands = next_cmds outcome
     }
     (next_model outcome, [entry])
-  mount_runtime { view = program.view; deliver; release = identity } program.init
+  { view = program.view; deliver; release = identity }
 
-apply_message : RootState model msg cmd -> msg -> RootState model msg cmd
-let apply_message st msg =
+/// Building the initial tree sends no message and records zero log entries.
+mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
+let mount program = mount_runtime (program_runtime program) program.init
+
+refresh : Int -> RootState model msg cmd -> RootState model msg cmd
+let refresh seq st =
+  match st.driver with
+  | None -> st
+  | Some driver ->
+    let root = if st.root_live st.model then [driver.root] else []
+    let owners = List.append (List.map .owner st.patch.lifetimes) root
+    let activity = Fx.reconcile seq owners (driver.subscriptions st.model) st.activity
+    { ...st; activity }
+
+record_delivery : RootState model msg cmd -> RecordInput msg cmd -> RootState model msg cmd
+let record_delivery st entry =
+  match st.driver with
+  | None -> { ...st; log = Log.record entry st.log }
+  | Some driver ->
+    let seq = Log.length st.log
+    let admit = fun acc cmd -> Fx.schedule seq (driver.describe cmd) acc
+    let activity = List.fold_left admit st.activity entry.commands
+    let commands = Fx.starts_at seq activity
+    { ...st; activity; log = Log.record { ...entry; commands } st.log }
+
+reduce : RootState model msg cmd -> (MsgSource, msg) -> RootState model msg cmd
+let reduce st (source, msg) =
   let (model, entries) = st.runtime.deliver st.model msg
-  let log = List.fold_left (Log.record _2 _1) st.log entries
-  let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
-  { ...st; model; log; tree; patch = commit patch; commits = st.commits + 1 }
+  match entries with
+  | [] -> st
+  | [first, ...rest] ->
+    let deliveries = List.append [{ ...first; source }] rest
+    let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
+    let updated = { ...st; model; tree; patch }
+    List.fold_left record_delivery (refresh (Log.length st.log) updated) deliveries
+
+batch : RootState model msg cmd -> List (MsgSource, msg) -> RootState model msg cmd
+let batch st messages =
+  let next = List.fold_left reduce st messages
+  if Log.length next.log == Log.length st.log then
+    st
+  else
+    { ...next; patch = commit next.patch; commits = st.commits + 1 }
+
+apply_message : RootState model msg cmd -> MsgSource -> msg -> RootState model msg cmd
+let apply_message st source msg = batch st [(source, msg)]
 
 dispatch_active :
   RootState model msg cmd ->
@@ -476,38 +557,278 @@ let dispatch_active st active snapshot =
   let action = active.binding.prevent_default snapshot
   match active.binding.to_msg snapshot with
   | None -> (action, st)
-  | Some msg -> (action, apply_message st msg)
+  | Some msg -> (action, apply_message st FromHandler msg)
 
 dispatch_step :
   BindingId -> EventSnapshot -> RootState model msg cmd -> (DefaultAction, RootState model msg cmd)
 let dispatch_step binding_id snapshot st =
-  if st.closed then
+  if st.closed || not st.ready then
     (AllowDefault, st)
   else
     match List.find (_.id == binding_id) st.patch.bindings with
     | None -> (AllowDefault, st)
     | Some active -> dispatch_active st active snapshot
 
-// Detach finalizers inside the same atomic edit that revokes the bindings.
-// Run them afterwards so a reentrant close or dispatch sees committed state.
+close_state : RootState model msg cmd -> (Unit, RootState model msg cmd)
+let close_state st =
+  if st.closed then
+    ((), st)
+  else
+    let cleared = unmount_node st.tree st.patch
+    let patch = { ...cleared; pending = List.append cleared.pending st.finalizers }
+    (
+      (),
+      {
+        ...st
+        tree = MEmpty
+        activity = Fx.shutdown (Log.length st.log) st.activity
+        queue = []
+        model = st.runtime.release st.model
+        patch
+        finalizers = []
+        closed = true
+      },
+    )
+
+// Drivers and provider cleanup can re-enter the host. Keep a single drain
+// per root so recursively submitted events cannot overtake pending joins.
+type Dispatch cmd = Perform (Fx.Change cmd) | Release Finalizer | Idle
+
+take_action : RootState model msg cmd -> (Dispatch cmd, RootState model msg cmd)
+let take_action st =
+  match (st.outbox, st.patch.pending) with
+  | ([change, ...rest], _) -> (Perform change, { ...st; outbox = rest })
+  | ([], [cleanup, ...rest]) -> (
+    Release cleanup,
+    { ...st; patch = { ...st.patch; pending = rest } },
+  )
+  | ([], []) ->
+    let driver = if st.closed then None else st.driver
+    (Idle, { ...st; driver; draining = false })
+
+// Closing from an earlier callback may revoke a planned start before
+// acquisition. Never issue an interrupt, join or unlisten for a skipped start.
+claim : Fx.Change cmd -> RootState model msg cmd -> (Bool, RootState model msg cmd)
+let claim change st =
+  match change with
+  | Fx.Start run ->
+    // A later Latest in the same batch still has to interrupt the first run.
+    let live = List.any (== run.request.owner) st.activity.owners
+    if live then (true, { ...st; running = List.append [run.id] st.running }) else (false, st)
+  | Fx.Listen source ->
+    let live = List.any (_.id == source.id) st.activity.sources
+    if live then
+      (true, { ...st; listening = List.append [source.id] st.listening })
+    else
+      (false, st)
+  | Fx.Unlisten source -> (
+    List.any (== source.id) st.listening,
+    { ...st; listening = List.filter (!= source.id) st.listening },
+  )
+  | Fx.Interrupt id -> (List.any (== id) st.running, st)
+  | Fx.Join id -> (List.any (== id) st.running, { ...st; running = List.filter (!= id) st.running })
+  | Fx.Report _ _ -> (true, st)
+
+plan :
+  (RootState model msg cmd -> (a, RootState model msg cmd)) ->
+  RootState model msg cmd ->
+  ((a, Bool), RootState model msg cmd)
+let plan change st =
+  let (value, next) = change st
+  let changes = Fx.since st.activity next.activity
+  let outbox = List.append st.outbox changes
+  let busy = st.draining || not (List.is_empty outbox && List.is_empty next.patch.pending)
+  let driver = if next.closed && not busy then None else next.driver
+  ((value, busy && not st.draining), { ...next; driver; outbox; draining = busy })
+
+// An adapter defect during acquisition is fatal to the attachment. Application
+// command failures instead use reject, which can select a child fallback.
+driver_failure :
+  Ref (RootState model msg cmd) -> Fx.Driver model cmd -> Fx.Change cmd -> String ->{State} Unit
+let driver_failure cell driver event reason =
+  let abort = fun owner ->
+    ignore (Ref.modify cell (plan close_state))
+    ignore (Fx.interpret driver (Fx.Report owner reason))
+  match event with
+  | Fx.Start run -> abort run.request.owner
+  | Fx.Listen source -> abort source.key.owner
+  | Fx.Report _ _ -> ()
+  | _ -> ignore (Fx.interpret driver (Fx.Report driver.root reason))
+
+drain : forall model msg cmd. Ref (RootState model msg cmd) ->{State} Unit
+let rec drain cell =
+  let driver = (Ref.get cell).driver
+  match Ref.modify cell take_action with
+  | Idle -> ()
+  | Release release ->
+    let report = fun reason ->
+      match driver with
+      | None -> ()
+      | Some adapter -> ignore (Fx.interpret adapter (Fx.Report adapter.root reason))
+    Effect.catch_defect report (task { release () })
+    drain cell
+  | Perform event ->
+    match driver with
+    | Some adapter when Ref.modify cell (claim event) ->
+      match Fx.interpret adapter event with
+      | Ok () -> ()
+      | Err reason -> driver_failure cell adapter event reason
+    | _ -> ()
+    drain cell
+
 publish :
   MountedRoot model msg cmd -> (RootState model msg cmd -> (a, RootState model msg cmd)) ->{State} a
 let publish root change =
   match root with
   | MountedRoot cell ->
-    let (result, pending) =
-      Ref.modify cell (fun st ->
-        let (value, next) = change st
-        let patch = { ...next.patch; pending = [] }
-        ((value, next.patch.pending), { ...next; patch })
-      )
-    List.fold_left (fun _ (release : Finalizer) -> release ()) () pending
+    let (result, run) = Ref.modify cell (plan change)
+    if run then drain cell
     result
+
+/// Attach a driver whose root may end before the host, for example when
+/// the root switches to a failure fallback.
+manage_scoped : MountedRoot model msg cmd -> Fx.Driver model cmd -> (model -> Bool) ->{State} Bool
+let manage_scoped root driver root_live =
+  publish root (fun st ->
+    match st.driver with
+    | None when not st.closed && st.ready && Log.length st.log == 0 -> (
+      true,
+      refresh (-1) { ...st; driver = Some driver; root_live },
+    )
+    | _ -> (false, st)
+  )
+
+/// Attach a driver once, before the first delivery. Mount subscriptions
+/// after commit so that even a synchronous source sees a live tree.
+manage : MountedRoot model msg cmd -> Fx.Driver model cmd ->{State} Bool
+let manage root driver = manage_scoped root driver (fun _ -> true)
+
+/// Inspect live runs, subscriptions and the sequence-numbered effect trace.
+activity : MountedRoot model msg cmd ->{State} Fx.Activity cmd
+let activity root =
+  match root with
+  | MountedRoot cell -> (Ref.get cell).activity
+
+/// Completion identity alongside the message log for policy-aware replay.
+/// Each item identifies the delivery sequence, run ID and optional failure.
+receipts : MountedRoot model msg cmd ->{State} List (Int, Int, Option String)
+let receipts root =
+  match root with
+  | MountedRoot cell -> List.reverse (Ref.get cell).receipts
+
+deliver_owned :
+  InstanceScope -> MsgSource -> msg -> RootState model msg cmd -> (Bool, RootState model msg cmd)
+let deliver_owned owner source msg st =
+  let next = apply_message st source msg
+  match List.drop (Log.length st.log) (Log.entries next.log) with
+  | [entry, ..._] when entry.path == owner.path -> (true, next)
+  | _ -> (false, st)
+
+/// Drain a FIFO batch with one visible commit. No callback observes a partial flush.
+flush : MountedRoot model msg cmd ->{State} Unit
+let flush root =
+  match root with
+  | MountedRoot cell ->
+    if not (List.is_empty (Ref.get cell).queue) then
+      publish root (fun st -> ((), batch { ...st; queue = [] } st.queue))
+
+finish_run : MountedRoot model msg cmd -> Int -> Option String -> msg ->{State} Bool
+let finish_run root id failure msg =
+  flush root
+  publish root (fun st ->
+    match List.find (_.id == id) (Cmd.active st.activity.commands) with
+    | None -> (false, st)
+    | Some _ when not (List.any (== id) st.running) -> (false, st)
+    | Some run ->
+      let activity = Fx.complete (Log.length st.log) run failure st.activity
+      let source = FromCommand run.request.name
+      let (accepted, next) = deliver_owned run.request.owner source msg { ...st; activity }
+      let receipts = List.append [(Log.length st.log, id, failure)] st.receipts
+      if accepted then (true, { ...next; receipts }) else (false, st)
+  )
+
+/// Accept each completion once, and only for the original instance.
+resolve : MountedRoot model msg cmd -> Int -> msg ->{State} Bool
+let resolve root id msg = finish_run root id None msg
+
+/// Report the failure to the supervisor and deliver its mapped message.
+reject : MountedRoot model msg cmd -> Int -> String -> msg ->{State} Bool
+let reject root id reason msg = finish_run root id (Some reason) msg
+
+/// A removed subscription cannot publish through a newly reused key.
+emit_source : MountedRoot model msg cmd -> Int -> msg ->{State} Bool
+let emit_source root id msg =
+  flush root
+  publish root (fun st ->
+    match List.find (_.id == id) st.activity.sources with
+    | None -> (false, st)
+    | Some _ when not (List.any (== id) st.listening) -> (false, st)
+    | Some source -> deliver_owned source.key.owner (FromSubscription source.key.name) msg st
+  )
+
+/// Queue a message without rendering. Close drops all outstanding deliveries.
+enqueue : MountedRoot model msg cmd -> MsgSource -> msg ->{State} Bool
+let enqueue root source msg =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      if st.closed || not st.ready then
+        (false, st)
+      else
+        (true, { ...st; queue = List.append st.queue [(source, msg)] })
+    )
 
 /// Dispatches a host event snapshot to an active binding.
 /// A closed root or revoked binding sends no message and returns `AllowDefault`.
 dispatch : MountedRoot model msg cmd -> BindingId -> EventSnapshot ->{State} DefaultAction
-let dispatch root binding_id snapshot = publish root (dispatch_step binding_id snapshot)
+let dispatch root binding_id snapshot =
+  flush root
+  publish root (dispatch_step binding_id snapshot)
+
+/// Deliver a non-DOM message through the same commit path as a binding.
+/// A closed root refuses delivery. Only the initial message inherits source.
+send : MountedRoot model msg cmd -> MsgSource -> msg ->{State} Bool
+let send root source msg =
+  flush root
+  publish root (fun st ->
+    if st.closed || not st.ready then
+      (false, st)
+    else
+      let next = apply_message st source msg
+      (next.commits != st.commits, next)
+  )
+
+/// Observable data for queries, in document order, with no handler closures.
+type alias ElementInfo = {
+  tag : ElementKind
+  attrs : List Attr
+  texts : List String
+  events : List (EventKind, BindingId)
+}
+
+collect_elements : forall msg. List (ActiveBinding msg) -> MountedNode -> List ElementInfo
+let rec collect_elements bindings node =
+  let children = List.flat_map (collect_elements bindings)
+  match node with
+  | MEmpty -> []
+  | MText _ _ -> []
+  | MBoundary _ items -> children items
+  | MFragment items -> children items
+  | MElement el ->
+    let events =
+      List.map
+        (fun entry -> (entry.binding.event, entry.id))
+        (List.filter (_.node_id == el.id) bindings)
+    let info = { tag = el.tag; attrs = el.attrs; texts = collect_texts node; events }
+    List.append [info] (children el.children)
+
+/// Snapshot committed elements and their active event IDs.
+elements : MountedRoot model msg cmd ->{State} List ElementInfo
+let elements root =
+  match root with
+  | MountedRoot cell ->
+    let st = Ref.get cell
+    collect_elements st.patch.bindings st.tree
 
 /// Lists currently active binding IDs in registration order.
 binding_ids : MountedRoot model msg cmd ->{State} List BindingId
@@ -575,14 +896,42 @@ let on_scope_close root owner release =
       (List.any (_.owner == owner) live, { ...st; patch })
     )
 
-close_state : RootState model msg cmd -> (Unit, RootState model msg cmd)
-let close_state st =
-  if st.closed then
-    ((), st)
-  else
-    let patch = unmount_node st.tree st.patch
-    ((), { ...st; tree = MEmpty; model = st.runtime.release st.model; patch; closed = true })
+/// Root-owned providers release after all child scopes, in reverse order.
+on_close : MountedRoot model msg cmd -> Finalizer ->{State} Bool
+let on_close root release =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      if st.closed then
+        (false, st)
+      else
+        (true, { ...st; finalizers = List.append [release] st.finalizers })
+    )
 
 /// Closes the root idempotently, revoking all bindings and releasing host nodes.
 close : MountedRoot model msg cmd ->{State} Unit
 let close root = publish root close_state
+
+/// Two-phase attachment for fallible hosts. Resources can register cleanup
+/// during attach, but dispatch is disabled until the single commit succeeds.
+try_mount :
+  Program model msg (Node msg) cmd ->
+  (MountedRoot model msg cmd ->{State} Result String Unit) ->{Alloc, State}
+  Result String (MountedRoot model msg cmd)
+let try_mount program attach =
+  let root = prepare false (program_runtime program) program.init
+  match root with
+  | MountedRoot cell ->
+    match Effect.catch_defect Err (task { attach root }) with
+    | Err reason ->
+      close root
+      Err reason
+    | Ok () ->
+      let live =
+        Ref.modify cell (fun st ->
+          if st.closed then
+            (false, st)
+          else
+            (true, { ...st; ready = true; commits = 1; patch = commit st.patch })
+        )
+      if live then Ok root else Err "attachment closed"

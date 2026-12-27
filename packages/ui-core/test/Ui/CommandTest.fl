@@ -1,0 +1,247 @@
+module Ui.CommandTest
+
+import Effect
+import Ref
+import Test exposing (expect, to)
+import Ui.Command as Cmd
+import Ui.Core as C exposing (Policy(..))
+import Ui.Effects as Fx exposing (Change(..))
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (EventSnapshot(..), Node)
+
+type Msg = Send | Done | Disable | Enable
+  deriving Eq, Show
+
+type alias Model = { count : Int; enabled : Bool }
+type alias Root = H.MountedRoot Model Msg Int
+
+program : C.Program Model Msg (Node Msg) Int
+let program = {
+  name = "Root"
+  init = { count = 0; enabled = true }
+  update = fun model msg ->
+    match msg with
+    | Send -> C.with_cmd { ...model; count = model.count + 1 } model.count
+    | Done -> C.stay { ...model; count = 0 }
+    | Disable -> C.stay { ...model; enabled = false }
+    | Enable -> C.stay { ...model; enabled = true }
+  view = fun model -> N.button [N.on_click Send] [N.text (show model.count)]
+}
+
+owner : C.InstanceScope
+let owner = { path = C.root_path "Root"; generation = -1 }
+
+request : Policy -> Int -> Cmd.Request Int
+let request policy value = { owner; name = "load"; policy; value }
+
+key : Fx.Key
+let key = { owner; name = "timer" }
+
+driver : Policy -> (Change Int ->{State} Unit) -> Fx.Driver Model Int
+let driver policy perform = {
+  root = owner
+  describe = request policy
+  subscriptions = fun model -> if model.enabled then [key, key] else []
+  perform
+}
+
+click : Root ->{State} Unit
+let click root = ignore (H.dispatch root (BindingId 0) ClickEvent)
+
+launch : Policy ->{Alloc, State} (Root, Ref (List (Change Int)))
+let launch policy =
+  let root = H.mount program
+  let trace = Ref.make []
+  let perform = fun change -> Ref.update trace (List.append _ [change])
+  let _ = H.manage root (driver policy perform)
+  (root, trace)
+
+start : Policy -> Int -> Change Int
+let start policy id = Start { id; request = request policy id }
+
+suite "managed commands" {
+  test "exhaust applies both clicks, records one start, then accepts a fresh run" {
+    let (root, trace) = launch Exhaust
+    click root
+    click root
+    expect (H.texts root) |> to.equal ["2"]
+    expect (List.map .commands (Log.entries (H.log root))) |> to.equal [[0], []]
+    expect (Ref.get trace) |> to.equal [Listen { id = 0; key }, start Exhaust 0]
+    expect (H.resolve root 0 Done) |> to.equal true
+    expect (H.resolve root 0 Done) |> to.equal false
+    click root
+    expect (List.map .source (Log.entries (H.log root))) |> to.equal [Log.FromHandler, Log.FromHandler, Log.FromCommand "load", Log.FromHandler]
+    expect (H.receipts root) |> to.equal [(2, 0, None)]
+    H.close root
+    expect (List.drop 3 (Ref.get trace)) |> to.equal [Start { id = 1; request = request Exhaust 0 }, Unlisten { id = 0; key }, Interrupt 1, Join 1]
+  }
+
+  test "latest interrupts and joins before starting the replacement" {
+    let (root, trace) = launch Latest
+    click root
+    click root
+    expect (List.drop 1 (Ref.get trace)) |> to.equal [start Latest 0, Interrupt 0, Join 0, start Latest 1]
+    expect (H.resolve root 0 Done) |> to.equal false
+    expect (H.reject root 1 "offline" Done) |> to.equal true
+    expect (List.drop 5 (Ref.get trace)) |> to.equal [Join 1, Report owner "offline"]
+    expect (H.receipts root) |> to.equal [(2, 1, Some "offline")]
+    click root
+    H.close root
+    expect (List.take_right 2 (Ref.get trace)) |> to.equal [Interrupt 2, Join 2]
+  }
+
+  test "bounded queues promote FIFO, report overflow, and discard waiting work on close" {
+    let (root, trace) = launch (Queue 2)
+    click root
+    click root
+    click root
+    click root
+    expect (List.map .value (Cmd.waiting (H.activity root).commands)) |> to.equal [1, 2]
+    expect (List.drop 1 (Ref.get trace)) |> to.equal [start (Queue 2) 0, Report owner "overflow: load"]
+    expect (H.resolve root 0 Done) |> to.equal true
+    expect (List.map .commands (Log.entries (H.log root))) |> to.equal [[0], [], [], [], [1]]
+    expect (List.take_right 2 (Ref.get trace)) |> to.equal [Join 0, start (Queue 2) 1]
+    H.close root
+    expect (Cmd.waiting (H.activity root).commands) |> to.equal []
+    expect (H.resolve root 1 Done) |> to.equal false
+    expect (List.take_right 2 (Ref.get trace)) |> to.equal [Interrupt 1, Join 1]
+  }
+
+  test "concurrent capacity frees on out-of-order completion and joins all live runs" {
+    let (root, trace) = launch (Concurrent 2)
+    click root
+    click root
+    click root
+    expect (List.take_right 1 (Ref.get trace)) |> to.equal [Report owner "overflow: load"]
+    expect (H.resolve root 1 Done) |> to.equal true
+    click root
+    expect (List.map .id (Cmd.active (H.activity root).commands)) |> to.equal [0, 2]
+    H.close root
+    expect (List.take_right 4 (Ref.get trace)) |> to.equal [Interrupt 0, Join 0, Interrupt 2, Join 2]
+  }
+
+  test "a declaration is scoped by lifetime and name, even when keys are reused" {
+    let job = request Exhaust 1
+    let other = { ...job; owner = { ...owner; generation = 9 } }
+    let jobs = Cmd.submit other (Cmd.submit job Cmd.empty)
+    let more = Cmd.submit { ...job; name = "save" } jobs
+    expect (List.map .id (Cmd.active more)) |> to.equal [0, 1, 2]
+    let remaining = Cmd.revoke owner more
+    expect (List.map .id (Cmd.active remaining)) |> to.equal [1]
+    expect (Cmd.active (Cmd.submit job (Cmd.close remaining))) |> to.equal []
+  }
+}
+
+suite "host lifecycle" {
+  test "new subscription tickets reject stale items, preserving retained keys" {
+    let (root, trace) = launch Exhaust
+    expect (H.emit_source root 0 Disable) |> to.equal true
+    expect (H.send root Log.FromHandler Enable) |> to.equal true
+    expect (H.emit_source root 0 Send) |> to.equal false
+    expect (H.emit_source root 1 Send) |> to.equal true
+    expect (List.take 3 (Ref.get trace)) |> to.equal [Listen { id = 0; key }, Unlisten { id = 0; key }, Listen { id = 1; key }]
+    expect (List.map .source (Log.entries (H.log root))) |> to.equal [Log.FromSubscription "timer", Log.FromHandler, Log.FromSubscription "timer"]
+    H.close root
+    expect (H.emit_source root 1 Send) |> to.equal false
+  }
+
+  test "queued deliveries commit once, close clears the inbox and joins before releases" {
+    let (root, trace) = launch Exhaust
+    let _ = H.enqueue root Log.FromHandler Send
+    let _ = H.enqueue root Log.FromHandler Send
+    H.flush root
+    expect (H.stats root).commits |> to.equal 2
+    expect (H.texts root) |> to.equal ["2"]
+    let _ = H.enqueue root Log.FromHandler Done
+    let observed = Ref.make []
+    let _ = H.on_close root (fun _ -> Ref.set observed (Ref.get trace))
+    let _ = H.on_close root (fun _ -> Effect.die "release")
+    H.close root
+    H.flush root
+    H.close root
+    expect (List.take_right 3 (Ref.get observed)) |> to.equal [Interrupt 0, Join 0, Report owner "release"]
+    expect (Log.length (H.log root)) |> to.equal 2
+    expect (H.model root).count |> to.equal 2
+    expect (H.send root Log.FromHandler Done) |> to.equal false
+  }
+
+  test "failed attachment drops early events, reports failure and unwinds once" {
+    let releases = Ref.make 0
+    let messages = Ref.make 99
+    let nodes = Ref.make 99
+    let attach = fun root ->
+      let _ = H.on_close root (fun _ ->
+        Ref.set nodes (H.stats root).live_nodes
+        Ref.update releases (+ 1)
+      )
+      click root
+      Ref.set messages (Log.length (H.log root))
+      Err "attach"
+    let failure = H.try_mount program attach
+    expect (Result.map (fun _ -> ()) failure) |> to.equal (Err "attach")
+    expect (Ref.get releases) |> to.equal 1
+    expect (Ref.get messages) |> to.equal 0
+    expect (Ref.get nodes) |> to.equal 0
+  }
+}
+
+suite "driver reentry" {
+  test "a close from Start skips later acquisitions and joins before provider cleanup" {
+    let pair = { ...program; update = fun m _ -> C.with_cmds m [1, 2] }
+    let root = H.mount pair
+    let events = Ref.make []
+    let mark = fun label -> Ref.update events (List.append _ [label])
+    let perform = fun
+      | Start run ->
+        mark ("start " ++ show run.id)
+        H.close root
+      | Interrupt id -> mark ("interrupt " ++ show id)
+      | Join id -> mark ("join " ++ show id)
+      | Listen _ -> ()
+      | Unlisten _ -> mark "unlisten"
+      | Report _ _ -> mark "report"
+    let _ = H.manage root (driver (Concurrent 2) perform)
+    let _ = H.on_close root (fun _ -> mark "release")
+    click root
+    expect (Ref.get events) |> to.equal ["start 0", "unlisten", "interrupt 0", "join 0", "release"]
+    expect (H.stats root).live_bindings |> to.equal 0
+    expect (Cmd.active (H.activity root).commands) |> to.equal []
+  }
+
+  test "a driver defect while acquiring unwinds the failed attachment" {
+    let root = H.mount program
+    let faults = Ref.make []
+    let perform = fun
+      | Start _ -> Effect.die "start failed"
+      | Report target reason -> Ref.update faults (List.append _ [(target, reason)])
+      | _ -> ()
+    let _ = H.manage root (driver Exhaust perform)
+    click root
+    expect (Ref.get faults) |> to.equal [(owner, "start failed")]
+    expect (H.stats root).live_nodes |> to.equal 0
+    expect (Cmd.active (H.activity root).commands) |> to.equal []
+    expect (H.activity root).sources |> to.equal []
+  }
+
+  test "direct delivery cannot jump ahead of the inbox" {
+    let root = H.mount program
+    let _ = H.enqueue root Log.FromHandler Send
+    let _ = H.send root Log.FromHandler Done
+    expect (List.map .msg (Log.entries (H.log root))) |> to.equal [Send, Done]
+    expect (H.model root).count |> to.equal 0
+    H.close root
+  }
+}
+
+suite "batched admission" {
+  test "latest starts and replaces in order even within a single flush" {
+    let (root, trace) = launch Latest
+    let _ = H.enqueue root Log.FromHandler Send
+    let _ = H.enqueue root Log.FromHandler Send
+    H.flush root
+    expect (List.drop 1 (Ref.get trace)) |> to.equal [start Latest 0, Interrupt 0, Join 0, start Latest 1]
+    expect (List.map .commands (Log.entries (H.log root))) |> to.equal [[0], [1]]
+    H.close root
+  }
+}

@@ -77,6 +77,7 @@ let replay_step update acc entry =
   (next_model outcome, List.append cmds (next_cmds outcome))
 
 /// Replays a recorded log by folding `update` over its messages without running
-/// any effect. Returns the final Model and all started commands in order.
+/// any effect. Returns the final Model and the requests returned by update.
+/// For policy-filtered starts and completions, use Ui.Test.Replay.managed.
 replay : (model -> msg -> Next model cmd) -> model -> MessageLog msg cmd -> (model, List cmd)
 let replay update initial log = List.fold_left (replay_step update) (initial, []) log.entries
