@@ -1,0 +1,184 @@
+module Ui.Test.CounterTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Command as Cmd
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Play as Play
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+type Msg = Increment | Reset | Done
+  deriving Eq, Show
+
+type Work = ResetAfter
+  deriving Eq, Show
+
+counter : Core.Program Int Msg (N.Node Msg) Work
+let counter = {
+  name = "Counter"
+  init = 0
+  update = fun model msg ->
+    match msg with
+    | Increment -> Core.stay (model + 1)
+    | Reset -> Core.with_cmd model ResetAfter
+    | Done -> Core.stay 0
+  view = fun model ->
+    N.stack [
+      N.text (show model),
+      N.button [N.on_click Increment] [N.text "+1"],
+      N.button [N.on_click Reset] [N.text "Reset"],
+    ]
+}
+
+path : Core.InstancePath
+let path = Core.root_path "Counter"
+
+name : Work -> String
+let name ResetAfter = "reset_after"
+
+/// Typed session fixture. Only deliveries and command descriptions belong here.
+recording : Log.MessageLog Msg Work
+let recording = {
+  entries = [
+    { seq = 0; path; source = Log.FromHandler; msg = Increment; commands = [] },
+    { seq = 1; path; source = Log.FromHandler; msg = Increment; commands = [] },
+    { seq = 2; path; source = Log.FromHandler; msg = Reset; commands = [ResetAfter] },
+    { seq = 3; path; source = Log.FromCommand "reset_after"; msg = Done; commands = [] },
+  ]
+}
+
+delayed : Ref Int -> Work -> Play.Command Msg
+let delayed calls ResetAfter = {
+  name = "reset_after"
+  policy = Core.Exhaust
+  delay_ms = 1000
+  execute = fun () ->
+    Ref.update calls (+ 1)
+    Done
+}
+
+observe : Host.MountedRoot Int Msg Work ->{State} Replay.Frame Int Work
+let observe root = { model = Host.model root; commands = Story.commands root path }
+
+suite "counter" {
+  test "story starts with a supplied snapshot and consumes a requested result once" {
+    let root = Story.given counter 7
+    Story.send root Increment
+    expect (Host.model root) |> to.equal 8
+    Story.send root Reset
+    Story.expect_commands root path name (Story.Exact, ["reset_after"])
+    Story.resolve root path name ("reset_after", Done)
+    expect (Host.model root) |> to.equal 0
+    Story.send root Increment
+    expect (task { Story.resolve root path name ("reset_after", Done) })
+      |> to.fail_with (Test.AssertionFailed "Counter has no pending command reset_after")
+    Host.close root
+  }
+
+  test "scene and replay agree at each step of the three-click recording" {
+    let root = Host.mount counter
+    let calls = Ref.make 0
+    let player = Play.attach root counter.name (delayed calls)
+    expect (Log.length (Host.log root)) |> to.equal 0
+    Scene.expect_text root ["0", "+1", "Reset"]
+    let _ = Scene.click root (Scene.Text "+1")
+    Scene.expect_text root ["1", "+1", "Reset"]
+    expect (Host.stats root).text_updates |> to.equal 1
+    let first = observe root
+    let _ = Scene.click root (Scene.Text "+1")
+    let second = observe root
+    let _ = Scene.click root (Scene.Text "Reset")
+    let third = observe root
+    Play.advance player 1000
+    let observed = [first, second, third, observe root]
+    let captured = Replay.record root
+    let fixture = { log = recording; receipts = [(3, 0, None)] }
+    expect captured |> to.equal fixture
+    expect (Ref.get calls) |> to.equal 1
+    Host.close root
+    expect (Host.stats root).live_bindings |> to.equal 0
+    let declaration = fun cmd -> (name cmd, Core.Exhaust)
+    expect (Replay.managed counter declaration captured) |> to.equal observed
+    expect observed |> to.equal [
+      { model = 1; commands = [] },
+      { model = 2; commands = [] },
+      { model = 2; commands = [ResetAfter] },
+      { model = 0; commands = [] },
+    ]
+    expect (Ref.get calls) |> to.equal 1
+  }
+
+  test "replay rejects a missing command even when the final model would match" {
+    let edit = fun entry -> { ...entry; commands = [] }
+    let log = { entries = List.map edit recording.entries }
+    expect (task { ignore (Replay.run counter log) })
+      |> to.fail_with (Test.AssertionFailed "Counter #2 expected [], got [ResetAfter]")
+  }
+
+  test "play keeps the exhaust deadline across a rerender and cancels on close" {
+    let root = Story.given counter 3
+    let calls = Ref.make 0
+    let player = Play.attach root counter.name (delayed calls)
+    let _ = Scene.click root (Scene.Text "Reset")
+    Play.advance player 999
+    let _ = Scene.click root (Scene.Text "+1")
+    let _ = Scene.click root (Scene.Text "Reset")
+    expect (Host.model root) |> to.equal 4
+    expect (Log.length (Host.log root)) |> to.equal 3
+    expect (Ref.get calls) |> to.equal 0
+    expect (List.length (Cmd.starts (Play.history player))) |> to.equal 1
+    Play.advance player 1
+    expect (Play.now player) |> to.equal 1000
+    expect (Ref.get calls) |> to.equal 1
+    expect (Host.model root) |> to.equal 0
+    Story.send root Reset
+    Host.close root
+    Play.advance player 2000
+    expect (Ref.get calls) |> to.equal 1
+    expect (List.last (Play.history player)) |> to.equal (Some (Cmd.Ended 1 Cmd.Interrupted))
+  }
+
+  test "one clock advance includes queue promotion and replay verifies run identities" {
+    let calls = Ref.make 0
+    let declare = fun cmd -> { ...(delayed calls cmd); policy = Core.Queue 1 }
+    let root = Host.mount counter
+    let player = Play.attach root counter.name declare
+    Story.send root Reset
+    Story.send root Reset
+    Play.advance player 2000
+    expect (Ref.get calls) |> to.equal 2
+    let recorded = Replay.record root
+    expect recorded.receipts |> to.equal [(2, 0, None), (3, 1, None)]
+    let declaration = fun cmd -> (name cmd, Core.Queue 1)
+    let frames = Replay.managed counter declaration recorded
+    expect (List.map .commands frames) |> to.equal [[ResetAfter], [], [ResetAfter], []]
+    let invalid = { ...recorded; receipts = [(2, 1, None), (3, 0, None)] }
+    expect (task { ignore (Replay.managed counter declaration invalid) })
+      |> to.fail_with (Test.AssertionFailed "Counter #2 unexpected delivery, source or sequence")
+    expect (Ref.get calls) |> to.equal 2
+    Host.close root
+  }
+
+  test "scene types into a labelled input and reads committed attributes" {
+    let input = {
+      name = "Editor"
+      init = ""
+      update = fun _ value -> Core.stay value
+      view = fun value ->
+        N.element N.Input [
+          { name = "aria-label"; value = "Title" },
+          { name = "value"; value },
+        ] [N.on_input identity] []
+    }
+    let root = Host.mount input
+    let _ = Scene.type_text root (Scene.Label "Title") "hello"
+    Scene.expect_attr root (Scene.Role "textbox") "value" (Some "hello")
+    Scene.expect_attr root (Scene.Label "Title") "disabled" None
+    Host.close root
+  }
+}

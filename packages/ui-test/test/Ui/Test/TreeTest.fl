@@ -1,0 +1,96 @@
+module Ui.Test.TreeTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Component exposing (Action(..))
+import Ui.Core as C
+import Ui.Effects as Fx
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Tree as Tree
+
+type Props = Page | Child
+type Msg = Clicked | Counted | Loaded Int
+  deriving Eq, Show
+
+page : Tree.Spec Props Int Msg Int
+let page = {
+  name = "Page"
+  init = 0
+  update = fun n msg ->
+    match msg with
+    | Counted -> C.stay (n + 1)
+    | Clicked -> C.stay n
+    | Loaded _ -> C.stay n
+  view = fun n -> [Tree.content [N.text (show n)], Tree.child "a" Child identity]
+  subscriptions = fun _ -> []
+  fallback = N.text
+}
+
+child : Tree.Spec Props Int Msg Int
+let child = {
+  name = "Child"
+  init = 0
+  update = fun n msg ->
+    match msg with
+    | Clicked -> C.with_cmds (n + 1) [Run n, Emit Counted]
+    | Counted -> C.stay n
+    | Loaded result -> C.stay (n + result)
+  view = fun n -> [Tree.content [N.text (show n), N.button [N.on_click Clicked] [N.text "Load"]]]
+  subscriptions = fun _ -> []
+  fallback = N.text
+}
+
+app : Tree.App Props Int Msg Int
+let app = {
+  root = Page
+  define = fun
+    | Page -> page
+    | Child -> child
+}
+
+declare : Int -> (String, C.Policy)
+let declare _ = ("load", C.Exhaust)
+
+suite "managed tree replay" {
+  test "a child emits twice, starts one run, and delivers one result" {
+    let calls = Ref.make 0
+    let perform = fun
+      | Fx.Start _ -> Ref.update calls (+ 1)
+      | _ -> ()
+    let root = Tree.managed app declare perform
+    let owner = { path = C.child_path (C.root_path "Page") "Child" (Some "a"); generation = 0 }
+    let _ = Scene.click root (Scene.Text "Load")
+    let _ = Scene.click root (Scene.Text "Load")
+    expect (Host.resolve root 0 (Tree.At owner (Loaded 10))) |> to.equal true
+    Scene.expect_text root ["2", "12", "Load"]
+    let captured = Replay.record root
+    expect captured.receipts |> to.equal [(4, 0, None)]
+    expect (List.map .source captured.log.entries) |> to.equal [
+      Log.FromHandler, Log.FromChild owner.path, Log.FromHandler, Log.FromChild owner.path, Log.FromCommand "load",
+    ]
+    Host.close root
+    let result = Replay.tree app declare captured
+    expect result.commands |> to.equal [{ owner; value = 0 }]
+    let preview = Host.mount {
+      name = "Replay"
+      init = result.model
+      update = fun state _ -> C.stay state
+      view = Tree.render
+    }
+    Scene.expect_text preview ["2", "12", "Load"]
+    Host.close preview
+    expect (Ref.get calls) |> to.equal 1
+    let edit = fun entry ->
+      if entry.seq == 1 then { ...entry; msg = Tree.At (Tree.root_scope "Page") Clicked } else entry
+    let altered = { ...captured; log = { entries = List.map edit captured.log.entries } }
+    expect (task { ignore (Replay.tree app declare altered) })
+      |> to.fail_with (Test.AssertionFailed "tree deliveries or completion receipts differ")
+    let extra = { ...captured; receipts = [(4, 0, None), (5, 1, None)] }
+    expect (task { ignore (Replay.tree app declare extra) })
+      |> to.fail_with (Test.AssertionFailed "tree deliveries or completion receipts differ")
+  }
+}

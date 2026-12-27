@@ -1,0 +1,92 @@
+/// Query the committed host tree. Each action looks up the current binding,
+/// so reorder, replacement and teardown use the same dispatch as a live host.
+module Ui.Test.Scene exposing (
+  Selector(..),
+  find,
+  attribute,
+  click,
+  type_text,
+  expect_text,
+  expect_attr,
+)
+
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Host as Host exposing (ElementInfo, MountedRoot)
+import Ui.Node exposing (DefaultAction, ElementKind(..), EventKind(..), EventSnapshot(..))
+
+/// Exact matching. Label reads aria-label. Role accepts an explicit role
+/// or the implicit role of a portable button, input, image, link or list.
+type Selector = Role String | Label String | Text String
+  deriving Eq, Show
+
+/// Read an attribute from a committed element.
+attribute : String -> ElementInfo -> Option String
+let attribute name el = Option.map .value (List.find (_.name == name) el.attrs)
+
+implicit_role : ElementKind -> Option String
+let implicit_role = fun
+  | Button -> Some "button"
+  | Input -> Some "textbox"
+  | Image -> Some "img"
+  | Link -> Some "link"
+  | ListNode -> Some "list"
+  | Stack -> None
+  | Row -> None
+  | Scroll -> None
+
+matches : Selector -> ElementInfo -> Bool
+let matches selector el =
+  match selector with
+  | Role role ->
+    match attribute "role" el with
+    | Some value -> role == value
+    | None -> implicit_role el.tag == Some role
+  | Label label -> attribute "aria-label" el == Some label
+  | Text text -> String.join "" el.texts == text
+
+/// Reject missing and ambiguous selectors. For a text-only wrapper around a
+/// control, select the control bearing the event binding.
+find : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} ElementInfo
+let find root selector =
+  let all = List.filter (matches selector) (Host.elements root)
+  let candidates =
+    match selector with
+    | Text _ ->
+      let interactive = List.filter (fun el -> not (List.is_empty el.events)) all
+      if List.is_empty interactive then all else interactive
+    | Role _ -> all
+    | Label _ -> all
+  match candidates with
+  | [el] -> el
+  | _ ->
+    Fail.fail (Test.AssertionFailed "expected one \{show selector}, got \{List.length candidates}")
+
+dispatch :
+  MountedRoot model msg cmd ->
+  Selector ->
+  EventKind ->
+  EventSnapshot ->{State; AssertionFailed}
+  DefaultAction
+let dispatch root selector event snapshot =
+  let el = find root selector
+  match List.find (fun (tag, _) -> tag == event) el.events with
+  | Some (_, id) -> Host.dispatch root id snapshot
+  | None -> Fail.fail (Test.AssertionFailed "\{show selector} has no \{show event} binding")
+
+/// Dispatch a click and return the synchronous default-action decision.
+click : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} DefaultAction
+let click root selector = dispatch root selector Click ClickEvent
+
+/// Supply the entire new value of a controlled input.
+type_text : MountedRoot model msg cmd -> Selector -> String ->{State; AssertionFailed} DefaultAction
+let type_text root selector value = dispatch root selector InputChanged (InputEvent value)
+
+/// Assert the text nodes in tree order, including standalone labels.
+expect_text : MountedRoot model msg cmd -> List String ->{State; AssertionFailed} Unit
+let expect_text root expected = expect (Host.texts root) |> to.equal expected
+
+/// Compare an attribute with Some value, or None to check absence.
+expect_attr :
+  MountedRoot model msg cmd -> Selector -> String -> Option String ->{State; AssertionFailed} Unit
+let expect_attr root selector name expected =
+  expect (attribute name (find root selector)) |> to.equal expected

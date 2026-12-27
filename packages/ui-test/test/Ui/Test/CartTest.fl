@@ -1,0 +1,81 @@
+module Ui.Test.CartTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Store as Store
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+type Change = Added
+  deriving Eq, Show
+
+type Msg = Buy | Changed Change
+  deriving Eq, Show
+
+type Work = Add
+  deriving Eq, Show
+
+cart : Store.Definition Int Change
+let cart = { name = "Cart"; init = 0; update = fun n Added -> n + 1 }
+
+count : Unit ->{Store.Read Int} N.Node Msg
+let count () =
+  match Store.read () with
+  | Some n -> N.text (show n)
+  | None -> N.empty
+
+shop : Core.Program Int Msg (N.Node Msg) Work
+let shop = {
+  name = "Shop"
+  init = cart.init
+  update = fun model msg ->
+    match msg with
+    | Buy -> Core.with_cmd model Add
+    | Changed change -> Core.stay (cart.update model change)
+  view = fun model ->
+    Store.snapshot model (fun () ->
+      N.stack [
+        N.row [N.text "Cart", count ()],
+        N.row [N.button [N.on_click Buy] [N.text "Buy"], count ()],
+      ]
+    )
+}
+
+execute : Work ->{Store.Write Change} Bool
+let execute Add = Store.send Added
+
+suite "shared cart" {
+  test "story substitutes a store result without writing to a provider" {
+    let root = Story.given shop 2
+    Story.send root Buy
+    Story.expect_commands root (Core.root_path "Shop") show (Story.Exact, ["Add"])
+    expect (Host.model root) |> to.equal 2
+    Story.resolve root (Core.root_path "Shop") show ("Add", Changed Added)
+    expect (Host.model root) |> to.equal 3
+    Scene.expect_text root ["Cart", "3", "Buy", "3"]
+    Host.close root
+  }
+
+  test "scene executes the cart command and updates exactly the two readers" {
+    let released = Ref.make 0
+    let provider = Store.create cart (fun () -> Ref.update released (+ 1))
+    let root = Host.mount shop
+    expect (Store.bind provider root Changed) |> to.equal true
+    Scene.expect_text root ["Cart", "0", "Buy", "0"]
+    let _ = Scene.click root (Scene.Role "button")
+    let requests = Story.commands root (Core.root_path "Shop")
+    Store.with_provider provider (fun () ->
+      expect (List.map execute requests) |> to.equal [true]
+    )
+    Scene.expect_text root ["Cart", "1", "Buy", "1"]
+    expect (Host.stats root).text_updates |> to.equal 2
+    expect (List.map .source (Log.entries (Host.log root))) |> to.equal [Log.FromHandler, Log.FromStore "Cart"]
+    Host.close root
+    Host.close root
+    expect (Ref.get released) |> to.equal 1
+  }
+}
