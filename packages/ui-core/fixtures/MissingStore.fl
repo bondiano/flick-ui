@@ -1,0 +1,20 @@
+module MissingStore exposing (mount_without_cart)
+
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Store as Store
+
+type Cart = Cart Int
+
+shop : Cart -> Core.Program Cart Unit (N.Node Unit) Unit
+let shop initial = {
+  name = "Shop"
+  init = initial
+  update = fun model _ -> Core.stay model
+  view = fun (Cart count) -> N.text (show count)
+}
+
+// This signature intentionally omits Store.Read Cart.
+mount_without_cart : Unit ->{Alloc} Option (Host.MountedRoot Cart Unit Unit)
+let mount_without_cart () = Store.mount shop
