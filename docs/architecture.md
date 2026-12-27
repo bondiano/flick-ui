@@ -54,13 +54,45 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#3](https://github.com/bondiano/flick-ui/issues/3) | Epic: Flick GUI apps on the VM with native desktop host | `desktop/` | Planned |
+| [#3](https://github.com/bondiano/flick-ui/issues/3) | Flick GUI apps on the VM with a native zgui desktop host | `desktop/` | Planned |
 | [#5](https://github.com/bondiano/flick-ui/issues/5) | External Rust `zgui` runner over `flick_vm::embed` (bounded mailbox, close wakeups) | `desktop/runner/` | Planned |
 | [#4](https://github.com/bondiano/flick-ui/issues/4) | `zgui` retained-node renderer, IME, keyboard focus, accessibility | `desktop/renderer/` | Planned |
+| [#28](https://github.com/bondiano/flick-ui/issues/28) | [`Gpu.surface`](#gpu-surfaces-on-the-desktop-vm) for custom wgpu drawing inside `ui {}` | `desktop/renderer/` | Planned |
 | [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | Planned |
 | [#7](https://github.com/bondiano/flick-ui/issues/7) | Flick Desk reference desktop app (Flick-only UI + session store) | `examples/flick-desk/` | Planned |
 | [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Planned |
 | [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | Planned |
+
+#### GPU surfaces on the desktop VM
+
+The native VM already exposes [`Vm.Graphics`](https://github.com/bondiano/flick-lang/blob/v0.5.0/docs/src/content/docs/reference/vm-graphics.md).
+[`Gpu.surface` (#28)](https://github.com/bondiano/flick-ui/issues/28) is a planned
+UI element for the `client` and `dev` builds. In the [README example](../README.md#drawing-inside-a-desktop-view),
+the view describes a scene from the Model. When the user presses **Clear**,
+`update` empties the vertex list. The next view still draws the background.
+
+```text
+Gpu.surface {
+  key = "plot"
+  width = 320
+  height = 180
+  scene = Gpu.scene [
+    Gpu.clear model.background,
+    Gpu.triangles model.vertices,
+  ]
+  on_pointer = Pointer
+}
+```
+
+The zgui host lays out, clips and composites the surface. It owns GPU resources,
+uploads and draw submissions on the active wgpu device and queue. Models,
+messages, logs and snapshots contain no GPU handles, so replay can reconstruct
+the scene without submitting work. Unrelated UI updates leave a static surface idle.
+
+After commit, `on_pointer` maps a snapshot in surface-local logical coordinates
+to a typed message. Moving a keyed surface preserves its owner. Removing it
+revokes input, drops late frames and releases its resources once. A host that
+lacks GPU support must report a reachable `Gpu.surface` at its use site.
 
 ### Track 4: Native mobile targets
 
@@ -73,13 +105,15 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 
 The initial harness ships a verified cross-target slice of [#8](https://github.com/bondiano/flick-ui/issues/8) running identically on VM (Engine native, `--native off`, Reference), JS (`rt`), and Go:
 
-- `Ui.Core` (`Next`, `Policy`, `InstancePath`, `Program`)
+- `Ui.Core` (`Next`, `Policy`, `InstancePath`, `InstanceScope`, `Program`)
+- [`Ui.Component`](../packages/ui-core/src/Ui/Component.fl) (keyed child programs, per-instance Models, explicit outputs and replay)
 - `Ui.Node` (portable `ElementKind`, `EventKind`, `EventSnapshot`, `DefaultAction`, `EventBinding`, `Node`, pure constructors)
 - `Ui.Log` (`MsgSource`, `LogEntry`, `MessageLog`, pure `replay` fold)
 - `Ui.Host` (`NodeId`, `BindingId`, `HostOp`, `RuntimeStats`, `MountedRoot` in-memory test host with keyed reconciliation, retained-node text patching, binding preservation/revocation, and idempotent `close`)
 - `Ui` (public facade module)
 - [`test/Ui/CounterTest.fl`](../packages/ui-core/test/Ui/CounterTest.fl) (counter acceptance baseline, unknown/revoked binding dispatch, idempotent close, and deterministic log replay)
 - [`test/Ui/KeyedTest.fl`](../packages/ui-core/test/Ui/KeyedTest.fl) (row identity, binding lifetime, mixed sibling lists and fragments)
+- [`test/Ui/ComponentTest.fl`](../packages/ui-core/test/Ui/ComponentTest.fl) (two counters with independent Models, changing props, mapped outputs and scope cleanup)
 
 ### Keyed rows in the in-memory host
 
@@ -93,16 +127,48 @@ registration order. Retained bindings dispatch to the latest handler.
 Removal revokes the old binding, and reinsertion allocates a fresh ID.
 The [browser test](../packages/ui-web/test/browser.mjs) checks the corresponding DOM identities.
 
+### Child components in the in-memory host
+
+`Component.mount_family` mounts one parent whose view returns a list of
+`Component.nodes` and `Component.child key program to_parent` parts.
+The parent supplies props when constructing the child program. Its Model
+contains only its own data. The runtime keeps the child Models in an opaque
+`Snapshot`. This first API supports one level of keyed children that share
+the same Model, message and command types. These types can differ from the
+parent's types.
+
+Use a unique pair of program name and key under each parent. For example,
+`Panel/Counter[a]` and `Panel/Counter[b]` keep independent counts. Moving
+a child or changing props retains its Model, path, generation and compatible
+bindings. Repeated paths match in occurrence order, so only unique keys
+preserve identity across arbitrary moves.
+
+Custom renderers that match on `Node` must handle `Boundary owner children`.
+It groups the child's nodes without adding a host element. The HTML
+projection renders only the children and exposes no lifetime metadata.
+
+`Host.scopes` lists active child lifetimes in creation order. Pass an
+owner back to the same mounted root that supplied it. Register a
+synchronous cleanup with `Host.on_scope_close root owner cleanup`. Removal
+and root close revoke bindings before running each cleanup once, in reverse
+registration order within its scope. Reinserting a key starts from `init`
+with a new root-local generation. The old lifetime rejects new cleanups.
+
+Only the addressed child handles its own messages. Its `Run` values
+describe commands. Each `Emit` value maps to a separate parent delivery
+with source `FromChild`. One dispatch commits the whole batch. The root log
+records paths, messages and command descriptions. `Component.replay_family`
+folds those deliveries once each and returns the snapshot and commands.
+
 ### Next steps for [#8](https://github.com/bondiano/flick-ui/issues/8)
 
-1. **Give each child its own Model and scope.** Reordering siblings or changing
-   props should preserve a child's instance path and Model. Removing a child
-   closes its scope once. Reinserting it starts from `init`.
-2. **Tie commands and subscriptions to that scope.** Exercise reentry, overflow
+1. **Tie commands and subscriptions to the instance scope.** Exercise reentry, overflow
    and cancellation per instance. Verify that close joins active runs and
    ignores late completions. Record three clicks and one command result for
    [Replay (#9)](https://github.com/bondiano/flick-ui/issues/9). Replaying
    the session should reproduce the Models and command starts without running effects.
+2. **Extend composition to nested and heterogeneous children.** Verify path
+   isolation across parents and teardown from leaves to root.
 3. **Add effect-row stores, failure boundaries and checked-facts export.**
    Verify that a missing provider fails at the mount site and that the counter's
    checked facts survive optimization.

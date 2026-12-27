@@ -5,6 +5,7 @@ module Ui.Core exposing (
   Policy(..),
   PathSegment,
   InstancePath,
+  InstanceScope,
   Program,
   stay,
   with_cmds,
@@ -31,6 +32,9 @@ type alias PathSegment = { component : String; key : Option String }
 /// Chain of component names and optional keys from the root, formatted as
 /// `Name[key]` segments joined by `/`.
 type alias InstancePath = List PathSegment
+
+/// One lifetime at a path. Generations are allocated monotonically within a root.
+type alias InstanceScope = { path : InstancePath; generation : Int }
 
 /// Pure MVU component specification.
 type alias Program model msg view cmd = {

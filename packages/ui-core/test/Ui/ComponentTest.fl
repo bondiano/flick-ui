@@ -1,0 +1,239 @@
+module Ui.ComponentTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Component as C
+import Ui.Core as Core
+import Ui.Host as Host exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (DefaultAction(..), EventSnapshot(..), Node)
+
+type alias Parent = { phase : Int; saved : String }
+type ParentMsg = Advance | Saved String
+  deriving Eq, Show
+
+type ParentCmd = Persist String
+  deriving Eq, Show
+
+type CounterMsg = Add | Save
+  deriving Eq, Show
+
+type CounterCmd = Notify Int
+  deriving Eq, Show
+
+type alias Item = C.Part ParentMsg Int CounterMsg CounterCmd
+
+counter :
+  String -> String -> Int -> Core.Program Int CounterMsg (Node CounterMsg) (C.Action CounterCmd Int)
+let counter name label step = {
+  name
+  init = step
+  update = fun value msg ->
+    match msg with
+    | Add -> Core.stay (value + step)
+    | Save -> Core.with_cmds value [C.Run (Notify value), C.Emit value]
+  view = fun value ->
+    let click = N.on_click Add
+    N.fragment [
+      N.text "\{label}=\{value}",
+      N.button [{ ...click; prevent_default = fun _ -> PreventDefault }] [],
+      N.button [N.on_click Save] [],
+    ]
+}
+
+row : String -> String -> String -> Int -> Item
+let row name key label step = C.child key (counter name label step) (Saved "\{label}:\{_}")
+
+rows : Int -> List Item
+let rows phase =
+  let a = row "Counter" "a" "A" 1
+  let b = row "Counter" "b" "B" 10
+  match phase with
+  | 0 -> [a, b]
+  | 1 -> [b, a]
+  | 2 -> [b, row "Counter" "a" "New" 3]
+  | 3 -> [b]
+  | 4 -> [a, b]
+  | _ -> [row "Other" "a" "Other" 8, b]
+
+family : C.Family Parent ParentMsg ParentCmd Int CounterMsg CounterCmd
+let family = {
+  name = "Panel"
+  init = { phase = 0; saved = "" }
+  update = fun parent msg ->
+    match msg with
+    | Advance -> Core.stay { ...parent; phase = parent.phase + 1 }
+    | Saved saved -> Core.with_cmd { ...parent; saved } (Persist saved)
+  view = fun parent ->
+    let control = C.nodes [N.button [N.on_click Advance] [N.text parent.saved]]
+    List.append [control] (rows parent.phase)
+}
+
+type alias Root =
+  Host.MountedRoot
+    (C.Snapshot Parent Int)
+    (C.Message ParentMsg CounterMsg)
+    (C.Command ParentCmd CounterCmd)
+
+advance : Root ->{State} Unit
+let advance root =
+  let _ = Host.dispatch root (BindingId 0) ClickEvent
+  ()
+
+owner : String -> Int -> Core.InstanceScope
+let owner key generation = {
+  path = [{ component = "Panel"; key = None }, { component = "Counter"; key = Some key }]
+  generation
+}
+
+suite "child component lifetime" {
+  test "reorder and new props preserve the child Model, path, scope and binding IDs" {
+    let root = C.mount_family family
+    expect (Host.texts root) |> to.equal ["", "A=1", "B=10"]
+    expect (Host.scopes root) |> to.equal [owner "a" 0, owner "b" 1]
+    expect (Log.length (Host.log root)) |> to.equal 0
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal PreventDefault
+    expect (Host.texts root) |> to.equal ["", "A=2", "B=10"]
+    expect (C.parent_model (Host.model root)) |> to.equal { phase = 0; saved = "" }
+    let before = List.length (Host.ops root)
+    advance root
+    expect (List.drop before (Host.ops root)) |> to.equal [Host.Commit]
+    expect (Host.texts root) |> to.equal ["", "B=10", "A=2"]
+    advance root
+    expect (Host.texts root) |> to.equal ["", "B=10", "New=2"]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal PreventDefault
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.texts root) |> to.equal ["", "B=20", "New=5"]
+    expect (Host.scopes root) |> to.equal [owner "a" 0, owner "b" 1]
+    expect (List.map (Core.format_path _.path) (Log.entries (Host.log root)))
+      |> to.equal ["Panel/Counter[a]", "Panel", "Panel", "Panel/Counter[a]", "Panel/Counter[b]"]
+    Host.close root
+  }
+
+  test "explicit output uses the latest mapping and records two deliveries in one commit" {
+    let root = C.mount_family family
+    advance root
+    advance root
+    let _ = Host.dispatch root (BindingId 1) ClickEvent
+    let _ = Host.dispatch root (BindingId 2) ClickEvent
+    expect (Host.stats root).commits |> to.equal 5
+    expect (Host.texts root) |> to.equal ["New:4", "B=10", "New=4"]
+    let a = owner "a" 0
+    let entries = Log.entries (Host.log root)
+    expect (List.drop 3 entries) |> to.equal [
+      { seq = 3; path = a.path; source = Log.FromHandler; msg = C.ChildMessage a Save; commands = [C.ChildCommand a (Notify 4)] },
+      { seq = 4; path = Core.root_path "Panel"; source = Log.FromChild a.path; msg = C.ParentMessage (Saved "New:4"); commands = [C.ParentCommand (Persist "New:4")] },
+    ]
+    let (snapshot, commands) = C.replay_family family (Host.log root)
+    expect (C.parent_model snapshot) |> to.equal { phase = 2; saved = "New:4" }
+    expect commands |> to.equal [C.ChildCommand a (Notify 4), C.ParentCommand (Persist "New:4")]
+    let replayed = Host.mount { name = "Replay"; init = snapshot; update = fun state _ -> Core.stay state; view = C.render family }
+    expect (Host.texts replayed) |> to.equal ["New:4", "B=10", "New=4"]
+    Host.close replayed
+    Host.close root
+  }
+
+  test "scope cleanup precedes reuse, runs once and never attaches to a replacement" {
+    let root = C.mount_family family
+    let released = Ref.make []
+    let mark = fun label -> Ref.update released (List.append _ [label])
+    expect (Host.on_scope_close root (owner "a" 0) (fun _ -> mark "a")) |> to.equal true
+    expect (Host.on_scope_close root (owner "b" 1) (fun _ -> mark "b")) |> to.equal true
+    advance root
+    advance root
+    expect (Ref.get released) |> to.equal []
+    let _ = Host.dispatch root (BindingId 1) ClickEvent
+    advance root
+    expect (Ref.get released) |> to.equal ["a"]
+    expect (Host.scopes root) |> to.equal [owner "b" 1]
+    advance root
+    expect (Host.texts root) |> to.equal ["", "A=1", "B=10"]
+    expect (Host.scopes root) |> to.equal [owner "b" 1, owner "a" 2]
+    expect (Host.on_scope_close root (owner "a" 0) (fun _ -> mark "late")) |> to.equal false
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal AllowDefault
+    expect (Host.dispatch root (BindingId 5) ClickEvent) |> to.equal PreventDefault
+    expect (Host.texts root) |> to.equal ["", "A=2", "B=10"]
+    expect (Log.length (Host.log root)) |> to.equal 6
+    Host.close root
+    Host.close root
+    expect (Ref.get released) |> to.equal ["a", "b"]
+    expect (Host.scopes root) |> to.equal []
+    expect (Host.stats root).live_nodes |> to.equal 0
+    expect (Host.stats root).live_bindings |> to.equal 0
+    expect (Host.dispatch root (BindingId 5) ClickEvent) |> to.equal AllowDefault
+    expect (Log.length (Host.log root)) |> to.equal 6
+  }
+
+  test "changing the component declaration under the same key closes the old scope" {
+    let root = C.mount_family family
+    advance root
+    advance root
+    advance root
+    advance root
+    let released = Ref.make 0
+    let cleanup = fun _ -> Ref.update released (+ 1)
+    expect (Host.on_scope_close root (owner "a" 2) cleanup) |> to.equal true
+    advance root
+    expect (Ref.get released) |> to.equal 1
+    expect (Host.dispatch root (BindingId 5) ClickEvent) |> to.equal AllowDefault
+    expect (Host.dispatch root (BindingId 7) ClickEvent) |> to.equal PreventDefault
+    expect (Host.texts root) |> to.equal ["", "Other=16", "B=10"]
+    expect (List.map (Core.format_path _.path) (Host.scopes root))
+      |> to.equal ["Panel/Counter[b]", "Panel/Other[a]"]
+    Host.close root
+    expect (Ref.get released) |> to.equal 1
+  }
+
+  test "a snapshot follows structured paths when the declaration order changes" {
+    let root = C.mount_family family
+    let _ = Host.dispatch root (BindingId 1) ClickEvent
+    let reversed = { ...family; view = fun _ -> rows 1 }
+    let preview = Host.mount {
+      name = "Preview"
+      init = Host.model root
+      update = fun state _ -> Core.stay state
+      view = C.render reversed
+    }
+    expect (Host.texts preview) |> to.equal ["B=10", "A=2"]
+    expect (Host.scopes preview) |> to.equal [owner "b" 1, owner "a" 0]
+    Host.close preview
+    Host.close root
+  }
+
+  test "duplicate paths cannot trade Models or share scopes across parent updates" {
+    let parts = [
+      C.nodes [N.button [N.on_click Advance] []],
+      row "Counter" "a" "first" 3,
+      row "Counter" "a" "second" 7,
+    ]
+    let repeated = { ...family; view = fun _ -> parts }
+    let root = C.mount_family repeated
+    let _ = Host.dispatch root (BindingId 1) ClickEvent
+    advance root
+    expect (Host.texts root) |> to.equal ["first=6", "second=7"]
+    expect (Host.scopes root) |> to.equal [owner "a" 0, owner "a" 1]
+    let _ = Host.dispatch root (BindingId 3) ClickEvent
+    expect (Host.texts root) |> to.equal ["first=6", "second=14"]
+    Host.close root
+    expect (Host.scopes root) |> to.equal []
+  }
+
+  test "cleanups see revoked bindings and can close the root again" {
+    let root = C.mount_family family
+    let order = Ref.make []
+    let mark = fun label -> Ref.update order (List.append _ [label])
+    let late = Ref.make PreventDefault
+    let reenter = fun _ ->
+      mark "last"
+      Ref.set late (Host.dispatch root (BindingId 1) ClickEvent)
+      Host.close root
+    expect (Host.on_scope_close root (owner "a" 0) (fun _ -> mark "first")) |> to.equal true
+    expect (Host.on_scope_close root (owner "a" 0) reenter) |> to.equal true
+    Host.close root
+    expect (Ref.get order) |> to.equal ["last", "first"]
+    expect (Ref.get late) |> to.equal AllowDefault
+    expect (Host.on_scope_close root (owner "a" 0) reenter) |> to.equal false
+    expect (Log.length (Host.log root)) |> to.equal 0
+    expect (Host.stats root).commits |> to.equal 1
+  }
+}

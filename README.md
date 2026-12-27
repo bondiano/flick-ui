@@ -11,8 +11,35 @@ Portable MVU runtime, web hosts, typed routes and forms for [Flick 0.5.0](https:
 - **Testing & replay ([#9](https://github.com/bondiano/flick-ui/issues/9)):** Story, Scene, Play, and deterministic session replay integrated with `flick test`.
 - **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** [typed navigation, loaders and forms](./packages/ui-router/README.md). Headless widgets and automatic field generation remain on the roadmap.
 - **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus `flick dev` time-travel devtools and loopback MCP server.
-- **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7)):** native desktop VM runner and renderer (`zgui`/GPUI), Wasm plugin sample, 120 fps frame-time harness, and the Flick Desk reference application.
+- **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7))** — native VM runner and zgui renderer, Wasm plugin sample, 120 fps headless benchmark, and the Flick Desk reference application.
 - **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
+
+## Drawing inside a desktop view
+
+**Planned in [#28](https://github.com/bondiano/flick-ui/issues/28).** `Gpu.surface` will let a Flick app draw with wgpu directly inside `ui {}`, alongside ordinary widgets in the same zgui window. This API sketch targets the native `client` and `dev` VM builds. The drawing helpers and sizing props are provisional.
+
+```text
+import Ui.Gpu as Gpu
+
+view model = ui {
+  stack { gap = Space.s }
+    text "Preview"
+    Gpu.surface {
+      key = "plot"
+      width = 320
+      height = 180
+      scene = Gpu.scene [
+        Gpu.clear model.background,
+        Gpu.triangles model.vertices,
+      ]
+      on_pointer = Pointer
+    }
+    button { on_click = Clear } (text "Clear")
+}
+```
+
+`Pointer` carries coordinates relative to the surface. Clicking **Clear** empties
+`model.vertices`, leaving the background visible. See the [desktop rendering contract](./docs/architecture.md#gpu-surfaces-on-the-desktop-vm) for how the host handles input and GPU resources.
 
 ## Repository layout
 

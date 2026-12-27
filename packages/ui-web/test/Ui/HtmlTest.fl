@@ -24,6 +24,12 @@ suite "portable web markup" {
     expect (Html.render example) |> to.equal (Ok output)
   }
 
+  test "a child scope adds no markup or lifetime metadata" {
+    let owner = { path = [{ component = "Private"; key = Some "key" }]; generation = 42 }
+    let child : N.Node Unit = N.Boundary owner [N.text "<", N.button [N.on_click ()] [N.text "save"]]
+    expect (Html.render child) |> to.equal (Ok "&lt;<button>save</button>")
+  }
+
   test "render rejects unsafe names, URL schemes, duplicate names and void children" {
     let invalid = [
       attribute "onclick" "run()",

@@ -6,9 +6,11 @@ module Ui exposing (
   module Ui.Node,
   module Ui.Log,
   module Ui.Host,
+  module Ui.Component,
 )
 
 import Ui.Core
 import Ui.Node
 import Ui.Log
 import Ui.Host
+import Ui.Component

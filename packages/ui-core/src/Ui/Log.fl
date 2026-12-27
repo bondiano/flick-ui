@@ -16,7 +16,12 @@ module Ui.Log exposing (
 import Ui.Core exposing (InstancePath, Next, next_cmds, next_model)
 
 /// Origin of a recorded message.
-type MsgSource = FromHandler | FromCommand String | FromSubscription String | FromStore String
+type MsgSource =
+  | FromHandler
+  | FromChild InstancePath
+  | FromCommand String
+  | FromSubscription String
+  | FromStore String
   deriving Eq, Show
 
 /// One entry in a root's message log.

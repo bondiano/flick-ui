@@ -15,7 +15,7 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Area | Path | Status |
 | - | - | - |
 | Workspace root & scripts | `flick.toml`, `justfile` | Active |
-| Portable MVU core & in-memory host (`#8`) | `packages/ui-core/` (`Ui`, `Ui.Core`, `Ui.Node`, `Ui.Log`, `Ui.Host`) | Active (baseline) |
+| Portable MVU core & in-memory host (`#8`) | `packages/ui-core/` (`Ui`, `Ui.Core`, `Ui.Component`, `Ui.Node`, `Ui.Log`, `Ui.Host`) | Active (baseline) |
 | Web hosts (#17, #18) | `packages/ui-web/` | Active |
 | Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Planned |
 | Headless accessible `ui-kit` (`#12`) | `packages/ui-kit/` | Planned |

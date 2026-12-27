@@ -66,6 +66,7 @@ let rec project renderer node =
   | N.Empty -> []
   | N.Text value -> if value == "" then [] else [renderer.text value]
   | N.Fragment children -> List.flat_map (project renderer) children
+  | N.Boundary _ children -> List.flat_map (project renderer) children
   | N.Element spec ->
     let (tag, attrs) = tag_and_attrs spec.tag
     [

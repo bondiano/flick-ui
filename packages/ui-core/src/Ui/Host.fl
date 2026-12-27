@@ -4,8 +4,12 @@ module Ui.Host exposing (
   BindingId(..),
   HostOp(..),
   RuntimeStats,
+  Runtime,
   MountedRoot,
   mount,
+  mount_runtime,
+  scopes,
+  on_scope_close,
   dispatch,
   binding_ids,
   texts,
@@ -20,8 +24,8 @@ import EqHash
 import HashMap
 import HashSet
 import Ref
-import Ui.Core exposing (Program, next_cmds, next_model, root_path)
-import Ui.Log as Log exposing (MessageLog, MsgSource(..))
+import Ui.Core exposing (InstanceScope, Program, next_cmds, next_model, root_path)
+import Ui.Log as Log exposing (MessageLog, MsgSource(..), RecordInput)
 import Ui.Node exposing (
   Attr,
   DefaultAction(..),
@@ -72,6 +76,11 @@ type MountedNode =
   | MText NodeId String
   | MElement MountedElement
   | MFragment (List MountedNode)
+  | MBoundary InstanceScope (List MountedNode)
+
+type alias Finalizer = Unit ->{State} Unit
+
+type alias Lifetime = { owner : InstanceScope; finalizers : List Finalizer }
 
 type alias ActiveBinding msg = {
   id : BindingId
@@ -86,19 +95,24 @@ type alias PatchState msg = {
   bindings : List (ActiveBinding msg)
   ops : List HostOp
   text_updates : Int
+  lifetimes : List Lifetime
+  pending : List Finalizer
+}
+
+/// One pure delivery may include messages emitted to the parent. Publish the
+/// resulting tree and all log entries together, once per host event.
+type alias Runtime model msg cmd = {
+  view : model -> Node msg
+  deliver : model -> msg -> (model, List (RecordInput msg cmd))
+  release : model -> model
 }
 
 type alias RootState model msg cmd = {
-  program : Program model msg (Node msg) cmd
+  runtime : Runtime model msg cmd
   model : model
   tree : MountedNode
-  next_node_id : Int
-  next_binding_id : Int
-  live_nodes : Int
-  bindings : List (ActiveBinding msg)
-  ops : List HostOp
+  patch : PatchState msg
   commits : Int
-  text_updates : Int
   log : MessageLog msg cmd
   closed : Bool
 }
@@ -155,6 +169,7 @@ let rec siblings nodes =
       | Fragment children -> siblings children
       | Element _ -> [node]
       | Text _ -> [node]
+      | Boundary _ _ -> [node]
     )
     nodes
 
@@ -199,6 +214,11 @@ rec {
     | Fragment children ->
       let (mounted_children, state1) = mount_children children state
       (MFragment mounted_children, state1)
+    | Boundary owner child ->
+      let lifetime = { owner; finalizers = [] }
+      let opened = { ...state; lifetimes = List.append [lifetime] state.lifetimes }
+      let (mounted, patch) = mount_children child opened
+      (MBoundary owner mounted, patch)
 }
 
 drop_node_bindings : NodeId -> PatchState msg -> PatchState msg
@@ -219,6 +239,11 @@ let rec unmount_node node state =
     let state3 = push_op (Remove el.id) state2
     { ...state3; live_nodes = state3.live_nodes - 1 }
   | MFragment children -> List.fold_left (unmount_node _2 _1) state children
+  | MBoundary owner children ->
+    let cleared = List.fold_left (unmount_node _2 _1) state children
+    let (closing, lifetimes) = List.partition (_.owner == owner) cleared.lifetimes
+    let pending = List.append cleared.pending (List.flat_map .finalizers closing)
+    { ...cleared; lifetimes; pending }
 
 event_kind_matches : List (ActiveBinding msg) -> Bool -> (BindingId, EventBinding msg) -> Bool
 let event_kind_matches table ok pair =
@@ -275,7 +300,7 @@ let patch_attrs node_id old_attrs next_attrs state =
       List.fold_left (fun st attr -> push_op (SetAttr node_id attr.name None) st) state old_attrs
     apply_initial_attrs node_id next_attrs cleared
 
-type Slot = ByKey String | ByPosition Int
+type Slot = ByKey String | ByPosition Int | ByInstance Int
   deriving Eq, Hash
 
 slot : Int -> Option String -> Slot
@@ -283,27 +308,29 @@ let slot index = fun
   | Some key -> ByKey key
   | None -> ByPosition index
 
-mounted_key : MountedNode -> Option String
-let mounted_key = fun
-  | MElement el -> el.key
-  | MText _ _ -> None
-  | MEmpty -> None
-  | MFragment _ -> None
+mounted_slot : Int -> MountedNode -> Slot
+let mounted_slot index = fun
+  | MElement el -> slot index el.key
+  | MBoundary owner _ -> ByInstance owner.generation
+  | MText _ _ -> ByPosition index
+  | MEmpty -> ByPosition index
+  | MFragment _ -> ByPosition index
 
-node_key : Node msg -> Option String
-let node_key = fun
-  | Element spec -> spec.key
-  | Text _ -> None
-  | Empty -> None
-  | Fragment _ -> None
+node_slot : Int -> Node msg -> Slot
+let node_slot index = fun
+  | Element spec -> slot index spec.key
+  | Boundary owner _ -> ByInstance owner.generation
+  | Text _ -> ByPosition index
+  | Empty -> ByPosition index
+  | Fragment _ -> ByPosition index
 
 // Each old slot can be claimed once. Even malformed duplicate keys must
 // neither share a binding nor leave an unreachable node mounted.
 align_children : List MountedNode -> List (Node msg) -> (List MountedNode, List MountedNode)
 let align_children old next =
-  let entries = List.map_indexed (fun i node -> (slot i (mounted_key node), (i, node))) old
+  let entries = List.map_indexed (fun i node -> (mounted_slot i node, (i, node))) old
   let index = HashMap.from_list EqHash.canonical entries
-  let slots = List.map_indexed (fun i node -> slot i (node_key node)) next
+  let slots = List.map_indexed node_slot next
   let (used, aligned) =
     List.map_accum
       HashSet.empty
@@ -326,7 +353,7 @@ rec {
   let patch_children old_list next_list state =
     let children = siblings next_list
     let (aligned, stale) =
-      if List.map mounted_key old_list == List.map node_key children then
+      if List.map_indexed mounted_slot old_list == List.map_indexed node_slot children then
         (old_list, [])
       else
         align_children old_list children
@@ -373,34 +400,16 @@ rec {
     | (MFragment old_children, Fragment next_children) ->
       let (children, state1) = patch_children old_children next_children state
       (MFragment children, state1)
+    | (MBoundary owner old_children, Boundary next_owner child) when owner == next_owner ->
+      let (children, state1) = patch_children old_children child state
+      (MBoundary owner children, state1)
     | _ ->
       let state1 = unmount_node old state
       mount_node next state1
 }
 
-to_patch_state : RootState model msg cmd -> PatchState msg
-let to_patch_state st = {
-  next_node_id = st.next_node_id
-  next_binding_id = st.next_binding_id
-  live_nodes = st.live_nodes
-  bindings = st.bindings
-  ops = st.ops
-  text_updates = st.text_updates
-}
-
-apply_patch_state :
-  RootState model msg cmd -> MountedNode -> PatchState msg -> RootState model msg cmd
-let apply_patch_state st tree patch = {
-  ...st
-  tree
-  next_node_id = patch.next_node_id
-  next_binding_id = patch.next_binding_id
-  live_nodes = patch.live_nodes
-  bindings = patch.bindings
-  ops = List.append patch.ops [Commit]
-  commits = st.commits + 1
-  text_updates = patch.text_updates
-}
+commit : PatchState msg -> PatchState msg
+let commit = push_op Commit _
 
 collect_texts : MountedNode -> List String
 let rec collect_texts = fun
@@ -408,15 +417,12 @@ let rec collect_texts = fun
   | MText _ value -> [value]
   | MElement el -> List.flat_map collect_texts el.children
   | MFragment children -> List.flat_map collect_texts children
+  | MBoundary _ children -> List.flat_map collect_texts children
 
-// The root container owns a sibling list even when the view returns one row.
-root_view : Program model msg (Node msg) cmd -> model -> Node msg
-let root_view program model = Fragment [program.view model]
-
-/// Mounts a component program onto a fresh in-memory test host.
-/// Building the initial tree sends no message and records zero log entries.
-mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
-let mount program =
+/// Mount a pure runtime in the same commit, event and teardown machinery as
+/// a single Program. The root container always owns a sibling list.
+mount_runtime : Runtime model msg cmd -> model ->{Alloc} MountedRoot model msg cmd
+let mount_runtime runtime initial =
   let initial_patch = {
     next_node_id = 0
     next_binding_id = 0
@@ -424,41 +430,42 @@ let mount program =
     bindings = []
     ops = []
     text_updates = 0
+    lifetimes = []
+    pending = []
   }
-  let initial_view = root_view program program.init
-  let (tree, patch) = mount_node initial_view initial_patch
+  let (tree, patch) = mount_node (Fragment [runtime.view initial]) initial_patch
   let state = {
-    program
-    model = program.init
+    runtime
+    model = initial
     tree
-    next_node_id = patch.next_node_id
-    next_binding_id = patch.next_binding_id
-    live_nodes = patch.live_nodes
-    bindings = patch.bindings
-    ops = List.append patch.ops [Commit]
+    patch = commit patch
     commits = 1
-    text_updates = patch.text_updates
     log = Log.empty
     closed = false
   }
   MountedRoot (Ref.make state)
 
+/// Mounts a component program onto a fresh in-memory test host.
+/// Building the initial tree sends no message and records zero log entries.
+mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
+let mount program =
+  let deliver = fun model msg ->
+    let outcome = program.update model msg
+    let entry = {
+      path = root_path program.name
+      source = FromHandler
+      msg
+      commands = next_cmds outcome
+    }
+    (next_model outcome, [entry])
+  mount_runtime { view = program.view; deliver; release = identity } program.init
+
 apply_message : RootState model msg cmd -> msg -> RootState model msg cmd
 let apply_message st msg =
-  let outcome = st.program.update st.model msg
-  let next_m = next_model outcome
-  let cmds = next_cmds outcome
-  let entry_input = {
-    path = root_path st.program.name
-    source = FromHandler
-    msg
-    commands = cmds
-  }
-  let next_log = Log.record entry_input st.log
-  let next_view = root_view st.program next_m
-  let (tree, patch) = patch_node st.tree next_view (to_patch_state st)
-  let updated = { ...st; model = next_m; log = next_log }
-  apply_patch_state updated tree patch
+  let (model, entries) = st.runtime.deliver st.model msg
+  let log = List.fold_left (Log.record _2 _1) st.log entries
+  let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
+  { ...st; model; log; tree; patch = commit patch; commits = st.commits + 1 }
 
 dispatch_active :
   RootState model msg cmd ->
@@ -477,22 +484,36 @@ let dispatch_step binding_id snapshot st =
   if st.closed then
     (AllowDefault, st)
   else
-    match List.find (_.id == binding_id) st.bindings with
+    match List.find (_.id == binding_id) st.patch.bindings with
     | None -> (AllowDefault, st)
     | Some active -> dispatch_active st active snapshot
+
+// Detach finalizers inside the same atomic edit that revokes the bindings.
+// Run them afterwards so a reentrant close or dispatch sees committed state.
+publish :
+  MountedRoot model msg cmd -> (RootState model msg cmd -> (a, RootState model msg cmd)) ->{State} a
+let publish root change =
+  match root with
+  | MountedRoot cell ->
+    let (result, pending) =
+      Ref.modify cell (fun st ->
+        let (value, next) = change st
+        let patch = { ...next.patch; pending = [] }
+        ((value, next.patch.pending), { ...next; patch })
+      )
+    List.fold_left (fun _ (release : Finalizer) -> release ()) () pending
+    result
 
 /// Dispatches a host event snapshot to an active binding.
 /// A closed root or revoked binding sends no message and returns `AllowDefault`.
 dispatch : MountedRoot model msg cmd -> BindingId -> EventSnapshot ->{State} DefaultAction
-let dispatch root binding_id snapshot =
-  match root with
-  | MountedRoot cell -> Ref.modify cell (dispatch_step binding_id snapshot)
+let dispatch root binding_id snapshot = publish root (dispatch_step binding_id snapshot)
 
 /// Lists currently active binding IDs in registration order.
 binding_ids : MountedRoot model msg cmd ->{State} List BindingId
 let binding_ids root =
   match root with
-  | MountedRoot cell -> List.map .id (Ref.get cell).bindings
+  | MountedRoot cell -> List.map .id (Ref.get cell).patch.bindings
 
 /// Returns all rendered text nodes in tree order.
 texts : MountedRoot model msg cmd ->{State} List String
@@ -516,7 +537,7 @@ let log root =
 ops : MountedRoot model msg cmd ->{State} List HostOp
 let ops root =
   match root with
-  | MountedRoot cell -> (Ref.get cell).ops
+  | MountedRoot cell -> (Ref.get cell).patch.ops
 
 /// Returns live node, live binding, commit and text-update counts.
 stats : MountedRoot model msg cmd ->{State} RuntimeStats
@@ -525,29 +546,43 @@ let stats root =
   | MountedRoot cell ->
     let st = Ref.get cell
     {
-      live_nodes = st.live_nodes
-      live_bindings = List.length st.bindings
+      live_nodes = st.patch.live_nodes
+      live_bindings = List.length st.patch.bindings
       commits = st.commits
-      text_updates = st.text_updates
+      text_updates = st.patch.text_updates
     }
 
-close_state : RootState model msg cmd -> RootState model msg cmd
+/// Live child lifetimes in creation order, scoped to this root.
+scopes : MountedRoot model msg cmd ->{State} List InstanceScope
+let scopes root =
+  match root with
+  | MountedRoot cell -> List.reverse (List.map .owner (Ref.get cell).patch.lifetimes)
+
+/// Register a cleanup on a live instance. A stale generation cannot attach
+/// cleanup to its replacement. Cleanups run in reverse registration order.
+on_scope_close : MountedRoot model msg cmd -> InstanceScope -> Finalizer ->{State} Bool
+let on_scope_close root owner release =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      let attach = fun lifetime ->
+        if lifetime.owner == owner then
+          ({ ...lifetime; finalizers = List.append [release] lifetime.finalizers })
+        else
+          lifetime
+      let live = st.patch.lifetimes
+      let patch = { ...st.patch; lifetimes = List.map attach live }
+      (List.any (_.owner == owner) live, { ...st; patch })
+    )
+
+close_state : RootState model msg cmd -> (Unit, RootState model msg cmd)
 let close_state st =
   if st.closed then
-    st
+    ((), st)
   else
-    let patch = unmount_node st.tree (to_patch_state st)
-    {
-      ...st
-      tree = MEmpty
-      live_nodes = patch.live_nodes
-      bindings = []
-      ops = patch.ops
-      closed = true
-    }
+    let patch = unmount_node st.tree st.patch
+    ((), { ...st; tree = MEmpty; model = st.runtime.release st.model; patch; closed = true })
 
 /// Closes the root idempotently, revoking all bindings and releasing host nodes.
 close : MountedRoot model msg cmd ->{State} Unit
-let close root =
-  match root with
-  | MountedRoot cell -> Ref.update cell close_state
+let close root = publish root close_state
