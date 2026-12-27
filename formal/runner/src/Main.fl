@@ -1,0 +1,117 @@
+/// Differential adapter. Each argument describes one independent host and lane.
+module Main exposing (main)
+
+import Host
+import Platform
+import Ui.Command as Cmd
+import Ui.Core as Core exposing (Policy(..), Program)
+import Ui.Effects as Fx
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (EventSnapshot(..), Node)
+
+type Msg = Click | Reset | Resolved
+
+type alias Root = H.MountedRoot Int Msg Int
+
+counter : Program Int Msg (Node Msg) Int
+let counter = {
+  name = "Counter"
+  init = 0
+  update = fun count msg ->
+    match msg with
+    | Click -> Core.with_cmd (count + 1) (count + 1)
+    | Reset -> Core.stay 0
+    | Resolved -> Core.stay 0
+  view = fun count ->
+    N.stack [
+      N.text (show count),
+      N.button [N.on_click Click] [],
+      N.button [N.on_click Reset] [],
+    ]
+}
+
+policy : String -> Policy
+let policy = fun
+  | "e" -> Exhaust
+  | "l" -> Latest
+  | "q" -> Queue 2
+  | "p" -> Concurrent 2
+  | "z" -> Queue 0
+  | _ -> Concurrent 0
+
+driver : Policy -> Fx.Driver Int Int
+let driver rule =
+  let owner = { path = Core.root_path counter.name; generation = 0 }
+  {
+    root = owner
+    describe = fun value -> { owner; name = "reset"; policy = rule; value }
+    subscriptions = fun n -> if n > 0 then [{ owner; name = "timer" }] else []
+    perform = fun _ -> ()
+  }
+
+drive : Root -> Unit -> String ->{State} Unit
+let drive root _ op =
+  match op with
+  | "i" ->
+    let _ = H.dispatch root (BindingId 0) ClickEvent
+    ()
+  | action when action == "f" || action == "b" ->
+    let active = Cmd.active (H.activity root).commands
+    let runs = if action == "f" then active else List.reverse active
+    let id =
+      match runs with
+      | [run, ..._] -> run.id
+      | [] -> 999
+    let _ = H.resolve root id Resolved
+    ()
+  | "r" ->
+    let _ = H.dispatch root (BindingId 1) ClickEvent
+    ()
+  | "c" -> H.close root
+  | "s" ->
+    let _ = H.emit_source root 0 Reset
+    ()
+  | _ ->
+    let _ = H.dispatch root (BindingId 99) ClickEvent
+    ()
+
+csv : List Int -> String
+let csv values = String.join "," (List.map show values)
+
+overflow : Cmd.Event Int -> Bool
+let overflow = fun
+  | Cmd.Overflow _ -> true
+  | Cmd.Started _ -> false
+  | Cmd.Ignored _ -> false
+  | Cmd.Ended _ _ -> false
+
+observe : String ->{Alloc, State, Host.Console} Unit
+let observe input =
+  match String.chars input with
+  | [] -> ()
+  | [key, ...ops] ->
+    let root = H.mount counter
+    let _ = H.manage root (driver (policy key))
+    List.fold_left (drive root) () ops
+    let activity = H.activity root
+    let jobs = activity.commands
+    let events = Cmd.history jobs
+    let stats = H.stats root
+    let fields = [
+      input,
+      show (H.model root),
+      show (Log.length (H.log root)),
+      show stats.text_updates,
+      show stats.live_bindings,
+      csv (List.flat_map .commands (Log.entries (H.log root))),
+      csv (List.map .request.value (Cmd.active jobs)),
+      csv (List.map .value (Cmd.waiting jobs)),
+      show (List.length (List.filter overflow events)),
+      csv (List.map .id activity.sources),
+    ]
+    Platform.stdout_line (String.join "/" fields)
+    H.close root
+
+main : Unit ->{Alloc, State, Host.Arguments, Host.Console; AppError} Unit
+let main () = List.fold_left (fun _ input -> observe input) () (Platform.args ())
