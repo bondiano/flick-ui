@@ -37,9 +37,9 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#8](https://github.com/bondiano/flick-ui/issues/8) (U2) | MVU core in Flick: components, commands/policies, subscriptions, stores, message log, host interface, in-memory test host, checked facts | `packages/ui-core/` | Bootstrapped |
-| [#9](https://github.com/bondiano/flick-ui/issues/9) (U5) | Story, Scene, Play, and session replay integrated with `flick test` | `packages/ui-test/` | Planned |
-| [#10](https://github.com/bondiano/flick-ui/issues/10) (U12) | Reference model of UI runtime + 4 Lean 4 theorems + differential tests (model vs JS vs VM) | `formal/` | Planned |
+| [#8](https://github.com/bondiano/flick-ui/issues/8) (U2) | MVU core in Flick: components, commands/policies, subscriptions, stores, message log, host interface, in-memory test host, checked facts | `packages/ui-core/` | [Runtime and checked facts](../packages/ui-core/README.md) |
+| [#9](https://github.com/bondiano/flick-ui/issues/9) (U5) | Story, Scene, Play, and session replay integrated with `flick test` | `packages/ui-test/` | [Active](../packages/ui-test/README.md) |
+| [#10](https://github.com/bondiano/flick-ui/issues/10) (U12) | Reference model of UI runtime + 4 Lean 4 theorems + differential tests (model vs JS vs VM) | `formal/` | [Active](formal/README.md) |
 
 ### Track 2: UI libraries, devtools & ecosystem switch
 
@@ -101,9 +101,9 @@ lacks GPU support must report a reachable `Gpu.surface` at its use site.
 | [#15](https://github.com/bondiano/flick-ui/issues/15) (SW) | Native Apple UI apps (SwiftUI generation + Swift ABI bridge) | `targets/apple/` | Planned |
 | [#16](https://github.com/bondiano/flick-ui/issues/16) (AN) | Native Android UI apps (Jetpack Compose generation + JNI bridge) | `targets/android/` | Planned |
 
-## Current baseline in `packages/ui-core`
+## Portable runtime in `packages/ui-core`
 
-The initial harness ships a verified cross-target slice of [#8](https://github.com/bondiano/flick-ui/issues/8) running identically on VM (Engine native, `--native off`, Reference), JS (`rt`), and Go:
+The [core package](../packages/ui-core/README.md) runs on the VM (Engine native, `--native off`, Reference), JS (`rt`) and Go.
 
 - `Ui.Core` (`Next`, `Policy`, `InstancePath`, `InstanceScope`, `Program`)
 - [`Ui.Component`](../packages/ui-core/src/Ui/Component.fl) (keyed child programs, per-instance Models, explicit outputs and replay)
@@ -133,7 +133,7 @@ The [browser test](../packages/ui-web/test/browser.mjs) checks the corresponding
 `Component.nodes` and `Component.child key program to_parent` parts.
 The parent supplies props when constructing the child program. Its Model
 contains only its own data. The runtime keeps the child Models in an opaque
-`Snapshot`. This first API supports one level of keyed children that share
+`Snapshot`. This family API supports one level of keyed children that share
 the same Model, message and command types. These types can differ from the
 parent's types.
 
@@ -160,15 +160,24 @@ with source `FromChild`. One dispatch commits the whole batch. The root log
 records paths, messages and command descriptions. `Component.replay_family`
 folds those deliveries once each and returns the snapshot and commands.
 
-### Next steps for [#8](https://github.com/bondiano/flick-ui/issues/8)
+### Managed trees, testing and verification
 
-1. **Tie commands and subscriptions to the instance scope.** Exercise reentry, overflow
-   and cancellation per instance. Verify that close joins active runs and
-   ignores late completions. Record three clicks and one command result for
-   [Replay (#9)](https://github.com/bondiano/flick-ui/issues/9). Replaying
-   the session should reproduce the Models and command starts without running effects.
-2. **Extend composition to nested and heterogeneous children.** Verify path
-   isolation across parents and teardown from leaves to root.
-3. **Add effect-row stores, failure boundaries and checked-facts export.**
-   Verify that a missing provider fails at the mount site and that the counter's
-   checked facts survive optimization.
+[Ui.Tree](../packages/ui-core/src/Ui/Tree.fl) composes keyed components to
+arbitrary depth. Each child has its own generation, Model, fallback and
+subscriptions. A failure revokes the affected subtree and leaves its siblings
+active. [Ui.Command](../packages/ui-core/src/Ui/Command.fl) applies the four
+policies per declaration and lifetime. [Ui.Effects](../packages/ui-core/src/Ui/Effects.fl)
+plans driver calls. The in-memory host commits the tree before running them
+and drains reentrant callbacks in order. A driver owns its external handles
+and implements interruption and join. [Ui.Store](../packages/ui-core/src/Ui/Store.fl)
+provides scoped services, including the [query cache](../packages/ui-core/src/Ui/Query.fl).
+
+The [testing package](../packages/ui-test/README.md) uses the same mounted
+host. Managed sessions record actual starts and completion IDs so that replay
+can recompute policy decisions without executing commands. [The Lean model](formal/README.md)
+proves four properties of the reference transitions. The differential suite
+checks generated traces against the Flick VM and JS hosts.
+
+Programs currently use ordinary Flick declarations. The [facts exporter](../packages/ui-core/README.md#export-checked-facts)
+projects checked interfaces and backend IR for supported Program records.
+The proposed syntax and native generators remain separate from this API.

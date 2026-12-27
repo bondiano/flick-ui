@@ -15,12 +15,12 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Area | Path | Status |
 | - | - | - |
 | Workspace root & scripts | `flick.toml`, `justfile` | Active |
-| Portable MVU core & in-memory host (`#8`) | `packages/ui-core/` (`Ui`, `Ui.Core`, `Ui.Component`, `Ui.Node`, `Ui.Log`, `Ui.Host`) | Active (baseline) |
+| Portable MVU core & in-memory host (`#8`) | [`packages/ui-core/`](packages/ui-core/README.md) | Active |
 | Web hosts (#17, #18) | `packages/ui-web/` | Active |
-| Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Planned |
+| Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Active |
 | Headless accessible `ui-kit` (`#12`) | `packages/ui-kit/` | Planned |
 | Typed router & forms (`#13`) | `packages/ui-router/` | Active (explicit field descriptors) |
-| Reference model & Lean proofs (`#10`) | `formal/` | Planned |
+| Reference model & Lean proofs (`#10`) | `formal/` | Active |
 | Desktop VM runner, renderer & Flick Desk (`#1`–`#7`) | `desktop/`, `examples/flick-desk/` | Planned |
 | Native Apple & Android targets (`#15`, `#16`) | `targets/` | Planned |
 | Architecture & agent harness docs | `docs/`, `AGENTS.md`, `CONTRIBUTING.md` | Active |
@@ -38,7 +38,8 @@ just test-js   # JavaScript target on Flick `rt` runtime (no Effect, no React)
 just test-go   # Go native target
 just test      # all three backends (VM + JS + Go)
 just test-web  # real browser and server rendering
-just ci        # lint + build + test, including web hosts
+just ci        # lint + build + test, including contracts and web hosts
+just model     # Lean proofs + acceptance examples + VM and JS comparison
 ```
 
 `flick run ci` invokes the equivalent workspace scripts directly (prefix `FLICK_NO_CHECKOUT_STD=1` if your `flick` binary was built from a moving `flick-lang` checkout).

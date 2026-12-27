@@ -11,8 +11,7 @@ Read [docs/architecture.md](docs/architecture.md) for the design and roadmap, [A
   link its executable at `.flick/bin/chrome-headless-shell`. An explicit
   `CHROME_BIN` takes precedence over that link and the system browser.
 - **Go `>= 1.23`** (for the Go backend)
-
-Future tracks will add pinned Rust (for `desktop/`, `#1`–`#5`) and Lean 4 (for `formal/`, `#10`) toolchains when those directories are introduced.
+- **Lean 4** via elan for `just model`. See the [toolchain pin](formal/lean-toolchain) and [formal checks](docs/formal/README.md).
 
 ## Setup
 
@@ -28,7 +27,7 @@ just doctor
 just install-offline
 ```
 
-`just setup` checks the Flick locks of all three workspace packages and both
+`just setup` checks the Flick locks of all four workspace packages, the formal runner and both
 Go fixtures. It installs the JS runtime from each package's frozen pnpm lockfile.
 
 Flick fetches each pinned backend on first use. Run `just doctor` after
@@ -56,7 +55,8 @@ just test-js    # run JS `rt` tests
 just test-go    # run native Go tests
 just test       # run all backends (VM + JS + Go)
 just test-web   # server HTML and hydration with Chrome or Chromium
-just ci         # full local CI gate
+just ci         # workspace, contract and browser checks
+just model      # Lean build, acceptance examples, VM and JS differential tests
 ```
 
 ## Pull request checklist

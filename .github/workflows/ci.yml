@@ -40,7 +40,9 @@ jobs:
         with:
           node-version: "24"
           cache: pnpm
-          cache-dependency-path: packages/*/pnpm-lock.yaml
+          cache-dependency-path: |
+            packages/*/pnpm-lock.yaml
+            formal/runner/pnpm-lock.yaml
 
       - name: Install dependencies
         run: just setup
@@ -53,3 +55,11 @@ jobs:
         run: |
           just doctor
           just install-offline
+
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: formal
+          build-args: --wfail
+
+      - name: Compare reference model with Flick VM and JavaScript
+        run: just model

@@ -46,7 +46,9 @@ view model = ui {
 | Path | Role |
 | - | - |
 | [`flick.toml`](./flick.toml) | Flick workspace root and canonical `[scripts]` |
-| [`packages/ui-core/`](./packages/ui-core/) | Portable MVU core (`Ui.*`) and in-memory test host |
+| [`packages/ui-core/`](./packages/ui-core/README.md) | Portable MVU core (`Ui.*`) and in-memory test host |
+| [`packages/ui-test/`](./packages/ui-test/README.md) | Browser-free Story, Scene, Play and Replay tests |
+| [`formal/`](./docs/formal/README.md) | Lean proofs, executable model and differential checks |
 | [`packages/ui-web/`](./packages/ui-web/) | DOM, server HTML and per-root hydration |
 | [`packages/ui-router/`](./packages/ui-router/) | Typed URLs, route loads, browser history and form updates |
 | [`docs/architecture.md`](./docs/architecture.md) | Architecture contracts, `flick-lang` boundary, and host roadmap |
@@ -62,7 +64,8 @@ just setup     # install Flick std and JS runtime dependencies
 just check     # format check + strict type/lint check (--warnings-as-errors)
 just test      # run tests on VM (Engine native, --native off, Reference), JS (rt) and Go
 just test-web  # build and run the compiled view in Chrome or Chromium
-just ci        # full gate including the browser suite
+just ci        # workspace, contract and browser checks
+just model     # Lean proofs, acceptance examples and comparison with VM and JS
 ```
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for pinned toolchain versions and [docs/architecture.md](./docs/architecture.md) for the roadmap.

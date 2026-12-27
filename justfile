@@ -23,8 +23,11 @@ default:
 # Install locked Flick packages and JS runtime dependencies.
 setup:
     flick install --locked
+    flick install --locked --project formal/runner
     flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
+    pnpm --dir formal/runner install --frozen-lockfile
+    pnpm --dir packages/ui-test install --frozen-lockfile
     pnpm --dir packages/ui-core install --frozen-lockfile
     pnpm --dir packages/ui-web install --frozen-lockfile
     pnpm --dir packages/ui-router install --frozen-lockfile
@@ -32,6 +35,7 @@ setup:
 # Verify that a populated store satisfies the committed locks without a network.
 install-offline:
     flick install --locked --offline
+    flick install --locked --offline --project formal/runner
     flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
 
@@ -44,12 +48,12 @@ doctor:
 # Format all Flick sources in place.
 fix:
     flick fmt
-    flick fmt packages/ui-web/fixtures
+    flick fmt packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src
 
 # Verify formatting without modifying files.
 fmt-check:
     flick fmt --check
-    flick fmt --check packages/ui-web/fixtures
+    flick fmt --check packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src
 
 # Format check and strict type/lint check across the workspace.
 check: fmt-check
@@ -89,5 +93,24 @@ clean:
 test-web: build test-go
     node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
 
-# Full local and CI gate.
-ci: check build test test-web
+# Verify mount diagnostics and the counter's optimized metadata.
+contracts:
+    node --test packages/ui-core/test/contracts.test.mjs
+
+# Compile the Lean model, its proofs and executable examples.
+lean:
+    cd formal && lake build --wfail
+
+# Run the examples and compare generated traces with both Flick runtimes.
+model: lean
+    node formal/differential.mjs
+
+# Include the headless browser checks in the JS end-to-end entry point.
+e2e-js: test-js test-web
+
+# Report raw and compressed module sizes without pulling in a bundler.
+bundle-size: build
+    node scripts/bundle-size.mjs
+
+# Full local and CI gate. Formal checks have their own toolchain.
+ci: check build test contracts test-web
