@@ -24,7 +24,7 @@ type alias Element msg item = {
 type alias Renderer msg item = { text : String -> item; element : Element msg item -> item }
 
 attribute : String -> String -> N.Attr
-let attribute name value = { name = name; value = value }
+let attribute name value = { name; value }
 
 tag_and_attrs : N.ElementKind -> (String, List N.Attr)
 let tag_and_attrs = fun
@@ -52,7 +52,7 @@ binding : N.EventBinding msg -> Binding msg
 let binding handler =
   let (name, copy) = snapshot handler.event
   {
-    name = name
+    name
     dispatch = fun value ->
       let event = copy value
       (handler.prevent_default event == N.PreventDefault, handler.to_msg event)
@@ -66,11 +66,12 @@ let rec project renderer node =
   | N.Empty -> []
   | N.Text value -> if value == "" then [] else [renderer.text value]
   | N.Fragment children -> List.flat_map (project renderer) children
+  | N.Boundary _ children -> List.flat_map (project renderer) children
   | N.Element spec ->
     let (tag, attrs) = tag_and_attrs spec.tag
     [
       renderer.element {
-        tag = tag
+        tag
         key = spec.key
         generated = List.append attrs (key_attrs spec.key)
         attrs = spec.attrs
@@ -101,7 +102,7 @@ type alias Envelope model = {
 
 encode : PureCodec Json (Envelope a) -> String -> String -> a -> Result String String
 let encode codec name root model =
-  let envelope = { version = 1; root = root; name = name; state = model }
+  let envelope = { version = 1; root; name; state = model }
   match Codec.encode_result codec envelope with
   | Err _ -> Err "invalid root model"
   | Ok json -> Ok (String.replace_all "<" "\\u003c" (Json.stringify json))
@@ -136,7 +137,7 @@ let application schema program =
       Log.record {
         path = Core.root_path program.name
         source = Log.FromHandler
-        msg = msg
+        msg
         commands = cmds
       }
     encode = encode codec program.name

@@ -1,0 +1,57 @@
+module Counter exposing (
+  Model,
+  Msg(..),
+  Command(..),
+  counter,
+  update,
+  view,
+  policy,
+  reset_after,
+  read_cart,
+)
+
+import Ui.Core as Core
+import Ui.Node as N
+
+type alias Model = { count : Int; pending : Bool }
+
+type Msg = Increment | ResetLater | ResetDone
+  deriving Eq, Show
+
+type Command = ResetAfter Int
+  deriving Eq, Show
+
+policy : Command -> Core.Policy
+let policy = fun
+  | ResetAfter _ -> Core.Exhaust
+
+service Cart =
+  count : Unit -> Int
+
+read_cart : Unit ->{Cart} Int
+let read_cart () = Cart.count ()
+
+service Timer =
+  wait : Int -> Unit
+
+reset_after : Int ->{Timer} Msg
+let reset_after delay =
+  Timer.wait delay
+  ResetDone
+
+update : Model -> Msg -> Core.Next Model Command
+let update model = fun
+  | Increment -> Core.stay { ...model; count = model.count + 1 }
+  | ResetLater -> Core.with_cmd { ...model; pending = true } (ResetAfter 1000)
+  | ResetDone -> Core.stay { count = 0; pending = false }
+
+view : Model -> N.Node Msg
+let view model =
+  N.stack [
+    N.text (show model.count),
+    N.keyed "plus" (N.button [N.on_click Increment] [N.text "+1"]),
+    N.keyed "reset" (N.button [N.on_click ResetLater] [N.text "Reset"]),
+  ]
+
+counter : Core.Program Model Msg (N.Node Msg) Command
+let counter = { name = "Counter"; init = { count = 0; pending = false }; update; view }

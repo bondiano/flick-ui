@@ -17,10 +17,10 @@ type alias Request page = { generation : Int; page : page }
 
 begin : Int -> Router.Model page -> Core.Next (Model page failure value) (Request page)
 let begin generation route =
-  let model = { route = route; generation = generation; result = None }
+  let model = { route; generation; result = None }
   match route.page with
   | None -> Core.stay model
-  | Some page -> Core.with_cmd model { generation = generation; page = page }
+  | Some page -> Core.with_cmd model { generation; page }
 
 start : Router.Model page -> Core.Next (Model page failure value) (Request page)
 let start = begin 1

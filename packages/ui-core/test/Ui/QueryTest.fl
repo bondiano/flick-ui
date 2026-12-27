@@ -1,0 +1,42 @@
+module Ui.QueryTest
+
+import Test exposing (expect, to)
+import Ui.Query as Q exposing (Message(..), Status(..))
+import Ui.Store as Store
+
+a : Q.Key
+let a = { query = "item"; argument = "42" }
+
+b : Q.Key
+let b = { query = "item4"; argument = "2" }
+
+cache : Store.Definition (Q.Cache String Int) (Message String Int)
+let cache = Q.definition 10
+
+suite "query store" {
+  test "readers share one ticket, rejected fetches stay cached and only idle entries expire" {
+    let run = List.fold_left cache.update
+    let busy = run cache.init [Acquire a, Acquire a, Acquire b, Resolve a 0 (Err "offline")]
+    expect (Q.lookup a busy) |> to.equal (Some (Settled (Err "offline")))
+    expect (Q.lookup b busy) |> to.equal (Some (Pending 1))
+    let one = run busy [Release a, Tick 100]
+    expect (Q.lookup a one) |> to.equal (Some (Settled (Err "offline")))
+    let reused = run one [Release a, Tick 9, Acquire a, Tick 100]
+    expect (Q.lookup a reused) |> to.equal (Some (Settled (Err "offline")))
+    let expired = run reused [Release a, Tick 9, Release a, Tick 1]
+    expect (Q.lookup a expired) |> to.equal None
+    expect (Q.lookup b expired) |> to.equal (Some (Pending 1))
+  }
+
+  test "reload ignores superseded, duplicate and post-eviction responses" {
+    let run = List.fold_left cache.update
+    let fresh = run cache.init [Acquire a, Invalidate a, Resolve a 0 (Ok 7)]
+    expect (Q.lookup a fresh) |> to.equal (Some (Pending 1))
+    let done = run fresh [Resolve a 1 (Ok 8), Resolve a 1 (Err "duplicate")]
+    expect (Q.lookup a done) |> to.equal (Some (Settled (Ok 8)))
+    let evicted = run done [Release a, Invalidate a]
+    expect (Q.lookup a evicted) |> to.equal None
+    let active = run evicted [Acquire a, Resolve a 1 (Ok 9)]
+    expect (Q.lookup a active) |> to.equal (Some (Pending 3))
+  }
+}

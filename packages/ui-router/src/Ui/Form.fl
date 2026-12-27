@@ -91,7 +91,7 @@ let edit spec model key value =
     let draft = field.write value model.draft
     let changed = {
       ...model
-      draft = draft
+      draft
       errors = validate spec draft
       server = List.filter (_.key != key) model.server
       pending = None
@@ -105,12 +105,12 @@ let send spec model =
   else
     let next = { ...model; submitted = true; server = [] }
     match spec.validate model.draft with
-    | Err errors -> Core.stay { ...next; errors = errors }
+    | Err errors -> Core.stay { ...next; errors }
     | Ok payload ->
       let attempt = model.sequence + 1
       Core.with_cmd { ...next; errors = []; sequence = attempt; pending = Some attempt } {
-        attempt = attempt
-        payload = payload
+        attempt
+        payload
       }
 
 finish : Int -> List (Issue key) -> Model draft key -> Model draft key
@@ -142,7 +142,7 @@ let field_error model key =
   List.find (_.key == key) visible |> Option.map .message
 
 attr : String -> String -> N.Attr
-let attr name value = { name = name; value = value }
+let attr name value = { name; value }
 
 described : String -> Option String -> List N.Attr
 let described id = fun

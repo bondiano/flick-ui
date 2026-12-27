@@ -1,0 +1,124 @@
+/// Replay a typed Ui.Log recording on a fresh instance of the same program.
+/// No command interpreter is accepted. Models live only in the returned trace.
+module Ui.Test.Replay exposing (Frame, Session, record, run, managed, tree)
+
+import Effect
+import Test exposing (AssertionFailed)
+import Ui.Core as Core exposing (Program)
+import Ui.Host as Host exposing (MountedRoot)
+import Ui.Log as Log exposing (LogEntry, MessageLog)
+import Ui.Node exposing (Node)
+import Ui.Tree as Tree
+
+/// Observations immediately after one message.
+type alias Frame model cmd = { model : model; commands : List cmd }
+
+/// Completion receipts disambiguate concurrent runs with the same name.
+type alias Session msg cmd = {
+  log : MessageLog msg cmd
+  receipts : List (Int, Int, Option String)
+}
+
+record : MountedRoot model msg cmd ->{State} Session msg cmd
+let record root = { log = Host.log root; receipts = Host.receipts root }
+
+deliver : MountedRoot model msg cmd -> Option (Session msg cmd) -> LogEntry msg cmd ->{State} Bool
+let deliver root replay entry =
+  match (replay, entry.source) with
+  | (Some session, Log.FromCommand _) ->
+    match List.find (fun (seq, _, _) -> seq == entry.seq) session.receipts with
+    | Some (_, id, None) -> Host.resolve root id entry.msg
+    | Some (_, id, Some reason) -> Host.reject root id reason entry.msg
+    | None -> false
+  | _ -> Host.send root entry.source entry.msg
+
+step :
+  (Eq cmd, Show cmd) =>
+  MountedRoot model msg cmd ->
+  Option (Session msg cmd) ->
+  LogEntry msg cmd ->{State; AssertionFailed}
+  Frame model cmd
+let step root replay entry =
+  let accepted = deliver root replay entry
+  let where_ = "\{Core.format_path entry.path} #\{entry.seq}"
+  match List.last (Log.entries (Host.log root)) with
+  | Some actual when accepted
+    && actual.path == entry.path
+    && actual.seq == entry.seq
+    && actual.source == entry.source ->
+    if actual.commands == entry.commands then {
+      model = Host.model root
+      commands = actual.commands
+    } else
+      Fail.fail
+        (Test.AssertionFailed
+          "\{where_} expected \{show entry.commands}, got \{show actual.commands}")
+  | _ -> Fail.fail (Test.AssertionFailed "\{where_} unexpected delivery, source or sequence")
+
+/// Verify the path, sequence and command values of every recorded delivery.
+/// The caller can assert the full Model trace against independent expectations.
+run :
+  (Eq cmd, Show cmd) =>
+  Program model msg (Node msg) cmd ->
+  MessageLog msg cmd ->{Alloc, State; AssertionFailed}
+  List (Frame model cmd)
+let run program log =
+  let root = Host.mount program
+  Effect.ensuring (task { Host.close root }) (task { List.map (step root None) (Log.entries log) })
+
+/// Recompute admission, queue promotion and completions for a single-program
+/// root using the original declaration names and policies. Effects stay inert.
+managed :
+  (Eq cmd, Show cmd) =>
+  Program model msg (Node msg) cmd ->
+  (cmd -> (String, Core.Policy)) ->
+  Session msg cmd ->{Alloc, State; AssertionFailed}
+  List (Frame model cmd)
+let managed program declaration session =
+  let root = Host.mount program
+  let owner = { path = Core.root_path program.name; generation = -1 }
+  let describe = fun value ->
+    let (name, policy) = declaration value
+    { owner; name; policy; value }
+  let driver = { root = owner; describe; subscriptions = fun _ -> []; perform = fun _ -> () }
+  Effect.ensuring
+    (task { Host.close root })
+    (task {
+      let _ = Host.manage root driver
+      let frames = List.map (step root (Some session)) (Log.entries session.log)
+      if Host.receipts root == session.receipts then
+        frames
+      else
+        Fail.fail (Test.AssertionFailed "unexpected command completion receipts")
+    })
+
+/// Replay external inputs only. Each input regenerates its entire chain of
+/// mapped child outputs. Compare every delivery and completion, then return
+/// the final tree snapshot and actual command starts in order.
+tree :
+  (Eq msg, Eq cmd) =>
+  Tree.App props model msg cmd ->
+  (cmd -> (String, Core.Policy)) ->
+  Session (Tree.Message msg) (Tree.Work cmd) ->{Alloc, State; AssertionFailed}
+  Frame (Tree.Snapshot props model msg cmd) (Tree.Work cmd)
+let tree app declare session =
+  let root = Tree.managed app declare (fun _ -> ())
+  let apply = fun _ entry ->
+    match entry.source with
+    | Log.FromChild _ -> ()
+    | _ ->
+      if deliver root (Some session) entry then
+        ()
+      else
+        Test.mismatch "\{Core.format_path entry.path} #\{entry.seq} rejected tree delivery"
+  Effect.ensuring
+    (task { Host.close root })
+    (task {
+      List.fold_left apply () (Log.entries session.log)
+      let actual = record root
+      if actual == session then {
+        model = Host.model root
+        commands = List.flat_map .commands (Log.entries actual.log)
+      } else
+        Fail.fail (Test.AssertionFailed "tree deliveries or completion receipts differ")
+    })

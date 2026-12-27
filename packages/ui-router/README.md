@@ -1,6 +1,6 @@
 # Typed routes and forms
 
-This package builds on `ui-core` and `ui-web` with Flick 0.4.0. The portable
+This package builds on `ui-core` and `ui-web` with Flick 0.5.0. The portable
 modules run on VM, JS `rt` and Go. [Ui.RouterExample](src/Ui/RouterExample.fl)
 is a complete profile form with a typed URL, server rendering and a refined
 email address. [The browser test](test/browser.mjs) connects the compiled

@@ -1,0 +1,188 @@
+module Ui.KeyedTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host exposing (BindingId(..), HostOp(..), NodeId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (DefaultAction(..), EventSnapshot(..), Node)
+
+type Msg = Advance | Pick String
+  deriving Eq, Show
+
+type alias Model = { step : Int; picked : String }
+
+type alias Root = Host.MountedRoot Model Msg Unit
+
+update : Model -> Msg -> Core.Next Model Unit
+let update model = fun
+  | Advance -> Core.stay { ...model; step = model.step + 1 }
+  | Pick picked -> Core.stay { ...model; picked }
+
+/// The parent owns binding 0. Its children register in initial tree order.
+mount : (Int -> List (Node Msg)) ->{Alloc} Root
+let mount rows =
+  Host.mount {
+    name = "Rows"
+    init = { step = 0; picked = "" }
+    update
+    view = fun model -> N.element N.Stack [] [N.on_click Advance] (rows model.step)
+  }
+
+advance : Root ->{State} List Host.HostOp
+let advance root =
+  let before = List.length (Host.ops root)
+  let _ = Host.dispatch root (BindingId 0) ClickEvent
+  List.drop before (Host.ops root)
+
+button : String -> Node Msg
+let button label =
+  let click = N.on_click (Pick label)
+  N.button [{ ...click; prevent_default = fun _ -> PreventDefault }] [N.text label]
+
+row : String -> Node Msg
+let row key = N.keyed key (button key)
+
+rows : Int -> List (Node Msg)
+let rows = fun
+  | 0 -> [row "a", row "b"]
+  | 1 -> [row "b", row "a"]
+  | _ -> [row "b", N.keyed "a" (button "edited")]
+
+suite "keyed reconciliation" {
+  test "moving a row keeps its nodes and refreshes the original binding on a prop change" {
+    let root = mount rows
+    expect (Host.texts root) |> to.equal ["a", "b"]
+    expect (advance root) |> to.equal [Commit]
+    expect (Host.texts root) |> to.equal ["b", "a"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 1, BindingId 2]
+    expect (Host.stats root).text_updates |> to.equal 0
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "b"
+
+    expect (advance root) |> to.equal [SetText (NodeId 2) "edited", Commit]
+    expect (Host.texts root) |> to.equal ["b", "edited"]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "edited"
+    expect (Host.stats root).text_updates |> to.equal 1
+    expect (Log.length (Host.log root)) |> to.equal 4
+    Host.close root
+  }
+
+  test "removal revokes a row and reinsertion never revives a stale click" {
+    let root = mount (fun step -> if step == 1 then [row "b"] else [row "a", row "b"])
+    expect (advance root) |> to.equal [Remove (NodeId 2), Remove (NodeId 1), Commit]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 2]
+    expect (Host.stats root).live_nodes |> to.equal 3
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal AllowDefault
+    let _ = advance root
+    expect (Host.texts root) |> to.equal ["a", "b"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 2, BindingId 3]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal AllowDefault
+    expect (Log.length (Host.log root)) |> to.equal 2
+    expect (Host.stats root).commits |> to.equal 3
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "a"
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "b"
+    Host.close root
+    expect (Host.stats root).live_nodes |> to.equal 0
+    expect (Host.stats root).live_bindings |> to.equal 0
+    let closed = Host.ops root
+    Host.close root
+    expect (Host.ops root) |> to.equal closed
+  }
+
+  test "unkeyed siblings keep their absolute slot and never consume a keyed node" {
+    let mixed = fun
+      | 0 -> [row "", button "plain", row "b"]
+      | 1 -> [row "b", button "plain", row ""]
+      | _ -> [button "plain", row "b", row ""]
+    let root = mount mixed
+    expect (advance root) |> to.equal [Commit]
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal PreventDefault
+    let _ = advance root
+    expect (Host.texts root) |> to.equal ["plain", "b", ""]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 1, BindingId 3, BindingId 4]
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal AllowDefault
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "b"
+    Host.close root
+  }
+
+  test "fragments share a sibling list but matching keys in different parents stay independent" {
+    let groups = fun
+      | 0 -> [N.stack [N.fragment [row "a"], row "b"], N.stack [row "a"]]
+      | 1 -> [N.stack [row "b", row "a"], N.stack [row "a"]]
+      | _ -> [N.stack [row "a"], N.stack [row "a", row "b"]]
+    let root = mount groups
+    expect (advance root) |> to.equal [Commit]
+    expect (Host.texts root) |> to.equal ["b", "a", "a"]
+    let _ = advance root
+    expect (Host.texts root) |> to.equal ["a", "a", "b"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 1, BindingId 3, BindingId 4]
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal AllowDefault
+    Host.close root
+  }
+
+  test "a different element kind under the same key replaces the subtree" {
+    let other = N.keyed "a" (N.row [button "new"])
+    let root = mount (fun step -> if step == 0 then [row "a", row "b"] else [row "b", other])
+    let _ = advance root
+    expect (Host.texts root) |> to.equal ["b", "new"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 2, BindingId 3]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal AllowDefault
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "new"
+    Host.close root
+  }
+
+  test "a moved row can drop its last handler and later bind a fresh one" {
+    let inert = N.keyed "a" (N.button [] [N.text "a"])
+    let root = mount (fun step -> if step == 1 then [row "b", inert] else [row "a", row "b"])
+    expect (advance root) |> to.equal [SetEvents (NodeId 1) [], Commit]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 2]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal AllowDefault
+    expect (Log.length (Host.log root)) |> to.equal 1
+    expect (advance root) |> to.equal [SetEvents (NodeId 1) [BindingId 3], Commit]
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "a"
+    Host.close root
+  }
+
+  test "a root row keeps its identity when a fragment adds and removes a sibling" {
+    let control = N.keyed "next" (N.button [N.on_click Advance] [N.text "next"])
+    let root : Root =
+      Host.mount {
+        name = "RootRows"
+        init = { step = 0; picked = "" }
+        update
+        view = fun model ->
+          if model.step == 1 then N.fragment [row "b", N.fragment [control]] else control
+      }
+    let _ = advance root
+    expect (Host.texts root) |> to.equal ["b", "next"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 1]
+    expect (advance root) |> to.equal [Remove (NodeId 3), Remove (NodeId 2), Commit]
+    expect (Host.texts root) |> to.equal ["next"]
+    expect (Host.binding_ids root) |> to.equal [BindingId 0]
+    Host.close root
+  }
+
+  test "even a duplicate key cannot share a binding or leak a detached row" {
+    let repeated = fun
+      | 0 -> [row "a"]
+      | 1 -> [row "a", N.keyed "a" (button "other")]
+      | _ -> []
+    let root = mount repeated
+    let _ = advance root
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 1, BindingId 2]
+    expect (Host.dispatch root (BindingId 1) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "a"
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "other"
+    let _ = advance root
+    expect (Host.binding_ids root) |> to.equal [BindingId 0]
+    expect (Host.stats root).live_nodes |> to.equal 1
+    Host.close root
+  }
+}

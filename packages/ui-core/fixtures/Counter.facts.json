@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "component": "Counter.counter",
+  "name": "Counter",
+  "model": { "count": "Int", "pending": "Bool" },
+  "messages": ["Increment", "ResetLater", "ResetDone"],
+  "update": "Counter.update",
+  "commandType": "Counter.Command",
+  "commands": [
+    { "name": "ResetAfter", "args": ["Int"], "policy": "Exhaust" }
+  ],
+  "services": [
+    { "binding": "read_cart", "requires": ["Counter.Cart"], "calls": ["Counter.Cart.count"] },
+    { "binding": "reset_after", "requires": ["Counter.Timer"], "calls": ["Counter.Timer.wait"] }
+  ],
+  "view": "Counter.view",
+  "reads": ["model.count"],
+  "elements": ["stack", "text", "keyed", "button", "on_click", "text", "keyed", "button", "on_click", "text"],
+  "keys": ["plus", "reset"]
+}

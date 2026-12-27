@@ -1,0 +1,13 @@
+name = "flick-ui"
+defaultTargets = ["model"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Runtime"
+
+[[lean_exe]]
+name = "model"
+root = "Main"

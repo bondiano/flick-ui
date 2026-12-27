@@ -1,0 +1,96 @@
+/// Run delayed commands on a deterministic millisecond clock. Ui.Host owns
+/// policy decisions. Play executes only admitted callbacks, in deadline order.
+module Ui.Test.Play exposing (Command, Player, attach, advance, history, now)
+
+import Ref
+import Test exposing (AssertionFailed)
+import Ui.Command as Cmd
+import Ui.Core as Core
+import Ui.Effects as Fx
+import Ui.Host as Host exposing (MountedRoot)
+
+/// A one-shot timer. Keep the delay positive, including for follow-up work.
+type alias Command msg = {
+  name : String
+  policy : Core.Policy
+  delay_ms : Int
+  execute : Unit ->{State} msg
+}
+
+type alias Timer = { id : Int; due : Int }
+
+type alias Timeline = { time : Int; timers : List Timer }
+
+type alias Player model msg cmd = (MountedRoot model msg cmd, cmd -> Command msg, Ref Timeline)
+
+record : (cmd -> Command msg) -> Ref Timeline -> Fx.Change cmd ->{State} Unit
+let record declare cell = fun
+  | Fx.Start run ->
+    let spec = declare run.request.value
+    let timer = { id = run.id; due = (Ref.get cell).time + spec.delay_ms }
+    Ref.update cell (fun st -> { ...st; timers = List.append st.timers [timer] })
+  | Fx.Interrupt id ->
+    Ref.update cell (fun st -> { ...st; timers = List.filter (_.id != id) st.timers })
+  | Fx.Join _ -> ()
+  | Fx.Listen _ -> ()
+  | Fx.Unlisten _ -> ()
+  | Fx.Report _ _ -> ()
+
+/// Attach before the first message of a single-program root. Closing that
+/// root cancels all timers. Pass the original program name for its path.
+attach :
+  MountedRoot model msg cmd ->
+  String ->
+  (cmd -> Command msg) ->{Alloc, State; AssertionFailed}
+  Player model msg cmd
+let attach root name declare =
+  let cell = Ref.make { time = 0; timers = [] }
+  let owner = { path = Core.root_path name; generation = -1 }
+  let describe = fun value ->
+    let spec = declare value
+    { owner; name = spec.name; policy = spec.policy; value }
+  let driver = {
+    root = owner
+    describe
+    subscriptions = fun _ -> []
+    perform = record declare cell
+  }
+  if Host.manage root driver then
+    (root, declare, cell)
+  else
+    Fail.fail (Test.AssertionFailed "attach Play to a fresh root before sending messages")
+
+/// Read the clock without delivering events.
+now : Player model msg cmd ->{State} Int
+let now (_, _, cell) = (Ref.get cell).time
+
+/// Policy decisions including actual starts and ignored or cancelled runs.
+history : Player model msg cmd ->{State} List (Cmd.Event cmd)
+let history (root, _, _) = Cmd.history (Host.activity root).commands
+
+tick : forall model msg cmd. Player model msg cmd -> Int ->{State; AssertionFailed} Unit
+let rec tick player target =
+  let (root, declare, cell) = player
+  let st = Ref.get cell
+  match List.sort_with .due st.timers with
+  | [first, ...rest] when first.due <= target ->
+    match List.find (_.id == first.id) (Cmd.active (Host.activity root).commands) with
+    | None -> Test.mismatch "timer has no active command"
+    | Some run ->
+      let spec = declare run.request.value
+      if spec.delay_ms <= 0 then
+        Test.mismatch "\{spec.name} requires a positive delay"
+      else
+        Ref.set cell { time = first.due; timers = rest }
+        let result = spec.execute ()
+        let _ = Host.resolve root first.id result
+        tick player target
+  | _ -> Ref.set cell { ...st; time = target }
+
+/// Advance by a nonnegative delta. Include work promoted by earlier deadlines.
+advance : Player model msg cmd -> Int ->{State; AssertionFailed} Unit
+let advance player delta =
+  if delta < 0 then
+    Test.mismatch "the test clock cannot go backwards"
+  else
+    tick player (now player + delta)

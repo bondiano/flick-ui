@@ -13,6 +13,7 @@ module Ui.Node exposing (
   fragment,
   element,
   keyed,
+  map_nodes,
   on_click,
   on_input,
   stack,
@@ -20,6 +21,8 @@ module Ui.Node exposing (
   button,
   input,
 )
+
+import Ui.Core exposing (InstanceScope)
 
 /// Portable element kinds shared across DOM, terminal, desktop and test hosts.
 type ElementKind = Stack | Row | ListNode | Button | Input | Image | Link | Scroll
@@ -57,7 +60,12 @@ type alias ElementSpec msg = {
 }
 
 /// Host-neutral UI tree produced by a pure view.
-type Node msg = Empty | Text String | Element (ElementSpec msg) | Fragment (List (Node msg))
+type Node msg =
+  | Empty
+  | Text String
+  | Element (ElementSpec msg)
+  | Fragment (List (Node msg))
+  | Boundary InstanceScope (List (Node msg))
 
 /// An empty node producing no host elements.
 empty : Node msg
@@ -73,8 +81,7 @@ let fragment = Fragment
 
 /// Constructs a portable element node with attributes, events and children.
 element : ElementKind -> List Attr -> List (EventBinding msg) -> List (Node msg) -> Node msg
-let element tag attrs events children =
-  Element { tag = tag; key = None; attrs = attrs; events = events; children = children }
+let element tag attrs events children = Element { tag; key = None; attrs; events; children }
 
 /// Attaches a stable identity key to an element node.
 keyed : String -> Node msg -> Node msg
@@ -83,6 +90,35 @@ let keyed key = fun
   | Empty -> Empty
   | Text value -> Text value
   | Fragment children -> Fragment children
+  | Boundary owner child -> Boundary owner child
+
+map_binding : (a -> b) -> EventBinding a -> EventBinding b
+let map_binding f binding = {
+  event = binding.event
+  to_msg = fun snapshot -> Option.map f (binding.to_msg snapshot)
+  prevent_default = binding.prevent_default
+}
+
+/// Lift subtrees into their enclosing message type without evaluating any handler.
+map_nodes : forall a b. (a -> b) -> List (Node a) -> List (Node b)
+let rec map_nodes f nodes =
+  List.map
+    (fun node ->
+      match node with
+      | Empty -> Empty
+      | Text value -> Text value
+      | Fragment children -> Fragment (map_nodes f children)
+      | Boundary owner children -> Boundary owner (map_nodes f children)
+      | Element spec ->
+        Element {
+          tag = spec.tag
+          key = spec.key
+          attrs = spec.attrs
+          events = List.map (map_binding f) spec.events
+          children = map_nodes f spec.children
+        }
+    )
+    nodes
 
 always_allow : EventSnapshot -> DefaultAction
 let always_allow _ = AllowDefault
@@ -129,4 +165,4 @@ let button = element Button []
 
 /// Controlled text input element.
 input : String -> List (EventBinding msg) -> Node msg
-let input value events = element Input [{ name = "value"; value = value }] events []
+let input value events = element Input [{ name = "value"; value }] events []

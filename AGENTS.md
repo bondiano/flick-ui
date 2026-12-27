@@ -4,8 +4,8 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 
 ## Start here
 
-- Flick (`0.4.0`) is young and evolves between releases. Do not guess syntax or stdlib APIs from Elm, OCaml, or F#.
-  - Generate stdlib reference docs locally: `flick doc --std --out-dir .flick/std-docs`
+- Use Flick `0.5.0`. Do not guess syntax or stdlib APIs from Elm, OCaml, or F#.
+  - Generate stdlib reference docs locally with `just std-docs`.
   - Inspect any diagnostic code: `flick explain <CODE>`
 - Inspect `git status` and the current branch before editing. Treat unrelated local changes as someone else's work.
 - Do not commit, push, publish, or merge unless explicitly asked.
@@ -15,12 +15,12 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Area | Path | Status |
 | - | - | - |
 | Workspace root & scripts | `flick.toml`, `justfile` | Active |
-| Portable MVU core & in-memory host (`#8`) | `packages/ui-core/` (`Ui`, `Ui.Core`, `Ui.Node`, `Ui.Log`, `Ui.Host`) | Active (baseline) |
+| Portable MVU core & in-memory host (`#8`) | [`packages/ui-core/`](packages/ui-core/README.md) | Active |
 | Web hosts (#17, #18) | `packages/ui-web/` | Active |
-| Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Planned |
+| Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Active |
 | Headless accessible `ui-kit` (`#12`) | `packages/ui-kit/` | Planned |
 | Typed router & forms (`#13`) | `packages/ui-router/` | Active (explicit field descriptors) |
-| Reference model & Lean proofs (`#10`) | `formal/` | Planned |
+| Reference model & Lean proofs (`#10`) | `formal/` | Active |
 | Desktop VM runner, renderer & Flick Desk (`#1`–`#7`) | `desktop/`, `examples/flick-desk/` | Planned |
 | Native Apple & Android targets (`#15`, `#16`) | `targets/` | Planned |
 | Architecture & agent harness docs | `docs/`, `AGENTS.md`, `CONTRIBUTING.md` | Active |
@@ -38,7 +38,8 @@ just test-js   # JavaScript target on Flick `rt` runtime (no Effect, no React)
 just test-go   # Go native target
 just test      # all three backends (VM + JS + Go)
 just test-web  # real browser and server rendering
-just ci        # lint + build + test, including web hosts
+just ci        # lint + build + test, including contracts and web hosts
+just model     # Lean proofs + acceptance examples + VM and JS comparison
 ```
 
 `flick run ci` invokes the equivalent workspace scripts directly (prefix `FLICK_NO_CHECKOUT_STD=1` if your `flick` binary was built from a moving `flick-lang` checkout).
@@ -52,13 +53,14 @@ just ci        # lint + build + test, including web hosts
 5. **Lifecycle & close invariants.** Active bindings publish only after commit. Closing a root is idempotent, revokes all bindings, releases all host nodes, and drops late events returning `AllowDefault`.
 6. **Independent expectations.** Assert independently justified outcomes in tests, not mere agreement between two backends. Never weaken assertions, loosen lint limits, or use `test.only` in committed code (`--forbid-only` enforces this).
 
-## Flick 0.4.0 conventions
+## Flick 0.5.0 conventions
 
 Each package manifest enforces strict lint settings (`--warnings-as-errors`, `short-functions = "require"`, `no-let-assert = true`, `max-function-lines = 60`, `max-nesting = 4`, `max-complexity = 10`, `max-params = 4`):
 
-- **Provider lists:** keep the default `require` on newer compilers. Flick 0.4.0 rejects the explicit `provider-lists` key (FLICK-P005).
-- **Short functions (`FLICK-T097`):** use `.field`, `(+ 1)`, `(_.field == x)`, `(f _2 _1)` instead of verbose lambdas; `flick check --fix` rewrites safe forms.
-- **Explicit record fields:** Flick 0.4.0 does not have record field punning; write `{ field = value }`. Wrap records directly after `then` / `else` in parentheses (`FLICK-T074`).
+- **Provider lists (`FLICK-T141`)** — keep the default `require` and combine directly nested providers into `provide a, b { body }`.
+- **Effects** — `->{}` and `->` are pure. Declare `Alloc` for `Ref.make` and `State` for reads and updates. Keep these effects at the host boundary.
+- **Short functions (`FLICK-T097`)** — prefer `.field`, `(+ 1)` and `(_.field == x)`. `flick check --fix` rewrites simple cases. Numbered placeholders such as `(f _2 _1)` are optional.
+- **Record fields** — `flick fmt` shortens `{ field = field }` to `{ field }`. Write `{ field = value }` when names differ.
 - **Reserved words:** `kind` is a keyword in Flick; use `tag` or a domain-specific name for record fields and parameters.
 - **Recursion:** mark self-recursive functions `let rec`, group mutually recursive functions in `rec { ... }`, and quantify polymorphic recursive signatures with explicit `forall` (`FLICK-T015`).
 - **Exhaustiveness (`FLICK-T055`):** match every constructor of own sum types explicitly rather than using `_`.

@@ -2,7 +2,7 @@
 
 A portable Flick application can produce server HTML on Go or JS and attach
 to browser DOM. [Ui.WebExample](src/Ui/WebExample.fl) is a working counter
-with an editable value, keyed rows and a command. It runs on Flick 0.4.0
+with an editable value, keyed rows and a command. It runs on Flick 0.5.0
 and the JS `rt` backend.
 
 ## Define the application

@@ -13,7 +13,7 @@ let example =
   ]
 
 attribute : String -> String -> N.Attr
-let attribute name value = { name = name; value = value }
+let attribute name value = { name; value }
 
 suite "portable web markup" {
   test "JS, Go and VM emit the same escaped keyed tree without event code" {
@@ -22,6 +22,12 @@ suite "portable web markup" {
         ++ "<button data-ui-key=\"a&quot;b\">it&#39;s &quot;ok&quot;</button>"
         ++ "<input value=\"a&amp;b\"></div>"
     expect (Html.render example) |> to.equal (Ok output)
+  }
+
+  test "a child scope adds no markup or lifetime metadata" {
+    let owner = { path = [{ component = "Private"; key = Some "key" }]; generation = 42 }
+    let child : N.Node Unit = N.Boundary owner [N.text "<", N.button [N.on_click ()] [N.text "save"]]
+    expect (Html.render child) |> to.equal (Ok "&lt;<button>save</button>")
   }
 
   test "render rejects unsafe names, URL schemes, duplicate names and void children" {

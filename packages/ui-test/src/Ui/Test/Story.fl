@@ -1,0 +1,93 @@
+/// Drive pure updates on an in-memory root. Story never installs a command
+/// interpreter. Its assertions use the same AssertionFailed as flick test.
+module Ui.Test.Story exposing (
+  Match(..),
+  given,
+  send,
+  commands,
+  expect_commands,
+  resolve,
+  emitted,
+)
+
+import Test exposing (AssertionFailed)
+import Ui.Core as Core exposing (InstancePath, Program)
+import Ui.Host as Host exposing (MountedRoot)
+import Ui.Log as Log exposing (LogEntry, MsgSource(..))
+import Ui.Node exposing (Node)
+
+/// Exact compares in order. Subset ignores order but counts duplicates.
+type Match = Exact | Subset
+
+/// Start from a chosen snapshot. Use Host.close after the last assertion.
+given : Program model msg (Node msg) cmd -> model ->{Alloc} MountedRoot model msg cmd
+let given program initial = Host.mount { ...program; init = initial }
+
+/// Apply one message without a binding or an effect interpreter.
+send : MountedRoot model msg cmd -> msg ->{State; AssertionFailed} Unit
+let send root msg =
+  if Host.send root FromHandler msg then () else Test.mismatch "story rejected message"
+
+/// Commands requested by the most recent delivery to this path.
+commands : MountedRoot model msg cmd -> InstancePath ->{State} List cmd
+let commands root path =
+  match List.find_last (_.path == path) (Log.entries (Host.log root)) with
+  | Some entry -> entry.commands
+  | None -> []
+
+matches : Match -> List String -> List String -> Bool
+let matches mode expected actual =
+  match mode with
+  | Exact -> expected == actual
+  | Subset ->
+    List.all
+      (fun name -> List.count_by (== name) actual >= List.count_by (== name) expected)
+      expected
+
+/// Compare command names on a specific instance, including the path and
+/// both lists in any assertion failure. The projection is the command name.
+expect_commands :
+  MountedRoot model msg cmd ->
+  InstancePath ->
+  (cmd -> String) ->
+  (Match, List String) ->{State; AssertionFailed}
+  Unit
+let expect_commands root path name (mode, expected) =
+  let actual = List.map name (commands root path)
+  if matches mode expected actual then
+    ()
+  else
+    let what =
+      match mode with
+      | Exact -> "exactly"
+      | Subset -> "at least"
+    Test.mismatch
+      "\{Core.format_path path} expected \{what} [\{String.join ", " expected}], got [\{String.join ", " actual}]"
+
+pending : (cmd -> String) -> String -> Int -> LogEntry msg cmd -> Int
+let pending name target count entry =
+  let remaining = if entry.source == FromCommand target then count - 1 else count
+  remaining + List.count_by (fun cmd -> name cmd == target) entry.commands
+
+/// Simulate a result for one outstanding command at the path. Supplying
+/// a second result needs a second matching request.
+resolve :
+  MountedRoot model msg cmd ->
+  InstancePath ->
+  (cmd -> String) ->
+  (String, msg) ->{State; AssertionFailed}
+  Unit
+let resolve root path name (target, result) =
+  let entries = List.filter (_.path == path) (Log.entries (Host.log root))
+  if List.fold_left (pending name target) 0 entries <= 0 then
+    Test.mismatch "\{Core.format_path path} has no pending command \{target}"
+  else if Host.send root (FromCommand target) result then
+    ()
+  else
+    Test.mismatch "\{Core.format_path path} rejected result of \{target}"
+
+/// Parent deliveries mapped from a child, in order, over the whole story.
+emitted : MountedRoot model msg cmd -> InstancePath ->{State} List msg
+let emitted root child =
+  let entries = Log.entries (Host.log root)
+  List.map .msg (List.filter (_.source == FromChild child) entries)

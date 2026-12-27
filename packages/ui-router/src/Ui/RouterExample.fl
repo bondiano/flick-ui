@@ -70,7 +70,7 @@ spec : Form.Spec Draft Key ProfileData
 let spec = {
   initial = { email = ""; bio = "" }
   fields = [email, bio]
-  validate = validate
+  validate
 }
 
 unavailable : Int -> Form.Msg Key
@@ -93,7 +93,7 @@ let app =
     name = "Profile"
     init = Form.init spec
     update = Form.update spec
-    view = view
+    view
   }
 
 server : String -> Result String String

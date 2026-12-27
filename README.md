@@ -1,6 +1,6 @@
 # flick-ui
 
-Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop VM host, and native UI targets for [Flick](https://github.com/bondiano/flick-lang), built over Flick's generic `ui {}` block ([flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)).
+Portable MVU runtime, web hosts, typed routes and forms for [Flick 0.5.0](https://github.com/bondiano/flick-lang/releases/tag/v0.5.0). The current packages build views with `Ui.Node`. The [roadmap](./docs/architecture.md) covers compiled templates, testing tools, accessible components and native hosts.
 
 ## Goals
 
@@ -11,15 +11,44 @@ Portable MVU UI runtime, testing toolkit, headless accessible `ui-kit`, desktop 
 - **Testing & replay ([#9](https://github.com/bondiano/flick-ui/issues/9)):** Story, Scene, Play, and deterministic session replay integrated with `flick test`.
 - **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** [typed navigation, loaders and forms](./packages/ui-router/README.md). Headless widgets and automatic field generation remain on the roadmap.
 - **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus `flick dev` time-travel devtools and loopback MCP server.
-- **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7)):** native desktop VM runner and renderer (`zgui`/GPUI), Wasm plugin sample, 120 fps frame-time harness, and the Flick Desk reference application.
+- **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7))** — native VM runner and zgui renderer, Wasm plugin sample, 120 fps headless benchmark, and the Flick Desk reference application.
 - **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
+
+## Drawing inside a desktop view
+
+**Planned in [#28](https://github.com/bondiano/flick-ui/issues/28).** `Gpu.surface` will let a Flick app draw with wgpu directly inside `ui {}`, alongside ordinary widgets in the same zgui window. This API sketch targets the native `client` and `dev` VM builds. The drawing helpers and sizing props are provisional.
+
+```text
+import Ui.Gpu as Gpu
+
+view model = ui {
+  stack { gap = Space.s }
+    text "Preview"
+    Gpu.surface {
+      key = "plot"
+      width = 320
+      height = 180
+      scene = Gpu.scene [
+        Gpu.clear model.background,
+        Gpu.triangles model.vertices,
+      ]
+      on_pointer = Pointer
+    }
+    button { on_click = Clear } (text "Clear")
+}
+```
+
+`Pointer` carries coordinates relative to the surface. Clicking **Clear** empties
+`model.vertices`, leaving the background visible. See the [desktop rendering contract](./docs/architecture.md#gpu-surfaces-on-the-desktop-vm) for how the host handles input and GPU resources.
 
 ## Repository layout
 
 | Path | Role |
 | - | - |
 | [`flick.toml`](./flick.toml) | Flick workspace root and canonical `[scripts]` |
-| [`packages/ui-core/`](./packages/ui-core/) | Portable MVU core (`Ui.*`) and in-memory test host |
+| [`packages/ui-core/`](./packages/ui-core/README.md) | Portable MVU core (`Ui.*`) and in-memory test host |
+| [`packages/ui-test/`](./packages/ui-test/README.md) | Browser-free Story, Scene, Play and Replay tests |
+| [`formal/`](./docs/formal/README.md) | Lean proofs, executable model and differential checks |
 | [`packages/ui-web/`](./packages/ui-web/) | DOM, server HTML and per-root hydration |
 | [`packages/ui-router/`](./packages/ui-router/) | Typed URLs, route loads, browser history and form updates |
 | [`docs/architecture.md`](./docs/architecture.md) | Architecture contracts, `flick-lang` boundary, and host roadmap |
@@ -35,7 +64,8 @@ just setup     # install Flick std and JS runtime dependencies
 just check     # format check + strict type/lint check (--warnings-as-errors)
 just test      # run tests on VM (Engine native, --native off, Reference), JS (rt) and Go
 just test-web  # build and run the compiled view in Chrome or Chromium
-just ci        # full gate including the browser suite
+just ci        # workspace, contract and browser checks
+just model     # Lean proofs, acceptance examples and comparison with VM and JS
 ```
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for pinned toolchain versions and [docs/architecture.md](./docs/architecture.md) for the roadmap.

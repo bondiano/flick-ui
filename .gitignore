@@ -5,6 +5,7 @@ dist/
 
 # JS runtime packages
 node_modules/
+.pnpm-store/
 
 # Future Rust / Lean artifacts
 target/

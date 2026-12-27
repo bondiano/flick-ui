@@ -33,7 +33,7 @@ request : Url page -> String -> Model page
 let request routes address =
   let page = Route.parse routes address
   let canonical = Option.map (Route.print routes) page |> Option.with_default address
-  { address = canonical; page = page }
+  { address = canonical; page }
 
 push : Url page -> page -> Command
 let push routes page = Push (Route.print routes page)

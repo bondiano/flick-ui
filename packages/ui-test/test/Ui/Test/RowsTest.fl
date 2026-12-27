@@ -1,0 +1,106 @@
+module Ui.Test.RowsTest
+
+import Test exposing (expect, to)
+import Ui.Component as C
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+type Parent = Next | Saved Int
+  deriving Eq, Show
+
+type Event = Increase | Save
+  deriving Eq, Show
+
+type Work = Write Int | Audit
+  deriving Eq, Show
+
+row : String -> String -> C.Part Parent Int Event Work
+let row key title =
+  let program = {
+    name = "Row"
+    init = 0
+    update = fun count event ->
+      match event with
+      | Increase -> Core.stay (count + 1)
+      | Save -> Core.with_cmds count [C.Run (Write count), C.Run Audit, C.Emit count]
+    view = fun count ->
+      N.row [
+        N.button [N.on_click Increase] [N.text title],
+        N.text (show count),
+      ]
+  }
+  C.child key program Saved
+
+rows : C.Family Int Parent String Int Event Work
+let rows = {
+  name = "List"
+  init = 0
+  update = fun phase msg ->
+    match msg with
+    | Next -> Core.stay (phase + 1)
+    | Saved _ -> Core.with_cmd phase "persist"
+  view = fun phase ->
+    let a = row "a" "A"
+    let b = row "b" "B"
+    let items =
+      match phase with
+      | 0 -> [a, b]
+      | 1 -> [b, a]
+      | 2 -> [b, row "a" "Renamed"]
+      | 3 -> [b]
+      | _ -> [b, row "c" "C"]
+    List.append [C.nodes [N.button [N.on_click Next] [N.text "Next"]]] items
+}
+
+name : C.Command String Work -> String
+let name = fun
+  | C.ParentCommand value -> value
+  | C.ChildCommand _ (Write _) -> "write"
+  | C.ChildCommand _ Audit -> "audit"
+
+a : Core.InstanceScope
+let a = { path = Core.child_path (Core.root_path "List") "Row" (Some "a"); generation = 0 }
+
+suite "keyed rows" {
+  test "story observes the child output, its path and a failing command matcher" {
+    let root = C.mount_family rows
+    Story.send root (C.ChildMessage a Increase)
+    Story.send root (C.ParentMessage Next)
+    Story.send root (C.ParentMessage Next)
+    Story.send root (C.ChildMessage a Save)
+    Story.expect_commands root a.path name (Story.Exact, ["write", "audit"])
+    Story.expect_commands root a.path name (Story.Subset, ["audit"])
+    expect (task { Story.expect_commands root a.path name (Story.Exact, ["load"]) })
+      |> to.fail_with (Test.AssertionFailed "List/Row[a] expected exactly [load], got [write, audit]")
+    expect (task { Story.expect_commands root a.path name (Story.Subset, ["write", "write"]) })
+      |> to.fail_with (Test.AssertionFailed "List/Row[a] expected at least [write, write], got [write, audit]")
+    expect (Story.emitted root a.path) |> to.equal [C.ParentMessage (Saved 1)]
+    Story.expect_commands root (Core.root_path "List") name (Story.Exact, ["persist"])
+    Story.send root (C.ParentMessage Next)
+    Story.send root (C.ParentMessage Next)
+    Scene.expect_text root ["Next", "B", "0", "C", "0"]
+    Host.close root
+  }
+
+  test "scene follows the committed row after reorder, new props and a fresh key" {
+    let root = C.mount_family rows
+    let _ = Scene.click root (Scene.Text "A")
+    let _ = Scene.click root (Scene.Text "B")
+    let _ = Scene.click root (Scene.Text "Next")
+    Scene.expect_text root ["Next", "B", "1", "A", "1"]
+    expect (Host.stats root).text_updates |> to.equal 2
+    let _ = Scene.click root (Scene.Text "Next")
+    Scene.expect_text root ["Next", "B", "1", "Renamed", "1"]
+    expect (Host.stats root).text_updates |> to.equal 3
+    let _ = Scene.click root (Scene.Text "Renamed")
+    Scene.expect_text root ["Next", "B", "1", "Renamed", "2"]
+    let _ = Scene.click root (Scene.Text "Next")
+    Scene.expect_text root ["Next", "B", "1"]
+    let _ = Scene.click root (Scene.Text "Next")
+    Scene.expect_text root ["Next", "B", "1", "C", "0"]
+    Host.close root
+  }
+}
