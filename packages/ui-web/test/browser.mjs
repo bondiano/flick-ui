@@ -4,7 +4,7 @@ import { hostCommand } from '../js/commands.mjs';
 import * as Root from '../dist/Ui/Web/Root.js';
 import { project } from '../dist/Ui/Web.js';
 import { validate, render } from '../dist/Ui/Html.js';
-import { app, Increment, Edit, SetRows } from '../dist/Ui/WebExample.js';
+import { app, Increment, Edit, Select, SetRows } from '../dist/Ui/WebExample.js';
 import { mount } from '../js/dom.mjs';
 import { renderRoot } from '../js/server.mjs';
 import { snapshot } from '../js/state.mjs';
@@ -77,7 +77,7 @@ function scenarios() {
   const options = {
     project, validate, hydrate: true,
     onError: ({ root, error }) => errors.push([root, error.message]),
-    onCommand: (cmd, signal) => commands.push([cmd, signal]),
+    onCommand: (cmd, signal, source) => commands.push([cmd, signal, source]),
     onRestart: () => restarts++,
   };
   const a = document.querySelector('[data-ui-root="A"]');
@@ -133,6 +133,9 @@ function scenarios() {
   check(rows.firstChild !== left && rows.lastChild === right, 'removed key has a fresh identity');
   right.click();
   check(commands.length === 1 && commands[0][0] === 'b', 'current handler starts command once');
+  check(commands[0][2] === right, 'command identifies the bound row after a keyed reorder');
+  first.send(Select('a'));
+  check(commands[1][0] === 'a' && commands[1][2] === undefined, 'send does not inherit a DOM source');
 
   for (let n = 0; n < 64; n++) {
     const keys = Array.from({ length: n % 7 }, (_, index) => String((n + index) % 9));

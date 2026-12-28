@@ -1,10 +1,17 @@
 module Ui.DerivedTest
 
 import Form exposing (Form)
+import Schema
 import Ui.Core as Core
 import Ui.Form as F
 import Ui.Html as Html
 import Test exposing (expect, to)
+
+is_ada : String -> Bool
+let is_ada = (== "Ada")
+
+refined type Name = String where is_ada
+  deriving Schema
 
 type alias Login = { email : String; age : Int; nick : Option String }
   deriving Schema, Prelude.Form
@@ -26,6 +33,14 @@ suite "derived" {
         )
         html)
     |> to.equal true
+  }
+  test "a rejected refined string keeps literal quotes" {
+    let name = Form.spec "name" Name.schema false
+    expect (name.encode "Ada") |> to.equal (Ok "\"Ada\"")
+    expect (Result.is_err (name.encode " \"Ada\" ")) |> to.equal true
+    let flag = Form.spec "enabled" Schema.bool true
+    expect (flag.encode "false") |> to.equal (Ok "false")
+    expect (flag.encode "") |> to.equal (Ok "null")
   }
   test "scalar validation and submission" {
     let model = edit (F.init Login.form) (F.Input Login.fields.email "a@b.c")
