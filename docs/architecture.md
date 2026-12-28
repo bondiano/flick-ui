@@ -6,7 +6,7 @@
 
 See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385) and the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md):
 
-- **`bondiano/flick-lang`** owns generic plugin APIs and checking. Flick 0.5.0 loads `ui` and `component` syntax from a package. Existing applications stay on the shipped UI until the coordinated migration in #14.
+- **`bondiano/flick-lang`** owns generic plugin APIs and checking. The pinned Flick 0.5.0 release loads `ui` and `component` syntax from a package. The [MVU switch](https://github.com/bondiano/flick-lang/pull/2754) keeps the `ui` markup plugin and expresses components as Flick functions.
 - **`bondiano/flick-ui`** owns DOM, SSR, hydration, Go HTML, terminal rendering and the MVU architecture, including components, stores, commands, subscriptions, message logging, Story/Scene/Play/Replay testing, formal model and Lean proofs, headless `ui-kit`, router and forms, devtools/MCP, desktop VM host and Flick Desk, 120 fps VM frame budgets, and native SwiftUI/Compose codegen and bridges.
 
 `flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`. Current views use `Ui.Node` constructors. The in-memory host declares `Alloc` when mounting a root and `State` when reading or changing it. The program's `update`, `view`, event handlers and replay fold stay pure.
@@ -48,7 +48,7 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 | [#12](https://github.com/bondiano/flick-ui/issues/12) (U8) | Headless accessible `ui-kit` (select, tabs, dialog, menu, popover, combobox, toast, tooltip, checkbox, radio, switch, field/form) | [`packages/ui-kit/`](../packages/ui-kit/README.md) | Active. Terminal renderer in #19, external docs migration in #14. |
 | [#13](https://github.com/bondiano/flick-ui/issues/13) (U9) | Typed navigation, route data and forms on the MVU core | [`packages/ui-router/`](../packages/ui-router/README.md) | Active with derived and explicit fields. |
 | [#11](https://github.com/bondiano/flick-ui/issues/11) (U7) | `flick dev` time-travel devtools panel and loopback MCP server | [`tools/devtools/`](../tools/devtools/README.md) | Active in a separate JS development entry |
-| [#14](https://github.com/bondiano/flick-ui/issues/14) (U13) | Hard switch of `flick-lang` consumers to MVU and deletion of atoms/React | cross-repo | Planned |
+| [#14](https://github.com/bondiano/flick-ui/issues/14) (U13) | Hard switch of `flick-lang` consumers to MVU and deletion of atoms/React | cross-repo | [Consumer migration](https://github.com/bondiano/flick-lang/pull/2754) |
 
 The kit projects typed focus, positioning and output commands after commit.
 Scene tests use the in-memory node identities. The DOM host handles placement

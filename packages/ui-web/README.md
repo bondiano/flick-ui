@@ -92,7 +92,10 @@ state falls back to `init`. Adoption preserves pre-boot input through input
 messages, with focus and selection retained on unchanged nodes.
 
 `root.send(...messages)` runs a batch in order and commits once. A command
-sink receives each command and the root's abort signal. A failed patch or
+sink receives each command, the root's abort signal and the element whose
+binding handled the event. The third argument is `undefined` for `root.send`.
+This lets a sink group concurrent work by control without recording DOM
+objects in the message log. A failed patch or
 attachment releases listeners and ends the root. `root.close()` is idempotent.
 A live adopted root accepts a complete, validated snapshot string through
 `root.applyChunk(text)`. Invalid chunks end that stream, keep the prior model
