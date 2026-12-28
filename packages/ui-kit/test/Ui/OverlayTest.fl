@@ -1,0 +1,126 @@
+module Ui.OverlayTest
+
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Kit as Kit
+import Ui.Kit.Overlay as Overlay
+import Ui.Node as N
+import Ui.Test.Scene as Scene exposing (Selector(..))
+import Ui.Test.Story as Story
+
+type alias Root = Host.MountedRoot Overlay.Model Overlay.Msg Kit.Command
+
+mount : Overlay.Mode ->{Alloc} Root
+let mount mode = Host.mount (Overlay.example { mode; id = "demo"; name = "Action" } "Details")
+
+trigger : Scene.Selector
+let trigger = Id "demo-trigger"
+
+close : Scene.Selector
+let close = Id "demo-close"
+
+confirm : Scene.Selector
+let confirm = Id "demo-confirm"
+
+apply : Root -> List Kit.Command ->{State; AssertionFailed} Unit
+let apply root expected =
+  let commands = Story.commands root (Core.root_path "demo")
+  expect commands |> to.equal expected
+  List.each (fun item -> Scene.command root (Kit.command item)) commands
+
+modal : Overlay.Mode -> String ->{Alloc, State; AssertionFailed} Unit
+let modal mode role =
+  let root = mount mode
+  Scene.focus root trigger
+  expect (Scene.key root trigger "Enter") |> to.equal N.PreventDefault
+  apply root [Kit.Focus "demo-close", Kit.Emit "demo" "opened"]
+  Scene.expect_attr root (Role role) "aria-modal" (Some "true")
+  Scene.expect_attr root (Role role) "aria-label" (Some "Action")
+  Scene.expect_attr root (Role role) "aria-describedby" (Some "demo-description")
+  Scene.expect_focus root close
+  expect (Scene.key root close "Shift+Tab") |> to.equal N.PreventDefault
+  Scene.expect_focus root confirm
+  expect (Scene.key root confirm "Tab") |> to.equal N.PreventDefault
+  Scene.expect_focus root close
+  expect (Scene.key root close "Escape") |> to.equal N.PreventDefault
+  apply root [Kit.Focus "demo-trigger", Kit.Emit "demo" "closed"]
+  Scene.expect_focus root trigger
+  Scene.expect_text root ["Action"]
+  let _ = Scene.click root trigger
+  let _ = Scene.click root confirm
+  apply root [Kit.Focus "demo-trigger", Kit.Emit "demo" "confirmed"]
+  Host.close root
+
+check : Overlay.Mode -> Result String String
+let check mode =
+  let spec = { mode; id = "help"; name = "Help" }
+  Overlay.for_host Kit.Terminal spec (fun _ -> N.empty) |> Result.map .name
+
+suite "overlay interactions" {
+  test "terminal reports the unsupported overlay at construction" {
+    expect (check Overlay.AlertDialog) |> to.equal (Err "ui-kit: alertdialog is unsupported on the terminal host")
+    expect (check Overlay.Tooltip) |> to.equal (Err "ui-kit: tooltip is unsupported on the terminal host")
+  }
+
+  test "dialog traps both tab directions and restores its opener" {
+    modal Overlay.Dialog "dialog"
+  }
+
+  test "alert dialog starts on the non-destructive action" {
+    modal Overlay.AlertDialog "alertdialog"
+  }
+
+  test "popover requests positioning, allows tab out and closes on Escape" {
+    let root = mount Overlay.Popover
+    Scene.focus root trigger
+    let _ = Scene.key root trigger " "
+    apply root [Kit.Position "demo" "demo-trigger", Kit.Focus "demo-close", Kit.Emit "demo" "opened"]
+    Scene.expect_focus root close
+    Scene.expect_attr root trigger "aria-controls" (Some "demo")
+    Scene.expect_attr root trigger "aria-expanded" (Some "true")
+    Scene.expect_attr root (Role "dialog") "aria-modal" None
+    expect (Scene.key root close "Tab") |> to.equal N.AllowDefault
+    let _ = Scene.key root close "Escape"
+    apply root [Kit.Focus "demo-trigger", Kit.Emit "demo" "closed"]
+    Scene.expect_attr root trigger "aria-expanded" (Some "false")
+    Scene.expect_focus root trigger
+    Host.close root
+  }
+
+  test "toast populates a persistent live region without stealing focus" {
+    let root = mount Overlay.Toast
+    Scene.expect_attr root (Role "status") "aria-live" (Some "polite")
+    Scene.focus root trigger
+    let _ = Scene.key root trigger "Enter"
+    apply root [Kit.Emit "demo" "opened"]
+    Scene.expect_focus root trigger
+    Scene.expect_text root ["Action", "Details", "Close"]
+    Scene.focus root close
+    let _ = Scene.key root close " "
+    apply root [Kit.Focus "demo-trigger", Kit.Emit "demo" "closed"]
+    Scene.expect_focus root trigger
+    Scene.expect_attr root (Role "status") "aria-atomic" (Some "true")
+    Scene.expect_text root ["Action"]
+    Host.close root
+  }
+
+  test "tooltip stays through pointer or keyboard focus and Escape dismisses it" {
+    let root = mount Overlay.Tooltip
+    Scene.focus root trigger
+    apply root [Kit.Position "demo" "demo-trigger", Kit.Emit "demo" "opened"]
+    Scene.expect_attr root trigger "aria-describedby" (Some "demo")
+    Scene.expect_attr root (Role "tooltip") "id" (Some "demo")
+    Scene.enter root trigger
+    Scene.blur root trigger
+    Scene.expect_text root ["Action", "Details"]
+    Scene.leave root (Id "demo-area")
+    Scene.expect_text root ["Action"]
+    Scene.focus root trigger
+    let _ = Scene.key root trigger "Escape"
+    apply root [Kit.Emit "demo" "closed"]
+    Scene.expect_focus root trigger
+    Scene.expect_attr root trigger "aria-describedby" None
+    Host.close root
+  }
+}
