@@ -16,6 +16,11 @@ module Ui.Node exposing (
   map_nodes,
   on_click,
   on_input,
+  on_key,
+  on_focus,
+  on_blur,
+  on_enter,
+  on_leave,
   stack,
   row,
   button,
@@ -29,11 +34,27 @@ type ElementKind = Stack | Row | ListNode | Button | Input | Image | Link | Scro
   deriving Eq, Show
 
 /// Portable host event kinds.
-type EventKind = Click | InputChanged | Submit
+type EventKind =
+  | Click
+  | InputChanged
+  | Submit
+  | KeyDown
+  | FocusIn
+  | FocusOut
+  | PointerEnter
+  | PointerLeave
   deriving Eq, Show
 
 /// Immutable event payload copied by the host before dispatching to Flick.
-type EventSnapshot = ClickEvent | InputEvent String | SubmitEvent
+type EventSnapshot =
+  | ClickEvent
+  | InputEvent String
+  | SubmitEvent
+  | KeyEvent String
+  | FocusEvent
+  | BlurEvent
+  | EnterEvent
+  | LeaveEvent
   deriving Eq, Show
 
 /// Synchronous default-action decision returned by event dispatch.
@@ -123,33 +144,64 @@ let rec map_nodes f nodes =
 always_allow : EventSnapshot -> DefaultAction
 let always_allow _ = AllowDefault
 
-click_mapper : msg -> EventSnapshot -> Option msg
-let click_mapper msg = fun
-  | ClickEvent -> Some msg
-  | InputEvent _ -> None
-  | SubmitEvent -> None
+constant : EventKind -> EventSnapshot -> msg -> EventBinding msg
+let constant event expected msg = {
+  event
+  to_msg = fun snapshot -> if snapshot == expected then Some msg else None
+  prevent_default = always_allow
+}
 
-input_mapper : (String -> msg) -> EventSnapshot -> Option msg
-let input_mapper to_msg = fun
-  | InputEvent value -> Some (to_msg value)
+value_of : EventKind -> (String -> Option msg) -> EventSnapshot -> Option msg
+let value_of event accept = fun
+  | InputEvent value -> if event == InputChanged then accept value else None
+  | KeyEvent value -> if event == KeyDown then accept value else None
   | ClickEvent -> None
   | SubmitEvent -> None
+  | FocusEvent -> None
+  | BlurEvent -> None
+  | EnterEvent -> None
+  | LeaveEvent -> None
 
 /// Pure click binding returning `msg` on a click event.
 on_click : msg -> EventBinding msg
-let on_click msg = {
-  event = Click
-  to_msg = click_mapper msg
-  prevent_default = always_allow
-}
+let on_click = constant Click ClickEvent
 
 /// Pure input binding mapping typed text into a message.
 on_input : (String -> msg) -> EventBinding msg
 let on_input to_msg = {
   event = InputChanged
-  to_msg = input_mapper to_msg
+  to_msg = value_of InputChanged (fun value -> Some (to_msg value))
   prevent_default = always_allow
 }
+
+/// Consume only handled keys. Reverse tab traversal is spelled "Shift+Tab".
+on_key : (String -> Option msg) -> EventBinding msg
+let on_key accept =
+  let to_msg = value_of KeyDown accept
+  {
+    event = KeyDown
+    to_msg
+    prevent_default = fun snapshot ->
+      match to_msg snapshot with
+      | Some _ -> PreventDefault
+      | None -> AllowDefault
+  }
+
+/// Focus crossed into the bound subtree.
+on_focus : msg -> EventBinding msg
+let on_focus = constant FocusIn FocusEvent
+
+/// Focus crossed out of the bound subtree.
+on_blur : msg -> EventBinding msg
+let on_blur = constant FocusOut BlurEvent
+
+/// The pointer entered the bound subtree.
+on_enter : msg -> EventBinding msg
+let on_enter = constant PointerEnter EnterEvent
+
+/// The pointer left the bound subtree.
+on_leave : msg -> EventBinding msg
+let on_leave = constant PointerLeave LeaveEvent
 
 /// Vertical stack container.
 stack : List (Node msg) -> Node msg

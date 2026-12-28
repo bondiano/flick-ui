@@ -1,3 +1,6 @@
+import { none, some } from '@flick-lang/runtime/core/values';
+import * as N from '../dist/Ui/Node.js';
+import { hostCommand } from '../js/commands.mjs';
 import * as Root from '../dist/Ui/Web/Root.js';
 import { project } from '../dist/Ui/Web.js';
 import { validate, render } from '../dist/Ui/Html.js';
@@ -151,8 +154,73 @@ function scenarios() {
   replacement.close();
 }
 
+function interactions() {
+  const parent = document.createElement('section');
+  document.body.append(parent);
+  const attr = (name, value) => ({ name, value });
+  const button = name => N.element(N.Button)([attr('id', name)])([])([N.text(name)]);
+  const key = (node, name, shiftKey = false) => node.dispatchEvent(new KeyboardEvent('keydown', {
+    key: name, shiftKey, bubbles: true, cancelable: true,
+  }));
+  const trigger = N.element(N.Button)([attr('id', 'open')])([
+    N.on_click(Edit('open')), N.on_key(k => k === 'Shift+Tab' ? some(Increment) : none),
+  ])([N.text('Open')]);
+  const dialog = N.element(N.Stack)([
+    attr('role', 'alertdialog'), attr('aria-modal', 'true'), attr('id', 'modal'),
+  ])([N.on_key(k => k === 'Escape' ? some(Edit('closed')) : none)])([
+    button('cancel'), button('accept'),
+  ]);
+  const input = N.element(N.Input)([
+    attr('role', 'combobox'), attr('aria-controls', 'values'), attr('id', 'combo'),
+  ])([])([]);
+  const list = N.element(N.Stack)([attr('role', 'listbox'), attr('id', 'values')])([])([
+    N.element(N.Stack)([attr('role', 'option')])([])([N.text('A')]),
+  ]);
+  const area = N.element(N.Stack)([])([
+    N.on_focus(Edit('focused')), N.on_blur(Edit('blurred')),
+    N.on_enter(Edit('entered')), N.on_leave(Edit('left')),
+  ])([input, list, button('another')]);
+  const view = model => N.stack([trigger, area, model.query === 'open' ? dialog : N.empty]);
+  const root = mount(parent, { ...app, view }, { project, validate });
+  const opener = parent.querySelector('#open');
+  opener.focus();
+  check(!key(opener, 'Tab', true) && root.model.count === 1, 'Shift+Tab copied and consumed');
+  check(key(opener, 'Q') && root.model.count === 1, 'unhandled key preserves default');
+  opener.click();
+  const first = parent.querySelector('#cancel');
+  const last = parent.querySelector('#accept');
+  check(opener.inert && document.activeElement === first, 'modal owns focus and isolates background');
+  check(!key(first, 'Tab', true) && document.activeElement === last, 'reverse wrap');
+  check(!key(last, 'Tab') && document.activeElement === first, 'forward wrap');
+  check(!key(first, 'Escape') && document.activeElement === opener && !opener.inert,
+    'Escape bubbles and restores focus');
+  const command = (op, target, value = '') => hostCommand(parent, { op, target, value });
+  check(command('focus', 'combo') && root.model.query === 'focused', 'focus enters subtree');
+  const option = parent.querySelector('[role="option"]');
+  check(!option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })),
+    'combobox option retains text focus');
+  const before = root.commits;
+  check(command('focus', 'another') && root.commits === before, 'internal focus transfer');
+  opener.focus();
+  check(root.model.query === 'blurred', 'focus leaves subtree');
+  option.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+  check(root.model.query === 'entered', 'pointer enters subtree');
+  option.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+  check(root.model.query === 'left', 'pointer leaves subtree');
+  check(command('position', 'values', 'open'), 'position command accepted');
+  const popup = parent.querySelector('#values');
+  root.send(Increment);
+  check(popup.style.position === 'fixed' &&
+    popup.getBoundingClientRect().top === opener.getBoundingClientRect().bottom, 'anchor survives patch');
+  check(!command('focus', 'missing') && !command('emit', 'open'), 'unknown target or operation');
+  opener.click();
+  root.close();
+  check(!document.querySelector('[inert]') && !command('focus', 'open'), 'closing releases modal');
+}
+
 try {
   scenarios();
+  interactions();
   document.title = 'PASS';
 } catch (error) {
   document.body.textContent = error.stack;

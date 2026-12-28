@@ -1,0 +1,90 @@
+module Ui.Test.FocusTest
+
+import Test exposing (expect, to)
+import Ui.Core as C
+import Ui.Host as H
+import Ui.Node as N
+import Ui.Test.Scene as S exposing (Selector(..))
+
+type Msg = Seen String | Remove
+  deriving Eq, Show
+
+identify : String -> N.Attr
+let identify value = { name = "id"; value }
+
+button : String -> N.Node Msg
+let button id = N.keyed id (N.element N.Button [identify id] [] [N.text id])
+
+key : String -> Option Msg
+let key name = if name == "Escape" then Some Remove else None
+
+view : List String -> N.Node Msg
+let view events =
+  if List.contains "removed" events then
+    N.empty
+  else
+    N.element
+      N.Stack
+      [
+        identify "popup",
+        { name = "role"; value = "dialog" },
+        { name = "aria-modal"; value = "true" },
+      ]
+      [
+        N.on_key key,
+        N.on_focus (Seen "focus"),
+        N.on_blur (Seen "blur"),
+        N.on_enter (Seen "enter"),
+        N.on_leave (Seen "leave"),
+      ]
+      [
+        button "close",
+        N.element N.Stack [{ name = "hidden"; value = "" }] [] [button "hidden"],
+        N.element N.Button [{ name = "disabled"; value = "" }] [] [N.text "pending"],
+        button "confirm",
+      ]
+
+program : C.Program (List String) Msg (N.Node Msg) Unit
+let program = {
+  name = "Dialog"
+  init = []
+  view
+  update = fun events msg ->
+    match msg with
+    | Seen event -> C.stay (List.append events [event])
+    | Remove -> C.stay ["removed"]
+}
+
+suite "Scene focus" {
+  test "focus and hover cross the dialog boundary, internal moves stay local" {
+    let root = H.mount program
+    S.enter root (Id "confirm")
+    S.command root { op = "focus"; target = "close"; value = "" }
+    S.expect_focus root (Id "close")
+    expect (S.key root (Id "close") "Shift+Tab") |> to.equal N.PreventDefault
+    S.expect_focus root (Id "confirm")
+    expect (S.key root (Id "confirm") "Tab") |> to.equal N.PreventDefault
+    S.expect_focus root (Id "close")
+    expect (S.key root (Id "close") "Tab") |> to.equal N.PreventDefault
+    S.expect_focus root (Id "confirm")
+    expect (S.key root (Id "confirm") "Shift+Tab") |> to.equal N.PreventDefault
+    S.expect_focus root (Id "close")
+    expect (S.key root (Id "close") "x") |> to.equal N.AllowDefault
+    S.blur root (Id "close")
+    S.leave root (Id "close")
+    expect (H.model root) |> to.equal ["enter", "focus", "blur", "leave"]
+    H.close root
+  }
+
+  test "removal and close revoke focus on the active node" {
+    let root = H.mount program
+    S.focus root (Id "close")
+    let before = H.focused root
+    expect (S.key root (Id "close") "Escape") |> to.equal N.PreventDefault
+    expect (H.model root) |> to.equal ["removed"]
+    expect (H.focused root) |> to.equal None
+    expect (H.set_focus root before) |> to.equal false
+    H.close root
+    expect (H.set_focus root None) |> to.equal false
+  }
+}

@@ -6,17 +6,24 @@ module Ui.Test.Scene exposing (
   attribute,
   click,
   type_text,
+  key,
+  focus,
+  blur,
+  enter,
+  leave,
+  command,
+  expect_focus,
   expect_text,
   expect_attr,
 )
 
 import Test exposing (AssertionFailed, expect, to)
 import Ui.Host as Host exposing (ElementInfo, MountedRoot)
-import Ui.Node exposing (DefaultAction, ElementKind(..), EventKind(..), EventSnapshot(..))
+import Ui.Node exposing (DefaultAction(..), ElementKind(..), EventKind(..), EventSnapshot(..))
 
 /// Exact matching. Label reads aria-label. Role accepts an explicit role
 /// or the implicit role of a portable button, input, image, link or list.
-type Selector = Role String | Label String | Text String
+type Selector = Role String | Label String | Text String | Id String
   deriving Eq, Show
 
 /// Read an attribute from a committed element.
@@ -41,6 +48,7 @@ let matches selector el =
     match attribute "role" el with
     | Some value -> role == value
     | None -> implicit_role el.tag == Some role
+  | Id id -> attribute "id" el == Some id
   | Label label -> attribute "aria-label" el == Some label
   | Text text -> String.join "" el.texts == text
 
@@ -56,6 +64,7 @@ let find root selector =
       if List.is_empty interactive then all else interactive
     | Role _ -> all
     | Label _ -> all
+    | Id _ -> all
   match candidates with
   | [el] -> el
   | _ ->
@@ -90,3 +99,123 @@ expect_attr :
   MountedRoot model msg cmd -> Selector -> String -> Option String ->{State; AssertionFailed} Unit
 let expect_attr root selector name expected =
   expect (attribute name (find root selector)) |> to.equal expected
+
+path : List ElementInfo -> ElementInfo -> List ElementInfo
+let path all el =
+  let parents = List.filter_map (fun id -> List.find (_.id == id) all) el.ancestors
+  List.append [el] parents
+
+bubble :
+  MountedRoot model msg cmd ->
+  List ElementInfo ->
+  EventKind ->
+  EventSnapshot ->{State}
+  DefaultAction
+let bubble root targets event snapshot =
+  match List.find (fun (tag, _) -> tag == event) (List.flat_map .events targets) with
+  | Some (_, id) -> Host.dispatch root id snapshot
+  | None -> AllowDefault
+
+/// Simulate a pointer crossing into the selected element.
+enter : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} Unit
+let enter root selector =
+  ignore (bubble root (path (Host.elements root) (find root selector)) PointerEnter EnterEvent)
+
+/// Simulate a pointer leaving the selected element.
+leave : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} Unit
+let leave root selector =
+  ignore (bubble root (path (Host.elements root) (find root selector)) PointerLeave LeaveEvent)
+
+exclusive : List ElementInfo -> List ElementInfo -> List ElementInfo
+let exclusive targets other = List.filter (fun el -> not (List.any (_.id == el.id) other)) targets
+
+move : MountedRoot model msg cmd -> Option ElementInfo ->{State} Unit
+let move root target =
+  let all = Host.elements root
+  let active = Host.focused root
+  let before = List.filter (Some _.id == active) all
+  let previous = List.flat_map (path all) before
+  let next =
+    match target with
+    | None -> []
+    | Some el -> path all el
+  if Host.set_focus root (Option.map .id target) then
+    ignore (bubble root (exclusive previous next) FocusOut BlurEvent)
+    ignore (bubble root (exclusive next previous) FocusIn FocusEvent)
+
+/// Move focus, firing only the boundary events for subtrees crossed.
+focus : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} Unit
+let focus root selector = move root (Some (find root selector))
+
+/// Remove focus from this element.
+blur : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} Unit
+let blur root selector =
+  let el = find root selector
+  if Host.focused root == Some el.id then move root None
+
+/// Check the identity of the currently focused node, including after a move.
+expect_focus : MountedRoot model msg cmd -> Selector ->{State; AssertionFailed} Unit
+let expect_focus root selector =
+  expect (Host.focused root) |> to.equal (Some (find root selector).id)
+
+/// Apply the same focus or positioning request as the DOM command sink.
+/// A headless host resolves both positioning endpoints without measuring them.
+command :
+  MountedRoot model msg cmd ->
+  { op : String; target : String; value : String } ->{State; AssertionFailed}
+  Unit
+let command root request =
+  if request.op == "focus" then
+    focus root (Id request.target)
+  else if request.op == "position" then
+    ignore (find root (Id request.target))
+    ignore (find root (Id request.value))
+
+modal : ElementInfo -> Bool
+let modal el =
+  attribute "aria-modal" el == Some "true"
+    && List.contains (attribute "role" el) [Some "dialog", Some "alertdialog"]
+
+tab_stop : List ElementInfo -> ElementInfo -> Bool
+let tab_stop all el =
+  let control =
+    List.contains el.tag [Button, Input] || (el.tag == Link && attribute "href" el != None)
+  let visible = List.all (fun node -> attribute "hidden" node == None) (path all el)
+  let enabled = visible && attribute "disabled" el == None && attribute "type" el != Some "hidden"
+  enabled
+    && (
+      match attribute "tabindex" el with
+      | Some index -> not (String.starts_with "-" index)
+      | None -> control
+    )
+
+next_stop : ElementInfo -> List ElementInfo -> Option ElementInfo
+let next_stop current items =
+  match List.drop_while (_.id != current.id) items with
+  | [_, next, ..._] -> Some next
+  | _ -> List.head items
+
+tab : MountedRoot model msg cmd -> ElementInfo -> Bool ->{State} DefaultAction
+let tab root el reverse =
+  let all = Host.elements root
+  match List.find modal (path all el) with
+  | None -> AllowDefault
+  | Some dialog ->
+    let stops =
+      List.filter (fun item -> List.contains dialog.id item.ancestors && tab_stop all item) all
+    let ordered = if reverse then List.reverse stops else stops
+    match next_stop el ordered with
+    | Some target ->
+      move root (Some target)
+      PreventDefault
+    | None -> PreventDefault
+
+/// Dispatch a key to the nearest binding and apply unhandled modal traversal.
+key : MountedRoot model msg cmd -> Selector -> String ->{State; AssertionFailed} DefaultAction
+let key root selector value =
+  let el = find root selector
+  let action = bubble root (path (Host.elements root) el) KeyDown (KeyEvent value)
+  if action == AllowDefault && List.contains value ["Tab", "Shift+Tab"] then
+    tab root el (value == "Shift+Tab")
+  else
+    action

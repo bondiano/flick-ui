@@ -104,6 +104,37 @@ components, partial updates to nested streams and load measurements remain in
 [#17](https://github.com/bondiano/flick-ui/issues/17) and
 [#18](https://github.com/bondiano/flick-ui/issues/18).
 
+## Keyboard, focus and positioning
+
+Bind `Ui.Node.on_key` to a pure function from the key name to an optional
+message. A handled key cancels the browser default synchronously. Printable
+keys keep their case and reverse tab is `"Shift+Tab"`. Composition and
+browser shortcuts using Ctrl, Alt or Meta remain with the browser.
+`on_focus`, `on_blur`, `on_enter` and `on_leave` apply when focus or the
+pointer crosses the bound subtree.
+
+The host traps Tab and Shift+Tab inside a visible `role="dialog"` or
+`role="alertdialog"` with `aria-modal="true"`. Opening a modal makes its
+background inert. Closing it restores focus to the opener when still
+attached. For a kit application, pass the projected command to
+[`hostCommand`](js/commands.mjs) from the root's command sink. Focus and
+anchor IDs resolve within that container. Positioned panels follow the
+anchor across renders, scroll and resize.
+
+```js
+import { hostCommand } from './js/commands.mjs';
+import { command } from './dist/Ui/Kit.js';
+
+const root = mount(container, app, {
+  project, validate,
+  onCommand(cmd) {
+    const operation = command(cmd);
+    if (operation.op === 'emit') onChange(operation.target, operation.value);
+    else hostCommand(container, operation);
+  },
+});
+```
+
 ## Verify
 
 From the repository root run `just setup` followed by `just ci`.
