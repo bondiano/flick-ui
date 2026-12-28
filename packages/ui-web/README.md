@@ -101,6 +101,12 @@ A live adopted root accepts a complete, validated snapshot string through
 `root.applyChunk(text)`. Invalid chunks end that stream, keep the prior model
 and notify `onRestart`. Late chunks after recovery or close are ignored.
 
+For controls that accept edits through asynchronous commands, set
+`deferCommandPaint: true` on the root. When a batch starts commands and
+returns the same model by identity, the host commits its log and starts the
+commands without overwriting the user's draft or selection. Send a model
+transition to accept or reject the draft. The default keeps inputs controlled.
+
 This implementation projects a full view per batch and patches retained
 nodes. Compiled read paths, per-component/store/query snapshots, client-only
 components, partial updates to nested streams and load measurements remain in

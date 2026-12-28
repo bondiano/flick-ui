@@ -69,8 +69,45 @@ function portableMarkup() {
   parent.remove();
 }
 
+function deferredInput() {
+  const parent = document.body.appendChild(document.createElement('section'));
+  const init = { ...app.init, query: 'abcd' };
+  // The event starts a job. Its eventual result updates the model separately.
+  const update = model => msg => msg._tag === Edit('')._tag
+    ? [model, [msg._0]]
+    : app.update(model)(msg);
+  for (const deferCommandPaint of [false, true]) {
+    const jobs = [];
+    const root = mount(parent, { ...app, init, update }, {
+      project, validate, deferCommandPaint,
+      onCommand: (value, signal, source) => jobs.push({ value, source, signal }),
+    });
+    const field = parent.querySelector('input');
+    field.focus();
+    field.setSelectionRange(1, 1);
+    field.setRangeText('X', 1, 1, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    check(jobs.length === 1 && jobs[0].value === 'aXbcd' && jobs[0].source === field, 'dispatch edit once');
+    check(root.model === init, 'command has not yet changed the model');
+    if (deferCommandPaint) {
+      check(field.value === 'aXbcd' && field.selectionStart === 2, 'keep pending input and caret');
+      field.setRangeText('Y', field.selectionStart, field.selectionEnd, 'end');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      check(jobs[1].value === 'aXYbcd', 'a second edit sees the pending input');
+    } else {
+      check(field.value === 'abcd', 'controlled fields reset by default');
+    }
+    root.send(Increment);
+    check(root.model.count === init.count + 1 && field.value === 'abcd', 'changed model still paints');
+    root.close();
+    check(jobs.every(job => job.signal.aborted), 'close cancels deferred commands');
+  }
+  parent.remove();
+}
+
 function scenarios() {
   portableMarkup();
+  deferredInput();
   const errors = [];
   const commands = [];
   let restarts = 0;
