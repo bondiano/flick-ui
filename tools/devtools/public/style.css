@@ -1,0 +1,43 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1d2732; background: #f5f7f9 }
+header, .toolbar, [data-ui-root=counter] > div { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap }
+header { background: #14283b; color: white; justify-content: space-between; padding: 1rem 5% }
+header a { color: #bdf5e5 }
+header span { color: #69d6b7; padding: 0 .4rem }
+main { margin: 0 auto; padding: 1.5rem 5% 4rem; max-width: 1540px }
+h1 { font-size: 1.7rem; letter-spacing: -.03em }
+h2 { font-size: 1.05rem; margin: 0 0 .9rem }
+button, select, input, [role=option], [role=radio], [role=tab], [role=menuitem] {
+  font: inherit; color: inherit; padding: .5rem .85rem; border: 1px solid #81919f;
+  border-radius: .35rem; background: white; max-width: 100%
+}
+button, [role=option], [role=radio], [role=tab], [role=menuitem] { cursor: pointer }
+button:hover, [role=option]:hover, [role=menuitem]:hover { background: #e4f6f0 }
+:focus-visible { outline: 3px solid #1d63ae; outline-offset: 3px }
+[data-ui-root=counter] > div { font: 600 3rem ui-monospace, monospace; margin-bottom: 2rem }
+[data-ui-root=counter] button, [aria-current=true], [aria-selected=true], [aria-checked=true] {
+  background: #12634f; border-color: #12634f; color: white; font: 600 1rem system-ui; padding: .75rem 1rem
+}
+aside, .examples section { background: white; border: 1px solid #cdd7de; border-radius: .55rem }
+.toolbar, section { padding: 1.2rem }
+.toolbar { border-bottom: 1px solid #cdd7de }
+.toolbar label { display: flex; align-items: center; gap: .6rem }
+output { color: #12634f; font-weight: 600; margin-left: auto }
+.split, .examples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)) }
+.split section { min-width: 0; overflow: auto; max-height: 65vh }
+pre, #log button { font: .9rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+#log button { width: 100%; text-align: left; margin-bottom: .35rem }
+#log button[aria-current=true]:hover, [aria-selected=true]:hover { background: #0e493b }
+.examples { gap: 1rem }
+.examples [data-ui=row], [role=tablist], [role=radiogroup] { display: flex; flex-wrap: wrap; gap: .6rem }
+.examples [role=option], .examples [role=menuitem] { display: block; margin: .4rem 0 }
+.examples [role=dialog], [role=alertdialog], [role=tooltip], [role=menu] {
+  z-index: 1; background: white; border: 1px solid #81919f; padding: 1rem; box-shadow: 0 .8rem 2rem #14283b26
+}
+.examples [aria-modal=true] { position: fixed; inset: 30% auto auto 50%; transform: translateX(-50%); box-shadow: 0 0 0 100vmax #14283b77 }
+.examples input { margin: .3rem 0 }
+.examples [role=alert] { color: #a31922 }
+[data-ui-root=workspace] { border-left: .25rem solid #12634f; margin-bottom: 1.6rem; padding-left: 1rem }
+[data-ui-root=workspace] [data-ui=row] { display: flex; gap: 1.5rem; margin-top: 1rem }
+[data-ui-root=workspace] button { margin-left: .75rem }
+.examples [data-active=true]:not([aria-selected=true]) { outline: 2px solid #12634f; outline-offset: -2px }

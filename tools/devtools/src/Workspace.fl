@@ -1,0 +1,80 @@
+/// An example projection for a program with two independently addressed
+/// counters. The same props and store reads drive the view and the inspector.
+module Workspace exposing (Msg(..), app, children, messages)
+
+import Counter
+import Inspector
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Store as Store
+import Ui.Web as Web
+
+type Msg = Toggle | At String Counter.Msg
+  deriving Schema
+
+type alias Model = {
+  left : Counter.Model
+  right : Counter.Model
+  visible : Bool
+} deriving Schema
+
+type alias Work = { key : String; count : Int }
+
+type alias Child = {
+  key : String
+  model : Counter.Model
+  props : { label : String }
+  stores : { total : Int }
+}
+
+update : Model -> Msg -> Core.Next Model Work
+let update model = fun
+  | Toggle -> Core.stay { ...model; visible = not model.visible; right = Counter.app.init }
+  | At key msg ->
+    if key == "left" || (key == "right" && model.visible) then
+      let left = key == "left"
+      let (child, commands) = Counter.app.update (if left then model.left else model.right) msg
+      let next = if left then { ...model; left = child } else { ...model; right = child }
+      Core.with_cmds next (List.map (fun count -> { key; count }) commands)
+    else
+      Core.stay model
+
+child : String -> Counter.Model ->{Store.Read Int} Child
+let child key model =
+  let total = Option.with_default 0 (Store.read ())
+  { key; model; props = { label = key }; stores = { total } }
+
+children : Model -> List Child
+let children model =
+  Store.snapshot (model.left.count + model.right.count) (fun () ->
+    let left = child "left" model.left
+    if model.visible then [left, child "right" model.right] else [left]
+  )
+
+card : Child -> N.Node Msg
+let card item =
+  N.keyed
+    item.key
+    (N.stack [
+      N.text (item.props.label ++ " / total " ++ show item.stores.total),
+      N.fragment (N.map_nodes (At item.key) [Counter.app.view item.model]),
+    ])
+
+view : Model -> N.Node Msg
+let view model =
+  N.stack [
+    N.button [N.on_click Toggle] [N.text "Toggle right counter"],
+    N.row (List.map card (children model)),
+  ]
+
+app : Web.Application Model Msg Work
+let app =
+  Web.application Model.schema {
+    name = "Workspace"
+    init = { left = Counter.app.init; right = Counter.app.init; visible = false }
+    view
+    update
+  }
+
+messages : Inspector.Messages Msg
+let messages = Inspector.messages Msg.schema

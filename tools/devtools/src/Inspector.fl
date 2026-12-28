@@ -1,0 +1,21 @@
+/// The wire schema, the handler's encoder and the dispatch decoder all
+/// come from the same message type, including constructor payloads.
+module Inspector exposing (Messages, messages)
+
+import Codec
+import Json
+
+type alias Messages msg = {
+  schema : Result Codec.ExportError String
+  decode : String -> Result SchemaError msg
+  encode : msg -> Result SchemaError String
+}
+
+messages : Schema msg -> Messages msg
+let messages schema =
+  let codec = Codec.json schema
+  {
+    schema = Codec.json_schema "Msg" codec
+    decode = fun text -> Json.parse text |> Result.bind (Codec.decode_result codec)
+    encode = fun msg -> Codec.encode_result codec msg |> Result.map Json.stringify
+  }

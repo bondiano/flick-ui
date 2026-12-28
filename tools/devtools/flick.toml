@@ -1,0 +1,26 @@
+schema-version = 1
+
+[project]
+kind = "app"
+entry = "Main"
+source-dir = "src"
+
+[dependencies]
+std = "0.5.0"
+ui-web = { path = "../../packages/ui-web" }
+ui-core = { path = "../../packages/ui-core" }
+
+[build]
+target = "js"
+out-dir = "dist"
+
+[tools]
+"flick/js" = ["pnpm"]
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4
