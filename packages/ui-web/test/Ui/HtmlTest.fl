@@ -3,6 +3,7 @@ module Ui.HtmlTest
 import Test exposing (expect, to)
 import Ui.Html as Html
 import Ui.Node as N
+import Ui.Url as Url
 
 example : N.Node Unit
 let example =
@@ -48,6 +49,15 @@ suite "portable web markup" {
     expect (Result.is_err (Html.validate "div" [title, title] false)) |> to.equal true
     expect (Result.is_err (Html.validate "img" [] true)) |> to.equal true
     expect (Result.is_err (Html.validate "input" [] true)) |> to.equal true
+  }
+
+  test "URL checks accept relative and HTTP links and reject unsafe characters and schemes" {
+    let allowed = ["/notes?q=1&x=2", "#top", "http://example.org", "HTTPS://example.org:443"]
+    let blocked = ["//host", "/\\host", "a b", "a\nb", "javascript:run()", "data:text/html,x"]
+    expect (List.all Url.safe_url allowed) |> to.equal true
+    expect (List.any Url.safe_url blocked) |> to.equal false
+    expect (List.all Html.safe_url allowed) |> to.equal true
+    expect (List.any Html.safe_url blocked) |> to.equal false
   }
 
   test "relative links, https, accessibility and data attributes remain usable" {
