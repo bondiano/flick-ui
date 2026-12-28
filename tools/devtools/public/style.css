@@ -7,15 +7,16 @@ header span { color: #69d6b7; padding: 0 .4rem }
 main { margin: 0 auto; padding: 1.5rem 5% 4rem; max-width: 1540px }
 h1 { font-size: 1.7rem; letter-spacing: -.03em }
 h2 { font-size: 1.05rem; margin: 0 0 .9rem }
-button, select, input, [role=option], [role=radio], [role=tab], [role=menuitem] {
+button, select, input, div[role=combobox], [role=option], [role=radio], [role=tab], [role=menuitem] {
   font: inherit; color: inherit; padding: .5rem .85rem; border: 1px solid #81919f;
   border-radius: .35rem; background: white; max-width: 100%
 }
-button, [role=option], [role=radio], [role=tab], [role=menuitem] { cursor: pointer }
-button:hover, [role=option]:hover, [role=menuitem]:hover { background: #e4f6f0 }
+button, div[role=combobox], [role=option], [role=radio], [role=tab], [role=menuitem] { cursor: pointer }
+button:enabled:hover, div[role=combobox]:hover, [role=option]:hover, [role=menuitem]:hover { background: #e4f6f0 }
 :focus-visible { outline: 3px solid #1d63ae; outline-offset: 3px }
 [data-ui-root=counter] > div { font: 600 3rem ui-monospace, monospace; margin-bottom: 2rem }
-[data-ui-root=counter] button, [aria-current=true], [aria-selected=true], [aria-checked=true] {
+button:disabled { cursor: default; opacity: .65 }
+[data-ui-root=counter] button, [data-ui-root=counter] button:hover, [aria-current=true], [aria-selected=true] {
   background: #12634f; border-color: #12634f; color: white; font: 600 1rem system-ui; padding: .75rem 1rem
 }
 aside, .examples section { background: white; border: 1px solid #cdd7de; border-radius: .55rem }
@@ -29,6 +30,29 @@ pre, #log button { font: .9rem/1.6 ui-monospace, monospace; white-space: pre-wra
 #log button { width: 100%; text-align: left; margin-bottom: .35rem }
 #log button[aria-current=true]:hover, [aria-selected=true]:hover { background: #0e493b }
 .examples { gap: 1rem }
+.examples input, div[role=combobox] { width: 100% }
+div[role=combobox] { display: flex; align-items: center; justify-content: space-between }
+div[role=combobox]::after {
+  content: ""; width: .5rem; height: .5rem; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg)
+}
+div[role=combobox][aria-expanded=true]::after { transform: translateY(2px) rotate(225deg) }
+.examples [role=tabpanel] { margin-top: .8rem }
+.examples :is([role=radio], [role=checkbox], [role=switch]) {
+  display: inline-flex; gap: .5rem; align-items: center; padding: .5rem .3rem; border: 0
+}
+.examples :is([role=radio], [role=checkbox], [role=switch])::before {
+  content: ""; width: 1rem; height: 1rem; border: 2px solid #536b7a; border-radius: .2rem
+}
+.examples [role=radio]::before { border-radius: 50% }
+.examples [aria-checked=true]::before { background: #12634f; border-color: #12634f; box-shadow: inset 0 0 0 3px white }
+.examples [role=switch]::before {
+  width: 2rem; border-radius: 1rem; box-shadow: none;
+  background: radial-gradient(circle at .5rem 50%, white .36rem, transparent .4rem) #536b7a
+}
+.examples [role=switch][aria-checked=true]::before {
+  background: radial-gradient(circle at 1.5rem 50%, white .36rem, transparent .4rem) #12634f
+}
 .examples [data-ui=row], [role=tablist], [role=radiogroup] { display: flex; flex-wrap: wrap; gap: .6rem }
 .examples [role=option], .examples [role=menuitem] { display: block; margin: .4rem 0 }
 .examples [role=dialog], [role=alertdialog], [role=tooltip], [role=menu] {
