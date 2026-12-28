@@ -9,8 +9,8 @@ Portable MVU runtime, web hosts, typed routes and forms for [Flick 0.5.0](https:
 - **MVU core (`packages/ui-core`, [#8](https://github.com/bondiano/flick-ui/issues/8)):** per-component MVU loops, pure `update` and handlers, command concurrency policies, keyed subscriptions, effect-row stores, per-root message log, node-operation host interface, and an in-memory test host.
 - **Web hosts ([#17](https://github.com/bondiano/flick-ui/issues/17), [#18](https://github.com/bondiano/flick-ui/issues/18))** — shared Flick HTML rendering and browser mounting, updates and hydration. See [ui-web](./packages/ui-web/README.md) for the current scope.
 - **Testing & replay ([#9](https://github.com/bondiano/flick-ui/issues/9)):** Story, Scene, Play, and deterministic session replay integrated with `flick test`.
-- **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** [typed navigation, loaders and forms](./packages/ui-router/README.md). Headless widgets and automatic field generation remain on the roadmap.
-- **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus `flick dev` time-travel devtools and loopback MCP server.
+- **UI libraries ([#12](https://github.com/bondiano/flick-ui/issues/12), [#13](https://github.com/bondiano/flick-ui/issues/13)):** [typed navigation, loaders and forms](./packages/ui-router/README.md). The [headless kit](./packages/ui-kit/README.md) provides 15 accessible widgets. Automatic field generation remains on the roadmap.
+- **Tooling & formal guarantees ([#10](https://github.com/bondiano/flick-ui/issues/10), [#11](https://github.com/bondiano/flick-ui/issues/11)):** UI runtime reference model with Lean 4 proofs, plus a [time-travel inspector and loopback MCP server](./tools/devtools/README.md) for `flick dev`.
 - **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7))** — native VM runner and zgui renderer, Wasm plugin sample, 120 fps headless benchmark, and the Flick Desk reference application.
 - **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
 
@@ -48,6 +48,8 @@ view model = ui {
 | [`flick.toml`](./flick.toml) | Flick workspace root and canonical `[scripts]` |
 | [`packages/ui-core/`](./packages/ui-core/README.md) | Portable MVU core (`Ui.*`) and in-memory test host |
 | [`packages/ui-test/`](./packages/ui-test/README.md) | Browser-free Story, Scene, Play and Replay tests |
+| [`packages/ui-kit/`](./packages/ui-kit/README.md) | Headless programs, focus and keyboard interaction · [Русский](./packages/ui-kit/README.ru.md) |
+| [`tools/devtools/`](./tools/devtools/README.md) | Development inspector, time travel, MCP and gallery · [Русский](./tools/devtools/README.ru.md) |
 | [`formal/`](./docs/formal/README.md) | Lean proofs, executable model and differential checks |
 | [`packages/ui-web/`](./packages/ui-web/) | DOM, server HTML and per-root hydration |
 | [`packages/ui-router/`](./packages/ui-router/) | Typed URLs, route loads, browser history and form updates |
@@ -61,6 +63,7 @@ view model = ui {
 
 ```sh
 just setup     # install Flick std and JS runtime dependencies
+just dev       # counter inspector at / and kit gallery at /kit on 127.0.0.1:4174
 just check     # format check + strict type/lint check (--warnings-as-errors)
 just test      # run tests on VM (Engine native, --native off, Reference), JS (rt) and Go
 just test-web  # build and run the compiled view in Chrome or Chromium

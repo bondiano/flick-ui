@@ -1,3 +1,4 @@
+import { attachCommands, trapTab } from './commands.mjs';
 import { restore } from './state.mjs';
 import { adopt, patch, projector } from './tree.mjs';
 
@@ -23,6 +24,7 @@ export function mount(container, app, {
   const render = projector(project, validate);
   const scope = new AbortController();
   const pending = [];
+  const syncCommands = attachCommands(container, scope.signal);
   let model = app.init;
   let log = app.log;
   let bindings = new WeakMap();
@@ -47,6 +49,7 @@ export function mount(container, app, {
     log = nextLog;
     model = next;
     bindings = listeners;
+    syncCommands();
     active = true;
     commits++;
     onCommit?.(model);
@@ -96,15 +99,29 @@ export function mount(container, app, {
 
   function handle(event) {
     if (!active) return;
-    for (const node of event.composedPath()) {
-      if (node === container) return;
-      const handler = bindings.get(node)?.get(event.type);
-      if (!handler) continue;
-      const [prevent, msg] = handler(event.type === 'input' ? event.target.value : '');
-      if (prevent) event.preventDefault();
-      if (msg._tag === 'Some') send(msg.value);
+    if (event.type === 'mousedown') {
+      // Keep the text cursor on a combobox while clicking one of its options.
+      const owner = container.ownerDocument.activeElement;
+      const list = event.target.closest('[role="option"]')?.closest('[role="listbox"]');
+      if (event.button === 0 && list?.id && owner?.getAttribute('role') === 'combobox' &&
+          owner.getAttribute('aria-controls') === list.id) event.preventDefault();
       return;
     }
+    const key = event.type === 'keydown';
+    if (key && (event.isComposing || event.altKey || event.ctrlKey || event.metaKey)) return;
+    let value = event.type === 'input' ? event.target.value : '';
+    if (key) value = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
+    for (const node of event.composedPath()) {
+      if (node === container) break;
+      const handler = bindings.get(node)?.get(event.type);
+      if (!handler) continue;
+      if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
+      const [prevent, msg] = handler(value);
+      if (prevent) event.preventDefault();
+      if (msg._tag === 'Some') send(msg.value);
+      break;
+    }
+    if (key) trapTab(container, event);
   }
 
   function attach() {
@@ -130,7 +147,8 @@ export function mount(container, app, {
       patch(fragment, tree, listeners);
       container.replaceChildren(fragment);
     }
-    for (const name of ['click', 'input', 'submit']) {
+    for (const name of ['click', 'input', 'submit', 'keydown', 'focusin', 'focusout',
+      'pointerover', 'pointerout', 'mousedown']) {
       container.addEventListener(name, handle, { signal: scope.signal });
     }
     commit(model, listeners);

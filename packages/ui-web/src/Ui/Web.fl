@@ -47,6 +47,11 @@ let snapshot = fun
   | N.Click -> ("click", fun _ -> N.ClickEvent)
   | N.InputChanged -> ("input", N.InputEvent)
   | N.Submit -> ("submit", fun _ -> N.SubmitEvent)
+  | N.KeyDown -> ("keydown", N.KeyEvent)
+  | N.FocusIn -> ("focusin", fun _ -> N.FocusEvent)
+  | N.FocusOut -> ("focusout", fun _ -> N.BlurEvent)
+  | N.PointerEnter -> ("pointerover", fun _ -> N.EnterEvent)
+  | N.PointerLeave -> ("pointerout", fun _ -> N.LeaveEvent)
 
 binding : N.EventBinding msg -> Binding msg
 let binding handler =

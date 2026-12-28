@@ -1,0 +1,32 @@
+/// Documentation page applications, independent of the headless library.
+module Ui.KitChoices exposing (app, demo, validate)
+
+import Ui.Html as Html
+import Ui.Node as N
+import Ui.Kit as Kit
+import Ui.Kit.Choice as Choice exposing (Widget(..))
+import Ui.Kit.Select exposing (select)
+import Ui.Web as Web
+
+type alias App = Web.Application Choice.Model Choice.Msg Kit.Command
+
+app : Widget -> Choice.Config -> App
+let app widget config = Web.application Choice.Model.schema (Choice.program widget config)
+
+demo : List App
+let demo = [
+  Web.application Choice.Model.schema select,
+  app Listbox { id = "listbox"; label = "Fruit"; items = ["Apple", "Banana", "Cherry"] },
+  app Tabs { id = "tabs"; label = "Guide"; items = ["Start", "Install", "API"] },
+  app Combobox {
+    id = "search"
+    label = "Search docs"
+    items = ["Getting started", "Install", "API"]
+  },
+  app Menu { id = "menu"; label = "Actions"; items = ["Copy", "Paste", "Delete"] },
+  app Radio { id = "radio"; label = "Theme"; items = ["Light", "Dark", "System"] },
+]
+
+/// Give the browser demo the attribute policy from the same Flick build.
+validate : String -> List N.Attr -> Bool -> Result String Unit
+let validate = Html.validate

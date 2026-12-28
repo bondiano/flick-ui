@@ -1,0 +1,37 @@
+module Counter exposing (Model, Msg(..), app, validate, messages)
+
+import Inspector
+import Ui.Core as Core
+import Ui.Html as Html
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Model = { count : Int; saved : Int }
+  deriving Schema
+
+type Msg = Increment | Saved Int
+  deriving Schema
+
+update : Model -> Msg -> Core.Next Model Int
+let update model = fun
+  | Increment -> Core.with_cmd { ...model; count = model.count + 1 } (model.count + 1)
+  | Saved saved -> Core.stay { ...model; saved }
+
+view : Model -> N.Node Msg
+let view model =
+  N.stack [N.text (show model.count), N.button [N.on_click Increment] [N.text "Increment"]]
+
+app : Web.Application Model Msg Int
+let app =
+  Web.application Model.schema {
+    name = "Counter"
+    init = { count = 0; saved = 0 }
+    view
+    update
+  }
+
+messages : Inspector.Messages Msg
+let messages = Inspector.messages Msg.schema
+
+validate : String -> List N.Attr -> Bool -> Result String Unit
+let validate = Html.validate

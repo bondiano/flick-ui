@@ -45,10 +45,18 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#12](https://github.com/bondiano/flick-ui/issues/12) (U8) | Headless accessible `ui-kit` (select, tabs, dialog, menu, popover, combobox, toast, tooltip, checkbox, radio, switch, field/form) | `packages/ui-kit/` | Planned |
+| [#12](https://github.com/bondiano/flick-ui/issues/12) (U8) | Headless accessible `ui-kit` (select, tabs, dialog, menu, popover, combobox, toast, tooltip, checkbox, radio, switch, field/form) | [`packages/ui-kit/`](../packages/ui-kit/README.md) | Active. Terminal renderer in #19, external docs migration in #14. |
 | [#13](https://github.com/bondiano/flick-ui/issues/13) (U9) | Typed navigation, route data and forms on the MVU core | [`packages/ui-router/`](../packages/ui-router/README.md) | Active with explicit fields. Automatic `deriving Form` is pending. |
-| [#11](https://github.com/bondiano/flick-ui/issues/11) (U7) | `flick dev` time-travel devtools panel and loopback MCP server | `tools/devtools/` | Planned |
+| [#11](https://github.com/bondiano/flick-ui/issues/11) (U7) | `flick dev` time-travel devtools panel and loopback MCP server | [`tools/devtools/`](../tools/devtools/README.md) | Active in a separate JS development entry |
 | [#14](https://github.com/bondiano/flick-ui/issues/14) (U13) | Hard switch of `flick-lang` consumers to MVU and deletion of atoms/React | cross-repo | Planned |
+
+The kit projects typed focus, positioning and output commands after commit.
+Scene tests use the in-memory node identities. The DOM host handles placement
+and modal focus. The inspector wraps a web application only in the development
+entry. It recomputes historical state from the initial Model and the root log.
+The panel and MCP share one dispatcher per connected root. Applications supply
+the projected props and store reads for each child and derive message codecs
+from their Flick types.
 
 ### Track 3: Desktop VM host, Flick Desk & performance
 

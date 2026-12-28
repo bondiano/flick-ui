@@ -1,0 +1,15 @@
+/// A select-only consumer for the size gate and documentation examples.
+module Ui.Kit.Select exposing (select)
+
+import Ui.Core as Core
+import Ui.Kit as Kit
+import Ui.Kit.Choice as Choice
+import Ui.Node as N
+
+select : Core.Program Choice.Model Choice.Msg (N.Node Choice.Msg) Kit.Command
+let select =
+  Choice.program Choice.Select {
+    id = "select"
+    label = "Language"
+    items = ["English", "Русский"]
+  }

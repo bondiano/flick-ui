@@ -25,6 +25,8 @@ module Ui.Host exposing (
   try_mount,
   ElementInfo,
   elements,
+  focused,
+  set_focus,
   binding_ids,
   texts,
   model,
@@ -107,6 +109,7 @@ type alias ActiveBinding msg = {
 }
 
 type alias PatchState msg = {
+  focused : Option NodeId
   next_node_id : Int
   next_binding_id : Int
   live_nodes : Int
@@ -266,7 +269,8 @@ let rec unmount_node node state =
     let state1 = List.fold_left (unmount_node _2 _1) state el.children
     let state2 = drop_node_bindings el.id state1
     let state3 = push_op (Remove el.id) state2
-    { ...state3; live_nodes = state3.live_nodes - 1 }
+    let focused = if state3.focused == Some el.id then None else state3.focused
+    { ...state3; focused; live_nodes = state3.live_nodes - 1 }
   | MFragment children -> List.fold_left (unmount_node _2 _1) state children
   | MBoundary owner children ->
     let cleared = List.fold_left (unmount_node _2 _1) state children
@@ -453,6 +457,7 @@ let rec collect_texts = fun
 prepare : Bool -> Runtime model msg cmd -> model ->{Alloc} MountedRoot model msg cmd
 let prepare ready runtime initial =
   let initial_patch = {
+    focused = None
     next_node_id = 0
     next_binding_id = 0
     live_nodes = 0
@@ -800,27 +805,37 @@ let send root source msg =
 
 /// Observable data for queries, in document order, with no handler closures.
 type alias ElementInfo = {
+  id : NodeId
+  ancestors : List NodeId
   tag : ElementKind
   attrs : List Attr
   texts : List String
   events : List (EventKind, BindingId)
 }
 
-collect_elements : forall msg. List (ActiveBinding msg) -> MountedNode -> List ElementInfo
-let rec collect_elements bindings node =
-  let children = List.flat_map (collect_elements bindings)
+collect_elements :
+  forall msg. List (ActiveBinding msg) -> List NodeId -> MountedNode -> List ElementInfo
+let rec collect_elements bindings ancestors node =
+  let children = fun parents -> List.flat_map (collect_elements bindings parents)
   match node with
   | MEmpty -> []
   | MText _ _ -> []
-  | MBoundary _ items -> children items
-  | MFragment items -> children items
+  | MBoundary _ items -> children ancestors items
+  | MFragment items -> children ancestors items
   | MElement el ->
     let events =
       List.map
         (fun entry -> (entry.binding.event, entry.id))
         (List.filter (_.node_id == el.id) bindings)
-    let info = { tag = el.tag; attrs = el.attrs; texts = collect_texts node; events }
-    List.append [info] (children el.children)
+    let info = {
+      id = el.id
+      ancestors
+      tag = el.tag
+      attrs = el.attrs
+      texts = collect_texts node
+      events
+    }
+    List.append [info] (children (List.append [el.id] ancestors) el.children)
 
 /// Snapshot committed elements and their active event IDs.
 elements : MountedRoot model msg cmd ->{State} List ElementInfo
@@ -828,7 +843,29 @@ let elements root =
   match root with
   | MountedRoot cell ->
     let st = Ref.get cell
-    collect_elements st.patch.bindings st.tree
+    collect_elements st.patch.bindings [] st.tree
+
+/// Active node identity survives keyed moves and expires on removal.
+focused : MountedRoot model msg cmd ->{State} Option NodeId
+let focused root =
+  match root with
+  | MountedRoot cell -> (Ref.get cell).patch.focused
+
+/// Publish a focus change only for an attached element of this root.
+set_focus : MountedRoot model msg cmd -> Option NodeId ->{State} Bool
+let set_focus root target =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      let present =
+        match target with
+        | None -> true
+        | Some id -> List.any (_.id == id) (collect_elements st.patch.bindings [] st.tree)
+      if st.closed || not st.ready || not present then
+        (false, st)
+      else
+        (true, { ...st; patch = { ...st.patch; focused = target } })
+    )
 
 /// Lists currently active binding IDs in registration order.
 binding_ids : MountedRoot model msg cmd ->{State} List BindingId

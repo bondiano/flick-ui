@@ -1,0 +1,10 @@
+module Main exposing (main)
+
+import Counter
+import Workspace
+
+serve : String -> String ->{IO} Unit
+foreign serve from "./start.mjs" "serve"
+
+main : Unit ->{IO} Unit
+let main () = serve Counter.app.name Workspace.app.name

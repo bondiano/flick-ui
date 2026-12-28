@@ -43,6 +43,7 @@ jobs:
           cache-dependency-path: |
             packages/*/pnpm-lock.yaml
             formal/runner/pnpm-lock.yaml
+            tools/devtools/pnpm-lock.yaml
 
       - name: Install dependencies
         run: just setup
@@ -53,6 +54,7 @@ jobs:
 
       - name: Check installed backends and offline resolution
         run: |
+          just bundle-size
           just doctor
           just install-offline
 

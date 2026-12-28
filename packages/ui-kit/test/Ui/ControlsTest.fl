@@ -1,0 +1,38 @@
+module Ui.ControlsTest
+
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Kit as Kit
+import Ui.Kit.Controls as Controls
+import Ui.Node as N
+import Ui.Test.Scene as Scene exposing (Selector(..))
+import Ui.Test.Story as Story
+
+exercise : Controls.Toggle -> String ->{Alloc, State; AssertionFailed} Unit
+let exercise control role =
+  let render attrs msg = Controls.button attrs msg [N.text "Setting"]
+  let root = Host.mount (Controls.program control "setting" false render)
+  Scene.focus root (Role role)
+  Scene.expect_attr root (Role role) "aria-checked" (Some "false")
+  expect (Scene.key root (Id "setting") "ArrowLeft") |> to.equal N.AllowDefault
+  expect (Scene.key root (Id "setting") " ") |> to.equal N.PreventDefault
+  Scene.expect_focus root (Id "setting")
+  Scene.expect_attr root (Role role) "aria-checked" (Some "true")
+  expect (Story.commands root (Core.root_path role)) |> to.equal [Kit.Emit "setting" "true"]
+  expect (Scene.key root (Role role) "Enter") |> to.equal N.PreventDefault
+  Scene.expect_attr root (Role role) "aria-checked" (Some "false")
+  let _ = Scene.click root (Role role)
+  Scene.expect_attr root (Role role) "aria-checked" (Some "true")
+  Scene.expect_text root ["Setting"]
+  Host.close root
+
+suite "binary controls" {
+  test "checkbox keeps its label and focus across activation" {
+    exercise Controls.Checkbox "checkbox"
+  }
+
+  test "switch exposes its current state to the host" {
+    exercise Controls.Switch "switch"
+  }
+}

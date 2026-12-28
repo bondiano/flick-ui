@@ -1,0 +1,62 @@
+module Ui.FieldTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Kit as Kit
+import Ui.Kit.Field as Field
+import Ui.Node as N
+import Ui.Test.Scene as Scene exposing (Selector(..))
+import Ui.Test.Story as Story
+
+suite "form controls" {
+  test "field connects label and description and announces errors on blur" {
+    let root = Host.mount Field.field_example
+    let input = Id "field-input"
+    Scene.expect_attr root input "aria-labelledby" (Some "field-input-label")
+    Scene.expect_attr root input "aria-describedby" (Some "field-input-description")
+    Scene.expect_attr root input "aria-invalid" (Some "false")
+    Scene.focus root input
+    Scene.blur root input
+    Scene.expect_attr root input "aria-invalid" (Some "true")
+    Scene.expect_attr root input "aria-describedby" (Some "field-input-description field-input-error")
+    Scene.expect_attr root (Role "alert") "id" (Some "field-input-error")
+    Scene.focus root input
+    let _ = Scene.type_text root input "ada@example.com"
+    Scene.expect_attr root input "value" (Some "ada@example.com")
+    Scene.expect_attr root input "aria-invalid" (Some "false")
+    Scene.expect_focus root input
+    expect (Scene.key root input "Tab") |> to.equal N.AllowDefault
+    expect (Scene.key root input "Enter") |> to.equal N.PreventDefault
+    expect (Story.commands root (Core.root_path "field")) |> to.equal [Kit.Emit "field" "1"]
+    Host.close root
+  }
+
+  test "form moves to the first invalid field before accepting Enter or submit" {
+    let root = Host.mount Field.form_example
+    let email = Id "form-email"
+    let name = Id "form-name"
+    let submit = Id "form-submit"
+    let path = Core.root_path "form"
+    Scene.expect_attr root (Role "form") "aria-label" (Some "Contact")
+    Scene.focus root submit
+    let _ = Scene.key root submit " "
+    expect (Story.commands root path) |> to.equal [Kit.Focus "form-email"]
+    Scene.command root (Kit.command (Kit.Focus "form-email"))
+    Scene.expect_focus root email
+    let _ = Scene.type_text root email "ada@example.com"
+    expect (Story.commands root path) |> to.equal [Kit.Emit "form-email" "ada@example.com"]
+    let _ = Scene.key root email "Enter"
+    expect (Story.commands root path) |> to.equal [Kit.Focus "form-name"]
+    Scene.command root (Kit.command (Kit.Focus "form-name"))
+    Scene.expect_focus root name
+    Scene.expect_attr root name "aria-invalid" (Some "true")
+    let _ = Scene.type_text root name "Ada"
+    let _ = Scene.key root name "Enter"
+    expect (Story.commands root path) |> to.equal [Kit.Emit "form" "1"]
+    Scene.expect_attr root submit "disabled" (Some "")
+    let _ = Scene.key root name "Enter"
+    expect (Story.commands root path) |> to.equal []
+    Host.close root
+  }
+}

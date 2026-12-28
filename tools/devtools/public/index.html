@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counter · Flick DevTools</title>
+<link rel="stylesheet" href="/public/style.css">
+<script type="importmap"><!-- imports --></script>
+<header><strong>flick <span>/</span> DevTools</strong><a href="/kit">UI kit examples ↗</a></header>
+<main>
+  <h1>Counter</h1>
+  <div data-ui-root="counter"></div>
+  <aside aria-label="Inspector">
+    <div class="toolbar">
+      <label>Root <select id="root"></select></label>
+      <label>Instance <select id="instance"></select></label>
+      <label>Message <input id="tag" placeholder="All tags"></label>
+      <output id="status"></output><button id="resume">Resume</button>
+    </div>
+    <div class="split">
+      <section><h2>Message log</h2><div id="log"></div></section>
+      <section><h2>State</h2><pre id="state"></pre><h2>Changes</h2><pre id="changes"></pre></section>
+      <section><h2>Causal chain</h2><pre id="chain"></pre></section>
+    </div>
+  </aside>
+</main>
+<script type="module" src="/public/counter.mjs"></script>
+</html>

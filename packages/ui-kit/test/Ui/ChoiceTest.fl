@@ -1,0 +1,162 @@
+module Ui.ChoiceTest
+
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Kit as Kit exposing (Command(..))
+import Ui.Kit.Choice as Choice exposing (Widget(..))
+import Ui.Node as N
+import Ui.Test.Scene as Scene exposing (Selector(..))
+import Ui.Test.Story as Story
+
+type alias Root = Host.MountedRoot Choice.Model Choice.Msg Command
+
+config : Choice.Config
+let config = { id = "fruit"; label = "Fruit"; items = ["Apple", "Banana", "Berry"] }
+
+mount : Widget ->{Alloc} Root
+let mount widget = Host.mount (Choice.program widget config)
+
+commands : Root ->{State} List Command
+let commands = Story.commands _ (Core.root_path "fruit")
+
+press : Root -> String -> String ->{State; AssertionFailed} Unit
+let press root id key =
+  expect (Scene.key root (Id id) key) |> to.equal N.PreventDefault
+  List.each (fun cmd -> Scene.command root (Kit.command cmd)) (commands root)
+
+render : Choice.Render
+let render part spec =
+  match part with
+  | Choice.Panel i -> N.Element { ...spec; children = [N.text ("Article " ++ show i)] }
+  | Choice.Trigger -> N.Element spec
+  | Choice.Group -> N.Element spec
+  | Choice.Item _ -> N.Element spec
+
+suite "choice" {
+  test "select opens without moving DOM focus, commits on Enter and cancels on Escape" {
+    let root = mount Select
+    Scene.focus root (Id "fruit")
+    Scene.expect_attr root (Role "combobox") "aria-expanded" (Some "false")
+    Scene.expect_attr root (Id "fruit") "aria-controls" (Some "fruit-popup")
+    press root "fruit" " "
+    press root "fruit" "ArrowDown"
+    Scene.expect_focus root (Id "fruit")
+    Scene.expect_attr root (Id "fruit") "aria-activedescendant" (Some "fruit-1")
+    Scene.expect_attr root (Id "fruit-1") "data-active" (Some "true")
+    press root "fruit" "Enter"
+    expect (commands root) |> to.equal [Focus "fruit", Emit "fruit" "Banana"]
+    Scene.expect_attr root (Id "fruit-1") "aria-selected" (Some "true")
+    press root "fruit" "End"
+    press root "fruit" "Escape"
+    Scene.expect_attr root (Id "fruit") "aria-activedescendant" None
+    Scene.expect_attr root (Id "fruit-popup") "hidden" (Some "")
+    expect (Host.model root).selected |> to.equal 1
+    Host.close root
+  }
+
+  test "listbox typeahead supports prefixes and cycling, selection is separate from focus" {
+    let root = mount Listbox
+    Scene.focus root (Id "fruit-0")
+    Scene.expect_attr root (Role "listbox") "aria-label" (Some "Fruit")
+    press root "fruit-0" "b"
+    Scene.expect_focus root (Id "fruit-1")
+    press root "fruit-1" "e"
+    Scene.expect_focus root (Id "fruit-2")
+    Scene.expect_attr root (Id "fruit-2") "aria-selected" (Some "false")
+    press root "fruit-2" "Home"
+    press root "fruit-0" "B"
+    press root "fruit-1" "b"
+    Scene.expect_focus root (Id "fruit-2")
+    press root "fruit-2" " "
+    Scene.expect_attr root (Id "fruit-2") "aria-selected" (Some "true")
+    Scene.expect_attr root (Id "fruit-0") "tabindex" (Some "-1")
+    expect (Scene.key root (Id "fruit-2") "Tab") |> to.equal N.AllowDefault
+    Host.close root
+  }
+
+  test "tabs wrap, activate panels and allow author-provided panel markup" {
+    let root = Host.mount (Choice.custom Tabs config render)
+    Scene.focus root (Id "fruit-0")
+    press root "fruit-0" "ArrowLeft"
+    Scene.expect_focus root (Id "fruit-2")
+    Scene.expect_attr root (Id "fruit-2") "aria-controls" (Some "fruit-2-panel")
+    Scene.expect_attr root (Id "fruit-2") "aria-selected" (Some "true")
+    Scene.expect_attr root (Id "fruit-2-panel") "aria-labelledby" (Some "fruit-2")
+    Scene.expect_attr root (Text "Article 2") "hidden" None
+    Scene.expect_attr root (Text "Article 0") "hidden" (Some "")
+    expect (commands root) |> to.equal [Focus "fruit-2", Emit "fruit" "Berry"]
+    expect (Scene.key root (Id "fruit-2") "ArrowDown") |> to.equal N.AllowDefault
+    press root "fruit-2" "ArrowRight"
+    Scene.expect_focus root (Id "fruit-0")
+    Host.close root
+  }
+
+  test "menu anchors after commit, searches by prefix and restores focus on Escape or activation" {
+    let root = mount Menu
+    Scene.focus root (Id "fruit")
+    Scene.expect_attr root (Id "fruit") "aria-haspopup" (Some "menu")
+    press root "fruit" "ArrowUp"
+    expect (commands root) |> to.equal [Position "fruit-popup" "fruit", Focus "fruit-2"]
+    Scene.expect_focus root (Id "fruit-2")
+    Scene.expect_attr root (Id "fruit-2") "role" (Some "menuitem")
+    press root "fruit-2" "b"
+    Scene.expect_focus root (Id "fruit-1")
+    press root "fruit-1" "Escape"
+    Scene.expect_focus root (Id "fruit")
+    Scene.expect_attr root (Role "menu") "hidden" (Some "")
+    press root "fruit" "Enter"
+    press root "fruit-0" "Enter"
+    Scene.expect_focus root (Id "fruit")
+    expect (commands root) |> to.equal [Focus "fruit", Emit "fruit" "Apple"]
+    Host.close root
+  }
+
+  test "combobox filters by text, retains item ids and leaves editing keys to the browser" {
+    let root = mount Combobox
+    Scene.focus root (Id "fruit")
+    Scene.expect_attr root (Id "fruit") "aria-autocomplete" (Some "list")
+    let _ = Scene.type_text root (Id "fruit") "Err"
+    Story.send root (Choice.Choose 0)
+    expect (commands root) |> to.equal []
+    Scene.expect_attr root (Id "fruit") "value" (Some "Err")
+    Scene.expect_attr root (Id "fruit") "aria-expanded" (Some "true")
+    press root "fruit" "ArrowDown"
+    Scene.expect_attr root (Id "fruit") "aria-activedescendant" (Some "fruit-2")
+    Scene.expect_focus root (Id "fruit")
+    expect (Scene.key root (Id "fruit") "Home") |> to.equal N.AllowDefault
+    expect (Scene.key root (Id "fruit") " ") |> to.equal N.AllowDefault
+    press root "fruit" "Enter"
+    Scene.expect_attr root (Id "fruit") "value" (Some "Berry")
+    let _ = Scene.type_text root (Id "fruit") "zzz"
+    Scene.expect_attr root (Id "fruit") "aria-expanded" (Some "false")
+    Scene.expect_attr root (Id "fruit") "aria-activedescendant" None
+    expect (Scene.key root (Id "fruit") "ArrowDown") |> to.equal N.AllowDefault
+    Host.close root
+  }
+
+  test "radio arrows move the one checked tab stop, and Space selects" {
+    let root = mount Radio
+    Scene.focus root (Id "fruit-0")
+    Scene.expect_attr root (Role "radiogroup") "aria-label" (Some "Fruit")
+    press root "fruit-0" "ArrowUp"
+    Scene.expect_focus root (Id "fruit-2")
+    Scene.expect_attr root (Id "fruit-2") "tabindex" (Some "0")
+    Scene.expect_attr root (Id "fruit-0") "tabindex" (Some "-1")
+    Scene.expect_attr root (Id "fruit-2") "aria-checked" (Some "true")
+    Scene.expect_attr root (Id "fruit-0") "aria-checked" (Some "false")
+    press root "fruit-2" " "
+    expect (commands root) |> to.equal [Focus "fruit-2", Emit "fruit" "Berry"]
+    press root "fruit-2" "ArrowRight"
+    Scene.expect_focus root (Id "fruit-0")
+    Host.close root
+  }
+
+  test "terminal construction reports unsupported widgets by name" {
+    let check widget = Choice.for_host Kit.Terminal widget config |> Result.map .name
+    expect (check Select) |> to.equal (Ok "fruit")
+    expect (check Radio) |> to.equal (Ok "fruit")
+    expect (check Tabs) |> to.equal (Ok "fruit")
+    expect (check Menu) |> to.equal (Err "ui-kit: menu is unsupported on the terminal host")
+  }
+}

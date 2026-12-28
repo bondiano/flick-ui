@@ -25,10 +25,20 @@ Host.close root
 
 [Scene](src/Ui/Test/Scene.fl) works on the same root. `Scene.click` and
 `Scene.type_text` resolve a fresh binding each time. Selectors match exact
-text, an explicit or implicit role, or an `aria-label`. Ambiguous or missing
+text, an explicit or implicit role, an `id`, or an `aria-label`. Ambiguous or missing
 targets fail the test. For text shared by a wrapper and a control, the
 interactive element takes precedence. Check text nodes in tree order with
 `Scene.expect_text` and attributes with `Scene.expect_attr`.
+
+Use `Scene.focus` and `Scene.blur` to cross a focus boundary, or
+`Scene.enter` and `Scene.leave` to simulate pointer interaction.
+`Scene.key root (Scene.Id "cancel") "Shift+Tab"` targets the nearest keyboard
+handler. Unhandled Tab and Shift+Tab cycle inside a modal dialog.
+`Scene.expect_focus` checks the committed node identity, which survives
+keyed moves and expires on removal. Apply a projected kit command with
+`Scene.command root (Kit.command cmd)`. The headless host resolves both
+positioning IDs and leaves pixel measurements to browser tests.
+See the [focus suite](test/Ui/Test/FocusTest.fl) for a complete example.
 
 See the [keyed children](test/Ui/Test/RowsTest.fl) for mapped child outputs,
 prop changes and a deliberately failed matcher captured by `to.fail_with`.
