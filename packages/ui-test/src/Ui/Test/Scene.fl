@@ -40,6 +40,7 @@ let implicit_role = fun
   | Stack -> None
   | Row -> None
   | Scroll -> None
+  | Html tag -> if tag == "textarea" then Some "textbox" else None
 
 matches : Selector -> ElementInfo -> Bool
 let matches selector el =

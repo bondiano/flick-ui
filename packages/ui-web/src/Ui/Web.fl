@@ -36,6 +36,7 @@ let tag_and_attrs = fun
   | N.Input -> ("input", [])
   | N.Image -> ("img", [])
   | N.Link -> ("a", [])
+  | N.Html tag -> (tag, [])
 
 key_attrs : Option String -> List N.Attr
 let key_attrs = fun

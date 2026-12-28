@@ -8,7 +8,7 @@ export function connect(container, { request, perform, onRoute, signal }) {
   signal?.throwIfAborted();
   const window = container.ownerDocument.defaultView;
   const { location, history } = window;
-  const lifetime = new AbortController();
+  const lifetime = new window.AbortController();
   const options = { signal: lifetime.signal };
   let route;
   let scope;
@@ -27,7 +27,7 @@ export function connect(container, { request, perform, onRoute, signal }) {
     const initial = !scope;
     const previous = scope;
     route = next;
-    scope = new AbortController();
+    scope = new window.AbortController();
     const current = scope;
     previous?.abort();
     if (current.signal.aborted) return;

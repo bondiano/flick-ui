@@ -30,7 +30,47 @@ function fixture(id) {
   return parent.lastElementChild;
 }
 
+function portableMarkup() {
+  const parent = document.createElement('section');
+  document.body.append(parent);
+  const element = (tag, attrs = [], events = [], children = []) =>
+    N.element(N.Html(tag))(attrs)(events)(children);
+  const view = model => element('form', [], [N.on_submit(Increment)], [
+    element('textarea', [{ name: 'value', value: model.query }], [N.on_input(Edit)]),
+    element('svg', [{ name: 'viewBox', value: '0 0 16 16' }], [], [
+      element('path', [{ name: 'd', value: 'M1 1L4 4' }]),
+    ]),
+    element('div', [{ name: 'data-flick-preserve', value: '' }]),
+    element('canvas', [{ name: 'data-flick-preserve', value: '' }]),
+  ]);
+  const init = { ...app.init, query: '\n</textarea> & draft' };
+  const page = { ...app, init, view };
+  parent.innerHTML = render(view(init)).success;
+  const [field, icon, island, bitmap] = parent.firstChild.children;
+  bitmap.width = 500;
+  const canvas = island.appendChild(document.createElement('canvas'));
+  check(field.defaultValue === init.query, 'escaped textarea with leading newline');
+  field.value = 'early typing';
+  const root = mount(parent, page, { project, validate, hydrate: 'markup', onError: ({ error }) => { throw error; } });
+  check(root.model.query === 'early typing' && parent.querySelector('textarea') === field, 'adopt textarea');
+  check(icon.firstChild instanceof SVGPathElement && parent.querySelector('svg') === icon, 'adopt SVG');
+  check(!parent.firstChild.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) &&
+    root.model.count === init.count + 1, 'submit updates once and cancels native navigation');
+  field.value = 'new text';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  check(root.model.query === 'new text', 'textarea binding survives a patch');
+  root.send(Edit('reset'));
+  check(bitmap.width === 500, 'preserve drawing buffer');
+  check(field.value === 'reset' && island.firstChild === canvas, 'preserve editor and update textarea');
+  root.close();
+  const client = mount(parent, page, { project, validate });
+  check(parent.querySelector('path') instanceof SVGPathElement, 'create SVG with namespace');
+  client.close();
+  parent.remove();
+}
+
 function scenarios() {
+  portableMarkup();
   const errors = [];
   const commands = [];
   let restarts = 0;

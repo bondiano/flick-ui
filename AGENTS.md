@@ -20,7 +20,7 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Story / Scene / Play / Replay (`#9`) | `packages/ui-test/` | Active |
 | Headless accessible `ui-kit` (`#12`) | [`packages/ui-kit/`](packages/ui-kit/README.md) | Active |
 | Time travel and MCP (`#11`) | [`tools/devtools/`](tools/devtools/README.md) | Active in the dev entry |
-| Typed router & forms (`#13`) | `packages/ui-router/` | Active (explicit field descriptors) |
+| Typed router & forms (`#13`) | `packages/ui-router/` | Active (derived and explicit fields) |
 | Reference model & Lean proofs (`#10`) | `formal/` | Active |
 | Desktop VM runner, renderer & Flick Desk (`#1`–`#7`) | `desktop/`, `examples/flick-desk/` | Planned |
 | Native Apple & Android targets (`#15`, `#16`) | `targets/` | Planned |

@@ -1,0 +1,41 @@
+module Ui.DerivedTest
+
+import Form exposing (Form)
+import Ui.Core as Core
+import Ui.Form as F
+import Ui.Html as Html
+import Test exposing (expect, to)
+
+type alias Login = { email : String; age : Int; nick : Option String }
+  deriving Schema, Prelude.Form
+
+edit : F.Model Form.Draft String -> F.Msg String -> F.Model Form.Draft String
+let edit model message = Core.next_model (F.update Login.form model message)
+
+suite "derived" {
+  test "initial draft and ARIA" {
+    let model = F.init Login.form
+    expect model.submitted |> to.equal false
+    let invalid = edit model F.Submit
+    expect (F.field_error invalid Login.fields.email) |> to.equal (Some "Required")
+    let html = List.map (F.input "login" identity invalid) Login.form.fields |> List.map Html.render
+    expect
+      (List.any
+        (fun result ->
+          String.contains "aria-describedby=\"login-email-error\"" (Result.with_default "" result)
+        )
+        html)
+    |> to.equal true
+  }
+  test "scalar validation and submission" {
+    let model = edit (F.init Login.form) (F.Input Login.fields.email "a@b.c")
+    let invalid = edit model (F.Input Login.fields.age "x")
+    expect (Option.is_some (F.field_error invalid Login.fields.age)) |> to.equal true
+    expect (Core.next_cmds (F.update Login.form invalid F.Submit)) |> to.equal []
+    let ready = edit invalid (F.Input Login.fields.age "42")
+    let sent = F.update Login.form ready F.Submit
+    expect (Core.next_model sent).errors |> to.equal []
+    expect (List.map .payload (Core.next_cmds sent))
+    |> to.equal [{ email = "a@b.c"; age = 42; nick = None }]
+  }
+}

@@ -79,11 +79,31 @@ draft. Use a distinct ID prefix for each mounted form.
   The host's `onSubmit(form, submit, signal)` also handles native submission
   without reloading. Use `novalidate` for application-owned validation.
 
-Keep private data out of SSR snapshots. The package uses the derived model
-schema and explicit typed descriptors. Automatic `deriving Form` generation
-and migration of the existing Conduit client remain in
-[#13](https://github.com/bondiano/flick-ui/issues/13) and
-[#14](https://github.com/bondiano/flick-ui/issues/14).
+### Derive a form
+
+On Flick 0.5.0 import the portable type explicitly and qualify the built-in
+derive marker. The compiler builds the field descriptors, record schema and
+field keys. The same MVU functions handle derived and explicit fields.
+
+```flick
+import Form exposing (Form)
+import Ui.Form as F
+import Ui.Core as Core
+
+type alias Signup = { email : String; age : Int; nick : Option String }
+  deriving Schema, Prelude.Form
+
+let initial = F.init Signup.form
+let change = F.update Signup.form initial (F.Input Signup.fields.email "ada@example.org")
+let inputs = List.map (F.input "signup" identity (Core.next_model change)) Signup.form.fields
+```
+
+Drafts keep text while editing. Empty required fields report an error.
+An empty optional field submits as `None`. String fields keep their spelling,
+including text like `"42"`. For numeric and boolean fields enter a JSON
+number or `true` / `false`. A refined field also runs its schema validator.
+Labels default to the field name. Customize the descriptors in `.fields`
+to change labels and input types. Keep private data out of SSR snapshots.
 
 ## Маршруты и формы
 
@@ -100,8 +120,15 @@ and migration of the existing Conduit client remain in
 черновика и проверить адрес почты перед отправкой. `Form.input` связывает
 подпись, поле и сообщение об ошибке через ARIA. Возвращайте номер попытки
 из команды в `Accepted` или `Rejected`. После правки или сброса запоздалый
-ответ не изменит форму. Пока поля задаются явно. Кодогенерация
-`deriving Form` остаётся в [#13](https://github.com/bondiano/flick-ui/issues/13).
+ответ не изменит форму.
+
+В примере выше `deriving Schema, Prelude.Form` создаёт описание
+`Signup.form` и ключи `Signup.fields`. В Flick 0.5.0 явный импорт
+`Form exposing (Form)` нужен для типа результата. В черновике хранится
+текст, пустое необязательное поле даёт `None`. Для чисел и логических
+значений используется запись JSON. При потере фокуса поле показывает
+ошибку. После успешной проверки `F.update Signup.form model F.Submit`
+возвращает команду с типизированным значением `Signup`.
 
 ## Verify
 

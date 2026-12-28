@@ -33,10 +33,23 @@ export function projector(project, validate) {
   return node => siblings(render(node));
 }
 
+const svg = new Set(['svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon']);
+function namespace(tag) {
+  return svg.has(tag) ? 'http://www.w3.org/2000/svg' : 'http://www.w3.org/1999/xhtml';
+}
+
+// A canvas bitmap belongs to its drawing host. Removing the dimensions
+// clears it, even when they are immediately restored to the same values.
+function managedNames(node, item) {
+  const names = node.getAttributeNames();
+  if (item.tag !== 'canvas' || !item.attrs.has('data-flick-preserve')) return names;
+  return names.filter(name => item.attrs.has(name) || (name !== 'width' && name !== 'height'));
+}
+
 function sameKind(node, item) {
   if (item.tag === undefined) return node.nodeType === 3;
   return node.nodeType === 1 && node.localName === item.tag &&
-    node.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+    node.namespaceURI === namespace(item.tag) &&
     node.getAttribute('data-ui') === (item.attrs.get('data-ui') ?? null);
 }
 
@@ -48,28 +61,42 @@ export function adopt(parent, items, bindings, inputs) {
     const node = parent.childNodes[index];
     if (!sameKind(node, item)) return false;
     if (item.tag === undefined) return node.data === item.text;
-    if (node.attributes.length !== item.attrs.size) return false;
-    for (const [name, value] of item.attrs) if (node.getAttribute(name) !== value) return false;
+    const multiline = item.tag === 'textarea';
+    const valueAttr = multiline && item.attrs.has('value');
+    if (managedNames(node, item).length !== item.attrs.size - Number(valueAttr)) return false;
+    for (const [name, value] of item.attrs) {
+      if (multiline && name === 'value') continue;
+      if (node.getAttribute(name) !== value) return false;
+    }
+    if (multiline && node.defaultValue !== (item.attrs.get('value') ?? '')) return false;
     if (item.handlers.size) bindings.set(node, item.handlers);
-    if (item.tag === 'input' && node.value !== node.defaultValue && item.handlers.has('input')) {
+    if ((item.tag === 'input' || multiline) && node.value !== node.defaultValue && item.handlers.has('input')) {
       inputs.push([item.handlers.get('input'), node.value]);
     }
-    return adopt(node, item.children, bindings, inputs);
+    return multiline || (item.attrs.has('data-flick-preserve') && !item.children.length) ||
+      adopt(node, item.children, bindings, inputs);
   });
 }
 
 function updateElement(node, item, bindings) {
-  for (const name of node.getAttributeNames()) {
+  for (const name of managedNames(node, item)) {
     if (!item.attrs.has(name)) node.removeAttribute(name);
   }
   for (const [name, value] of item.attrs) {
+    if (item.tag === 'textarea' && name === 'value') continue;
     if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  if (item.handlers.size) bindings.set(node, item.handlers);
+  if (item.tag === 'textarea') {
+    const value = item.attrs.get('value') ?? '';
+    if (node.defaultValue !== value) node.defaultValue = value;
+    if (node.value !== value) node.value = value;
+    return;
   }
   if (item.tag === 'input' && item.attrs.has('value') && node.value !== item.attrs.get('value')) {
     node.value = item.attrs.get('value');
   }
-  if (item.handlers.size) bindings.set(node, item.handlers);
-  patch(node, item.children, bindings);
+  if (!item.attrs.has('data-flick-preserve') || item.children.length) patch(node, item.children, bindings);
 }
 
 function keyOf(node) {
@@ -89,7 +116,7 @@ export function patch(parent, items, bindings) {
     if (!node || keyOf(node) !== item.key || !sameKind(node, item)) {
       node = item.tag === undefined
         ? parent.ownerDocument.createTextNode(item.text)
-        : parent.ownerDocument.createElement(item.tag);
+        : parent.ownerDocument.createElementNS(namespace(item.tag), item.tag);
     }
     if (item.tag !== undefined) updateElement(node, item, bindings);
     else if (node.data !== item.text) node.data = item.text;
