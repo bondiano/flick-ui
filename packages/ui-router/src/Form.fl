@@ -1,0 +1,108 @@
+/// The constructors used by Flick's built-in Form derivation. Import the
+/// portable Form type and qualify the derive marker as Prelude.Form.
+module Form exposing (Form, Draft, Field, Spec, spec, make, unsafe_field)
+
+import Codec
+import Json
+import Schema
+import Ui.Form as F
+
+type alias Draft = List (String, String)
+  deriving Schema
+
+type alias Form a = F.Spec Draft Field a
+type alias Field = String
+type alias Spec = { name : String; encode : String -> Result String String }
+
+/// Compiler hook for the record of named field keys.
+unsafe_field : String -> Field
+let unsafe_field = identity
+
+first_error : SchemaError -> String
+let first_error (SchemaError issues) =
+  List.head issues |> Option.map .message |> Option.with_default "Invalid value"
+
+/// Preserve text that happens to be valid JSON. Only try a JSON scalar
+/// when the field's own schema rejected the text representation.
+scalar : Schema a -> String -> Result SchemaError a
+let scalar schema text =
+  let codec = Codec.json schema
+  match Codec.decode_result codec (Codec.value_to_unknown text) with
+  | Ok value -> Ok value
+  | Err problems ->
+    match Json.parse text with
+    | Err _ -> Err problems
+    | Ok raw -> Codec.decode_result codec raw
+
+encode_value : Schema a -> String -> Result String String
+let encode_value schema text =
+  scalar schema text
+  |> Result.bind (Codec.encode_result (Codec.json schema))
+  |> Result.map Json.stringify
+  |> Result.map_err first_error
+
+spec : String -> Schema a -> Bool -> Spec
+let spec name schema optional =
+  let encode = fun text ->
+    if text == "" then
+      if optional then Ok "null" else Err "Required"
+    else
+      encode_value schema text
+  { name; encode }
+
+read : String -> Draft -> String
+let read name draft =
+  List.find (fun (key, _) -> key == name) draft
+  |> Option.map (fun (_, value) -> value)
+  |> Option.with_default ""
+
+field : Spec -> F.Field Draft Field
+let field descriptor =
+  let name = descriptor.name
+  let write = fun value draft ->
+    List.map (fun (key, old) -> (key, if key == name then value else old)) draft
+  {
+    key = name
+    name
+    label = name
+    input_type = if name == "password" then "password" else "text"
+    read = read name
+    write
+  }
+
+entry : Draft -> Spec -> Result (F.Issue Field) String
+let entry draft descriptor =
+  let name = descriptor.name
+  match descriptor.encode (read name draft) with
+  | Err message -> Err { key = name; message }
+  | Ok encoded ->
+    encode_value Schema.string name
+    |> Result.map (++ ":" ++ encoded)
+    |> Result.map_err (fun message -> { key = name; message })
+
+decode : Schema a -> List String -> Result (List (F.Issue Field)) a
+let decode schema entries =
+  let json = Json.parse ("{" ++ String.join "," entries ++ "}")
+  match Result.bind (Codec.decode_result (Codec.json schema)) json with
+  | Ok record -> Ok record
+  | Err (SchemaError issues) ->
+    Err (List.map (fun problem -> { key = problem.path; message = problem.message }) issues)
+
+problem_of : Result e a -> Option e
+let problem_of = fun
+  | Err problem -> Some problem
+  | Ok _ -> None
+
+validate : Schema a -> List Spec -> Draft -> Result (List (F.Issue Field)) a
+let validate schema descriptors draft =
+  let results = List.map (entry draft) descriptors
+  match Result.all results with
+  | Ok entries -> decode schema entries
+  | Err _ -> Err (List.filter_map problem_of results)
+
+make : Schema a -> String -> List Spec -> Form a
+let make schema _ descriptors = {
+  initial = List.map (_.name, "") descriptors
+  fields = List.map field descriptors
+  validate = validate schema descriptors
+}

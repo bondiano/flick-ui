@@ -16,6 +16,7 @@ module Ui.Node exposing (
   map_nodes,
   on_click,
   on_input,
+  on_submit,
   on_key,
   on_focus,
   on_blur,
@@ -30,7 +31,7 @@ module Ui.Node exposing (
 import Ui.Core exposing (InstanceScope)
 
 /// Portable element kinds shared across DOM, terminal, desktop and test hosts.
-type ElementKind = Stack | Row | ListNode | Button | Input | Image | Link | Scroll
+type ElementKind = Stack | Row | ListNode | Button | Input | Image | Link | Scroll | Html String
   deriving Eq, Show
 
 /// Portable host event kinds.
@@ -165,6 +166,13 @@ let value_of event accept = fun
 /// Pure click binding returning `msg` on a click event.
 on_click : msg -> EventBinding msg
 let on_click = constant Click ClickEvent
+
+/// Submit the form through the MVU program without leaving the document.
+on_submit : msg -> EventBinding msg
+let on_submit msg = {
+  ...constant Submit SubmitEvent msg
+  prevent_default = fun event -> if event == SubmitEvent then PreventDefault else AllowDefault
+}
 
 /// Pure input binding mapping typed text into a message.
 on_input : (String -> msg) -> EventBinding msg

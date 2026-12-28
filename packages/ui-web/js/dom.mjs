@@ -22,7 +22,7 @@ export function mount(container, app, {
   if (live.has(container)) throw new Error('Root already mounted');
   const id = container.getAttribute('data-ui-root');
   const render = projector(project, validate);
-  const scope = new AbortController();
+  const scope = new container.ownerDocument.defaultView.AbortController();
   const pending = [];
   const syncCommands = attachCommands(container, scope.signal);
   let model = app.init;
@@ -125,7 +125,7 @@ export function mount(container, app, {
   }
 
   function attach() {
-    if (hydrate) {
+    if (hydrate && hydrate !== 'markup') {
       try {
         model = readSnapshot(container, app, id);
         streaming = true;
@@ -136,13 +136,15 @@ export function mount(container, app, {
     const tree = render(app.view(model));
     const inputs = [];
     let listeners = new WeakMap();
-    if (streaming && !adopt(container, tree, listeners, inputs)) {
+    const adopting = streaming || hydrate === 'markup';
+    const matched = adopting && adopt(container, tree, listeners, inputs);
+    if (adopting && !matched) {
       streaming = false;
       listeners = new WeakMap();
       inputs.length = 0;
       report(new Error('Server markup mismatch'));
     }
-    if (!streaming) {
+    if (!matched) {
       const fragment = container.ownerDocument.createDocumentFragment();
       patch(fragment, tree, listeners);
       container.replaceChildren(fragment);
@@ -152,7 +154,7 @@ export function mount(container, app, {
       container.addEventListener(name, handle, { signal: scope.signal });
     }
     commit(model, listeners);
-    if (hydrate && !streaming) onRestart?.();
+    if (hydrate && !matched) onRestart?.();
     const messages = inputs.map(([handler, value]) => handler(value)[1]);
     send(...messages.filter(msg => msg._tag === 'Some').map(msg => msg.value));
   }

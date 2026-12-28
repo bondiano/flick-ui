@@ -173,7 +173,11 @@ let input prefix lift model field =
     id
     (N.stack [
       N.element N.Stack [attr "id" label] [] [N.text field.label],
-      N.element N.Input (List.append attrs (described id issue)) [binding] [],
+      N.element
+        N.Input
+        (List.append attrs (described id issue))
+        [binding, N.on_blur (lift (Touch field.key))]
+        [],
       alert id issue,
     ])
 

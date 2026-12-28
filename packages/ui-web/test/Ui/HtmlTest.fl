@@ -56,6 +56,17 @@ suite "portable web markup" {
     expect (Html.validate "a" [attribute "href" "https://example.org"] false) |> to.equal (Ok ())
   }
 
+  test "multiline values use escaped text and markup stays inert" {
+    let value = attribute "value" "\n</textarea>&"
+    let field : N.Node Unit = N.element (N.Html "textarea") [value] [] []
+    expect (Html.render field) |> to.equal (Ok "<textarea>\n\n&lt;/textarea&gt;&amp;</textarea>")
+    expect (Result.is_err (Html.validate "textarea" [] true)) |> to.equal true
+    expect (Result.is_err (Html.validate "script" [] false)) |> to.equal true
+    expect (Result.is_err (Html.validate "svg" [attribute "onload" "run()"] false)) |> to.equal true
+    expect (Result.is_err (Html.validate "path" [attribute "href" "javascript:run()"] false))
+    |> to.equal true
+  }
+
   test "duplicate sibling keys fail even inside a fragment" {
     let item = N.keyed "same" (N.button [N.on_click ()] [])
     expect (Result.is_err (Html.render (N.stack [item, N.fragment [item]]))) |> to.equal true

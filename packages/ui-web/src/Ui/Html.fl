@@ -1,5 +1,5 @@
 /// Portable HTML writer. The DOM host checks the same attributes before attach.
-module Ui.Html exposing (render, validate)
+module Ui.Html exposing (render, validate, safe_url)
 
 import Ui.Node exposing (Attr, Node)
 import Ui.Web as Web
@@ -28,7 +28,13 @@ let known name =
   List.contains name [
     "id", "class", "role", "title", "lang", "dir", "hidden", "tabindex", "type", "name", "value",
     "disabled", "checked", "readonly", "required", "autocomplete", "placeholder", "maxlength",
-    "min", "max", "step", "href", "rel", "src", "alt", "width", "height", "loading",
+    "min", "max", "step", "href", "rel", "src", "alt", "width", "height", "loading", "rows", "cols",
+    "novalidate", "for", "spellcheck", "autocapitalize", "autocorrect", "wrap", "inputmode",
+    "multiple", "selected", "size", "scope", "datetime", "open", "download", "target", "translate",
+    "draggable", "start", "popover", "popovertarget", "popovertargetaction", "viewBox", "xmlns",
+    "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill-rule", "clip-rule",
+    "d", "points", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx", "ry", "opacity",
+    "transform", "focusable",
   ]
     || extension name
 
@@ -55,16 +61,89 @@ unique : List String -> Bool
 let unique names = List.length names == List.length (List.dedupe names)
 
 is_void : String -> Bool
-let is_void tag = tag == "input" || tag == "img"
+let is_void = List.contains _ ["input", "img", "br", "hr", "wbr"]
+
+known_tag : String -> Bool
+let known_tag =
+  List.contains _ [
+    "canvas",
+    "svg",
+    "g",
+    "path",
+    "circle",
+    "rect",
+    "line",
+    "polyline",
+    "polygon",
+
+    "div",
+    "button",
+    "input",
+    "img",
+    "a",
+    "ul",
+    "textarea",
+    "form",
+    "fieldset",
+    "legend",
+    "label",
+    "span",
+    "pre",
+    "code",
+    "p",
+    "kbd",
+    "strong",
+    "ol",
+    "li",
+    "section",
+    "article",
+    "nav",
+    "footer",
+    "header",
+    "main",
+    "aside",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "em",
+    "i",
+    "b",
+    "s",
+    "br",
+    "hr",
+    "wbr",
+    "blockquote",
+    "small",
+    "time",
+    "mark",
+    "details",
+    "summary",
+    "select",
+    "option",
+    "output",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "td",
+    "th",
+    "figure",
+    "figcaption",
+  ]
 
 /// Reject the whole element on an invalid attribute. The host can abandon a
 /// failed attachment before publishing any event handlers.
 validate : String -> List Attr -> Bool -> Result String Unit
 let validate tag attrs has_children =
-  if not (List.contains tag ["div", "button", "input", "img", "a", "ul"]) then
+  if not (known_tag tag) then
     Err "unknown portable element"
   else if is_void tag && has_children then
     Err "void element with children"
+  else if tag == "textarea" && has_children then
+    Err "textarea uses a controlled value"
   else if not (List.all safe_attr attrs) then
     Err "unsafe web attribute"
   else if unique (List.map .name attrs) then
@@ -84,6 +163,13 @@ let siblings parts =
 attribute : Attr -> String
 let attribute attr = " " ++ attr.name ++ "=\"" ++ escape attr.value ++ "\""
 
+textarea : List Attr -> String
+let textarea attrs =
+  let value = List.find (_.name == "value") attrs |> Option.map .value |> Option.with_default ""
+  let other = List.filter (_.name != "value") attrs
+  let start = "<textarea" ++ String.join "" (List.map attribute other) ++ ">"
+  start ++ "\n" ++ escape value ++ "</textarea>"
+
 markup : Web.Element msg Part -> Result String String
 let markup node =
   match validate node.tag node.attrs (not (List.is_empty node.children)) with
@@ -91,7 +177,9 @@ let markup node =
   | Ok () ->
     let attrs = List.append node.generated node.attrs
     let start = "<" ++ node.tag ++ String.join "" (List.map attribute attrs) ++ ">"
-    if is_void node.tag then
+    if node.tag == "textarea" then
+      Ok (textarea attrs)
+    else if is_void node.tag then
       Ok start
     else
       siblings node.children |> Result.map (start ++ _ ++ "</" ++ node.tag ++ ">")
