@@ -27,8 +27,8 @@ just doctor
 just install-offline
 ```
 
-`just setup` checks the Flick locks of all four workspace packages, the formal runner and both
-Go fixtures. It installs the JS runtime from each package's frozen pnpm lockfile.
+`just setup` checks the Flick locks of all five workspace packages, DevTools, the formal runner and both
+Go fixtures. It installs the JS runtime from each package's frozen pnpm lockfile. The DevTools test project also installs Playwright and axe-core for the browser checks.
 
 Flick fetches each pinned backend on first use. Run `just doctor` after
 the first `just ci`. The recipes use `.flick/store` to isolate the release
@@ -47,6 +47,8 @@ FLICK_NO_CHECKOUT_STD=0 just ci
 ## Daily workflow
 
 ```sh
+just dev        # counter, MCP and headless gallery on 127.0.0.1:4174
+just bundle-size # release checks for DevTools isolation and select size
 just fix        # format all Flick files in place
 just check      # format check + strict compiler check (--warnings-as-errors)
 just build      # compile VM and JS library artifacts
