@@ -70,7 +70,7 @@ start : Model -> Core.Next Model Command
 let start model =
   if model.detail then
     let revision = model.revision + 1
-    Core.with_cmd { ...model; revision; status = "Loading" } (Fetch revision)
+    Core.with_cmd { ...model; revision; request = revision; status = "Loading" } (Fetch revision)
   else
     Core.stay model
 
@@ -156,17 +156,12 @@ let decode = fun
     Option.map (Edit _ title) (Int.parse key)
   | _ -> None
 
-/// Expose a cold provider request only after the update has committed.
+/// The command stays cold until the host observes its committed request token.
 dispatch : Model -> String -> Model
 let dispatch model payload =
   match decode (String.split ":" payload) with
   | None -> model
-  | Some msg ->
-    let step = update model msg
-    let next = Core.next_model step
-    match Core.next_cmds step with
-    | [Fetch token] -> { ...next; request = token }
-    | _ -> next
+  | Some msg -> Core.next_model (update model msg)
 
 snapshot : Model -> String
 let snapshot model =

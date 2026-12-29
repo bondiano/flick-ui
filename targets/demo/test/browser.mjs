@@ -11,15 +11,7 @@ function exercise() {
   const view = document.querySelector('main');
   const app = application(Model$schema)(demo);
   const started = [];
-  const root = mount(view, {
-    ...app,
-    // A provider promotes the committed Fetch token into the snapshot, just as
-    // Native.Demo.dispatch does at the mobile ABI boundary.
-    update: model => msg => {
-      const [next, commands] = app.update(model)(msg);
-      return [commands.length ? { ...next, request: commands[0]._0 } : next, commands];
-    },
-  }, { project, validate, onCommand: cmd => started.push(cmd._0) });
+  const root = mount(view, app, { project, validate, onCommand: cmd => started.push(cmd._0) });
   const click = label => [...view.querySelectorAll('button')].find(b => b.textContent === label).click();
   click('Increment');
   const first = view.querySelector('input');

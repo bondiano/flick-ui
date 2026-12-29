@@ -28,14 +28,32 @@ let action = fun
   | "Cancel" -> Some "cancel"
   | _ -> None
 
-safe : String -> Bool
-let safe value =
-  value != "" && not (List.any (String.contains _ value) ["\\", "\"", "$", "\n", "\r"])
+safe_at : Int -> String -> Bool
+let rec safe_at i value =
+  match String.char_code_at i value with
+  | None -> true
+  | Some code -> code >= 32 && code != 34 && code != 36 && code != 92 && safe_at (i + 1) value
 
-button : Bool -> String -> String -> String -> Option String
-let button apple msg key label =
+safe : String -> Bool
+let safe value = value != "" && safe_at 0 value
+
+key_at : Int -> String -> Bool
+let rec key_at i value =
+  match String.char_code_at i value with
+  | None -> i > 0
+  | Some code ->
+    let letter = code >= 97 && code <= 122
+    let extra = code == 45 || (code >= 48 && code <= 57)
+    (letter || (i > 0 && extra)) && key_at (i + 1) value
+
+valid_key : List String -> String -> Bool
+let valid_key keys key =
+  not (String.starts_with "item-" key) && key_at 0 key && not (List.any (== key) keys)
+
+button : Bool -> List String -> String -> (String, String) -> Option String
+let button apple keys msg (key, label) =
   match action msg with
-  | Some name when safe key && safe label ->
+  | Some name when valid_key keys key && safe label ->
     if apple then
       Some
         ("Button(\""
@@ -66,20 +84,23 @@ let status apple =
   else
     "item { Label(snapshot.status) }"
 
-type alias Document = { source : String; mapping : String }
+type alias Document = { source : String; mapping : String; keys : List String; edited : Bool }
 
 emit : Document -> String -> Document
 let emit doc line =
   let at = List.length (String.split "\n" doc.source)
-  { source = doc.source ++ line ++ "\n"; mapping = doc.mapping ++ show at ++ "\n" }
+  { ...doc; source = doc.source ++ line ++ "\n"; mapping = doc.mapping ++ show at ++ "\n" }
 
 close : Bool -> Bool -> Document -> Option Document
 let close apple detail result =
-  if detail then
+  if detail || not result.edited then
     None
   else
     let doc = emit result (indent apple ++ "}")
     Some { ...doc; source = doc.source ++ footer apple }
+
+can_edit : Bool -> Document -> Bool
+let can_edit detail doc = not detail && not doc.edited
 
 lines : Bool -> Bool -> Document -> List String -> Option Document
 let rec lines apple detail result facts =
@@ -88,12 +109,14 @@ let rec lines apple detail result facts =
   match facts with
   | ["status", ...rest] when detail -> lines apple detail (emit result (inner ++ status apple)) rest
   | ["button", msg, key, label, ...rest] ->
-    match button apple msg key label with
+    match button apple result.keys msg (key, label) with
     | None -> None
-    | Some line -> lines apple detail (emit result (inner ++ line)) rest
+    | Some line ->
+      let next = { ...result; keys = List.append [key] result.keys }
+      lines apple detail (emit next (inner ++ line)) rest
   | ["else", ...rest] when detail -> lines apple false (emit result (base ++ "} else {")) rest
-  | ["edit-rows", ...rest] when not detail ->
-    lines apple detail (emit result (inner ++ rows apple)) rest
+  | ["edit-rows", ...rest] when can_edit detail result ->
+    lines apple detail (emit { ...result; edited = true } (inner ++ rows apple)) rest
   | ["end"] -> close apple detail result
   | _ -> None
 
@@ -105,6 +128,9 @@ let source platform facts =
     && safe prefix ->
     let base = indent apple
     let guard = if apple then "if store.snapshot.detail {" else "if (snapshot.detail) {"
-    let doc = emit { source = header apple; mapping = "" } (base ++ count apple prefix)
+    let doc =
+      emit
+        { source = header apple; mapping = ""; keys = ["count", "status"]; edited = false }
+        (base ++ count apple prefix)
     lines apple true (emit doc (base ++ guard)) rest
   | _ -> None

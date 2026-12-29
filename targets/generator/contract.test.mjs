@@ -14,6 +14,14 @@ const golden = JSON.parse(read('targets/generator/notebook.json'));
 const source = read('targets/demo/src/Native/Demo.fl');
 const names = { apple: 'GeneratedView.swift', android: 'GeneratedScreen.kt' };
 const cli = process.env.FLICK_BIN || 'flick';
+const stream = (...home) => ['ui-v1', 'count', 'Count: ', 'if-detail', 'else', ...home, 'end'];
+const action = key => ['button', 'Open', key, 'Details'];
+const rejected = [
+  ['ui-v2'], stream(), stream('edit-rows', 'edit-rows'),
+  stream('edit-rows', ...action('open'), ...action('open')),
+  stream('edit-rows', ...action('item-1')), stream('edit-rows', ...action('count')),
+  stream('edit-rows', ...action('Open')), stream('edit-rows', 'button', 'Open', 'open', '$bad'),
+];
 
 function compile(text) {
   const pkg = relative(temp, resolve('packages/ui-core'));
@@ -87,11 +95,13 @@ test('a pinned backend rejects incompatible projections and corrupted components
     const config = ['schema-version = 1', '[project]', 'kind = "lib"', '[build]',
       'environment = "mobile/' + platform + '"', '[build.backend]', 'id = "flick-ui/mobile"',
       'version = "0.1.0"', 'component = "backend.wasm"', 'sha256 = "' + digest + '"',
-      '[target.mobile]', 'view = ["ui-v2"]'].join('\n');
-    writeFileSync(join(dir, 'flick.toml'), config);
-    const result = spawnSync(cli, ['--offline', 'check', '--project', dir], { encoding: 'utf8' });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Expected portable UI v1/);
+      '[target.mobile]', 'view = '].join('\n');
+    for (const invalid of rejected) {
+      writeFileSync(join(dir, 'flick.toml'), config + JSON.stringify(invalid));
+      const result = spawnSync(cli, ['--offline', 'check', '--project', dir], { encoding: 'utf8' });
+      assert.notEqual(result.status, 0, 'accepted ' + invalid.join(' '));
+      assert.match(result.stderr, /Expected portable UI v1/);
+    }
   }
   writeFileSync(wasm, 'damaged');
   const result = spawnSync(cli, ['--offline', 'build', '--project', dir], { encoding: 'utf8' });
@@ -105,6 +115,8 @@ test('the standalone Rust recovery generator reproduces both documents', () => {
   for (const [platform, file] of Object.entries(names)) {
     assert.equal(execFileSync(exe, [platform, ...tokens(golden)], { encoding: 'utf8' }),
       read(join(root, platform, file)));
-    assert.notEqual(spawnSync(exe, [platform, 'ui-v2']).status, 0);
+    for (const invalid of rejected) {
+      assert.notEqual(spawnSync(exe, [platform, ...invalid]).status, 0, 'accepted ' + invalid.join(' '));
+    }
   }
 });
