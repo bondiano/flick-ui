@@ -59,7 +59,7 @@ doctor:
 fix:
     flick fmt
     flick fmt --project targets/demo
-    flick fmt --project targets/demo/checks
+    flick fmt targets/demo/checks/test
     flick fmt targets/generator/src
     flick fmt packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src
 
@@ -67,7 +67,7 @@ fix:
 fmt-check:
     flick fmt --check
     flick fmt --check --project targets/demo
-    flick fmt --check --project targets/demo/checks
+    flick fmt --check targets/demo/checks/test
     flick fmt --check targets/generator/src
     flick fmt --check packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src
 
