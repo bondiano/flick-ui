@@ -1,0 +1,14 @@
+# Written by `flick install`; do not edit it by hand.
+version = 1
+
+[[package]]
+name = "std"
+version = "0.5.0"
+source = "git+https://github.com/bondiano/flick-lang?tag=std-v0.5.0&subdir=packages/std"
+checksum = "sha256:84d887e4fd7fe6e97f55ad7275fd8c0914173020233d5c193af45c4df3a51993"
+
+[[package]]
+name = "vm-host"
+version = "0.5.0"
+source = "git+https://github.com/bondiano/flick-lang?tag=std-v0.5.0&subdir=packages/vm-host"
+checksum = "sha256:27f67d8adc3d5cc594159278d57106e241ccb053de5cbc248f316b24b90c16f9"

@@ -1,0 +1,146 @@
+/// One pipeline per window or offscreen session. Each submission retains its
+/// own instance data, including when a native frame is still waiting to present.
+module Ui.Wgpu.Render exposing (Scene, create, draw, capture)
+
+import Bytes
+import Fiber
+import Ui.Wgpu.Batch as Batch
+import Ui.Wgpu.Layout exposing (Frame)
+import Ui.Wgpu.Pipeline as Pipeline exposing (Config)
+import Vm.Graphics as G exposing (GraphicsError)
+
+type alias Scene (c : CaptureRow) = {
+  config : Config
+  clear : G.Color
+  device : G.Device^c
+  pipeline : G.RenderPipeline^c
+  wave_layout : G.BindGroupLayout^c
+  empty_waves : G.BindGroup^c
+}
+
+/// One small read-only texture per animated submission. A window reuses its
+/// empty binding for every frame without click waves.
+bind_waves :
+  (Fiber.Outlives d s, Fiber.Outlives b s) =>
+  G.Device^d -> G.BindGroupLayout^b -> Batch.Waves ->{IO, Scope s; GraphicsError} G.BindGroup^{s}
+let bind_waves device layout waves =
+  let texture =
+    G.create_texture
+      device
+      (G.texture_2d waves.width waves.height G.Rgba8Unorm [G.TextureBinding, G.TextureCopyDst])
+  if Bytes.length waves.bytes > 0 then
+    G.write_texture
+      device
+      texture
+      {
+        region = G.full_region waves.width waves.height
+        layout = { offset = 0; bytes_per_row = waves.width * 4 }
+      }
+      waves.bytes
+  let view = G.create_texture_view device texture G.default_texture_view
+  G.create_bind_group device {
+    label = "ui-wgpu ripples"
+    layout
+    entries = [{ binding = 0; resource = G.TextureViewResource view }]
+  }
+
+create :
+  Fiber.Outlives d s =>
+  G.Device^d -> G.TextureFormat -> Config ->{IO, Scope s; GraphicsError} Scene (d + {s})
+let create device format config =
+  match Pipeline.validate config with
+  | Some message -> Batch.invalid message
+  | None -> ()
+  let srgb = format == G.Rgba8UnormSrgb || format == G.Bgra8UnormSrgb
+  let shader =
+    G.create_shader_module device {
+      label = "ui-wgpu.wgsl"
+      source = Pipeline.source config srgb
+    }
+  let layout = {
+    array_stride = Batch.stride
+    step_mode = G.StepInstance
+    attributes = Batch.attributes
+  }
+  let wave_layout =
+    G.create_bind_group_layout device {
+      label = "ui-wgpu ripples"
+      entries = [{ binding = 0; visibility = G.StageFragment; binding_type = G.Texture2D }]
+    }
+  let empty_waves = bind_waves device wave_layout { width = 2; height = 1; bytes = Bytes.empty }
+  let pipeline_layout =
+    G.create_pipeline_layout device { label = "ui-wgpu"; bind_group_layouts = [wave_layout] }
+  let pipeline =
+    G.create_render_pipeline device {
+      label = "ui-wgpu"
+      layout = Some pipeline_layout
+      vertex = { shader; entry_point = "vs"; buffers = [layout] }
+      fragment =
+        Some {
+          shader
+          entry_point = "fs"
+          targets = [{ format; blend = G.BlendAlpha }]
+        }
+      primitive = G.default_primitive
+      depth_stencil = None
+    }
+  // #19192e on both sRGB windows and byte-preserving offscreen targets.
+  let clear =
+    if srgb then {
+      r = 0.00972
+      g = 0.00972
+      b = 0.02732
+      a = 1.0
+    } else {
+      r = 25.0 / 255.0
+      g = 25.0 / 255.0
+      b = 46.0 / 255.0
+      a = 1.0
+    }
+  { config; device; pipeline; clear; wave_layout; empty_waves }
+
+draw : Scene c -> G.RenderTarget t -> (Int, Int) -> Frame ->{IO; GraphicsError} Unit
+let draw scene target size frame = scope {
+  let (bytes, waves) = Batch.encode scene.config size frame.items
+  let binding =
+    match waves with
+    | None -> None
+    | Some data -> Some (bind_waves scene.device scene.wave_layout data)
+  let length = Bytes.length bytes
+  let instances =
+    G.create_buffer scene.device {
+      size = Int.max Batch.stride length
+      usage = [G.BufferVertex, G.BufferCopyDst]
+    }
+  if length > 0 then G.write_buffer scene.device instances 0 bytes
+  let encoder = G.create_command_encoder scene.device
+  let clear = G.Clear scene.clear
+  G.with_render_pass
+    encoder
+    {
+      color_attachments = [G.target_attachment target clear G.Store]
+      depth_stencil = None
+    }
+    (fun pass ->
+      if length > 0 then
+        G.set_pipeline pass scene.pipeline
+        match binding with
+        | None -> G.set_bind_group pass 0 scene.empty_waves
+        | Some active -> G.set_bind_group pass 0 active
+        G.set_vertex_buffer pass 0 instances G.entire_buffer
+        G.draw pass (G.draw_instanced 6 (length / Batch.stride))
+    )
+  let _ = G.submit (G.queue scene.device) [G.finish encoder]
+  ()
+}
+
+capture : Scene c -> (Int, Int) -> Frame ->{IO, Async; GraphicsError} Bytes.Bytes
+let capture scene (width, height) frame = scope {
+  let texture =
+    G.create_texture
+      scene.device
+      (G.texture_2d width height G.Rgba8Unorm [G.RenderAttachment, G.TextureCopySrc])
+  let view = G.create_texture_view scene.device texture G.default_texture_view
+  draw scene (G.TextureViewTarget view) (width, height) frame
+  G.read_texture scene.device texture (G.full_region width height)
+}

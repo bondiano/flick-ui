@@ -1,0 +1,34 @@
+/// Portable MVU. This component can also be mounted by a non-graphics host.
+module App.Counter exposing (program)
+
+import Ui.Core exposing (Program, stay)
+import Ui.Node exposing (Node, stack, row, text, input, button, on_input, on_click)
+
+type alias Model = { label : String; count : Int }
+
+type Msg = Rename String | Change Int | Reset
+
+view : Model -> Node Msg
+let view model =
+  stack [
+    text "Название",
+    input model.label [on_input Rename],
+    text (model.label ++ " · " ++ show model.count),
+    row [
+      button [on_click (Change (-1))] [text "-"],
+      button [on_click Reset] [text "Сброс"],
+      button [on_click (Change 1)] [text "+"],
+    ],
+  ]
+
+program : Program Model Msg (Node Msg) Unit
+let program = {
+  name = "Counter"
+  init = { label = "Кофе"; count = 0 }
+  update = fun model msg ->
+    match msg with
+    | Rename label -> stay { ...model; label }
+    | Change delta -> stay { ...model; count = model.count + delta }
+    | Reset -> stay { ...model; count = 0 }
+  view
+}

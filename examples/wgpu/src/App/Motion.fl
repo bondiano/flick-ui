@@ -1,0 +1,171 @@
+/// Offscreen input replay. The pointer is visible only in the recording.
+module App.Motion exposing (record)
+
+import App.Glow as Glow
+import Bytes
+import Host
+import Int
+import List
+import Platform
+import Ui.Host as Ui
+import Ui.Node as N
+import Ui.Shader as S
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Layout exposing (Frame, Paint(..), Item)
+import Ui.Wgpu.Motion as Motion
+import Ui.Wgpu.Style as Style
+
+type alias Stop = (Int, (Int, Int))
+
+/// Two isolated drops show the reflections. Then click in place and on the move.
+path : List Stop
+let path = [
+  (12, (106, 125)),
+  (42, (56, 60)),
+  (48, (56, 60)),
+  (60, (66, 59)),
+  (70, (66, 59)),
+  (108, (151, 68)),
+  (118, (151, 68)),
+  (164, (85, 47)),
+  (194, (85, 47)),
+  (244, (169, 44)),
+  (262, (184, 60)),
+  (284, (155, 71)),
+  (288, (155, 71)),
+  (298, (85, 47)),
+  (308, (114, 71)),
+  (318, (152, 46)),
+  (354, (89, 75)),
+  (376, (106, 125)),
+]
+
+pointer : Int -> List Stop -> (Int, Int)
+let rec pointer i stops =
+  match stops with
+  | [(start, (x, y)), (stop, (u, v)), ...rest] ->
+    if i > stop then
+      pointer i (List.append [(stop, (u, v))] rest)
+    else
+      let n = stop - start
+      let t = Int.max 0 (i - start)
+      let ease = t * t * (3 * n - 2 * t)
+      let distance = fun d -> d * ease / (n * n * n)
+      (x + distance (u - x), y + distance (v - y))
+  | [(_, pos)] -> pos
+  | [] -> (106, 125)
+
+/// The same pixel grid as the button label.
+cursor : (Int, Int) -> List Item
+let cursor (x, y) =
+  let strip = fun i (offset, width) ->
+    let bounds = { x = x + offset; y = y + i; width; height = 1 }
+    let clip = { x = 0; y = 0; width = 240; height = 120 }
+    let black = { bounds; clip; paint = Fill (Style.rgb 6 5 18) }
+    if width <= 2 then
+      [black]
+    else
+      [
+        black,
+        {
+          bounds = { ...bounds; x = bounds.x + 1; width = width - 2 }
+          clip
+          paint = Fill (Style.rgb 249 250 255)
+        },
+      ]
+  let rows = [
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (0, 5),
+    (0, 6),
+    (0, 7),
+    (0, 8),
+    (0, 9),
+    (0, 10),
+    (0, 7),
+    (0, 3),
+    (0, 2),
+    (0, 1),
+  ]
+  let stem = [(3, 4), (4, 4), (4, 4), (5, 4), (5, 4), (6, 2)]
+  List.concat (List.map_indexed strip rows)
+    ++ List.concat (List.map_indexed (fun i -> strip (i + 10)) stem)
+
+sequence : Ui.MountedRoot Bool Unit Unit ->{State} List Frame
+let sequence root =
+  let step = fun (tracks, frame, frames) i ->
+    let pos = pointer i path
+    let (x, y) = pos
+    let dt = i * 1000 / 48 - (i - 1) * 1000 / 48
+    let next = Motion.advance dt (Some pos) frame tracks
+    let pressed = List.contains i [60, 108, 168, 176, 184, 192, 288, 298, 308, 318]
+    let effects = if pressed then Motion.press pos frame next else next
+    let committed =
+      if pressed || i == 376 then
+        Input.click root frame.hits x y
+        Gpu.frame Glow.config root
+      else
+        frame
+    let sample = Motion.sample effects committed
+    let image = { ...sample; items = sample.items ++ cursor pos }
+    (effects, committed, List.append [image] frames)
+  let initial = (Motion.idle, Gpu.frame Glow.config root, [])
+  let (_, _, frames) = List.fold_left step initial (List.initialize 384 identity)
+  List.reverse frames
+
+/// Isolate the wave field from the pointer, focus and label changes.
+water_probes : Frame -> List Frame
+let water_probes frame =
+  let press = fun x -> Motion.press (x, 60) frame
+  let after = Motion.advance _ None frame
+  let edge = press 61 Motion.idle
+  let left = press 60 Motion.idle
+  let pair = fun delay -> left |> after delay |> press 80 |> after 72
+  let states = [
+    after 109 edge,
+    after 225 edge,
+    Motion.idle,
+    after 72 left,
+    after 148 left,
+    pair 0,
+    pair 76,
+  ]
+  List.map (Motion.sample _ frame) states
+
+/// Neutral lighting preserves the red/green ordering of each stripe. Only
+/// displaced sampling can move its boundary or put white ink in a gap.
+stripes : S.Color
+let stripes =
+  let bands = S.cos (S.mul (S.scalar 62) S.x)
+  S.mix (S.rgb 220 0 0) (S.rgb 0 220 0) (S.mul (S.scalar 20) bands)
+
+refraction_probes : Gpu.Config ->{Alloc, State} List Frame
+let refraction_probes config =
+  let action =
+    N.button [N.on_click ()] [N.text "HHHHHHHH"]
+    |> Gpu.style [
+      Style.height 44,
+      Style.shader "stripes",
+      Style.foreground (Style.rgb 255 255 255),
+      Style.ripple (Style.rgb 24 24 24),
+    ]
+  let view = N.stack [action] |> Gpu.style [Style.padding 50]
+  let root = Ui.mount { ...Glow.program; view = fun _ -> view }
+  let frame = Gpu.frame config root
+  let pressed = Motion.press (97, 72) frame Motion.idle
+  let sample = fun ms -> Motion.sample (Motion.advance ms None frame pressed) frame
+  Ui.close root
+  [frame, sample 180, sample Motion.ripple_ms]
+
+record : Unit ->{Host.Console, IO, Async, Alloc, State; AppError} Unit
+let record () =
+  let config = { ...Glow.config; shaders = Glow.config.shaders ++ [Gpu.shader "stripes" stripes] }
+  let root = Ui.mount Glow.program
+  let probes = water_probes (Gpu.frame Glow.config root)
+  let frames = probes ++ refraction_probes config ++ sequence root
+  Ui.close root
+  let images = Gpu.capture config (720, 360) frames
+  List.each (fun image -> Platform.stdout_line (Bytes.encode_base64url image)) images

@@ -1,0 +1,40 @@
+module PickerTest
+
+import App.Picker as Picker exposing (Period(..))
+import Test exposing (expect, to)
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+
+suite "time of day" {
+  test "the three buttons dispatch live events, replay and stop on close" {
+    let root = Host.mount Picker.program
+    let click = Input.click root (Gpu.frame Picker.config root).hits _ 181
+    expect (Host.texts root) |> to.equal ["☀ DAY", "◒ DUSK", "☾ NIGHT"]
+    expect (Host.model root) |> to.equal Dusk
+    expect (Log.length (Host.log root)) |> to.equal 0
+    click 60
+    expect (Host.model root) |> to.equal Day
+    click 160
+    expect (Host.model root) |> to.equal Dusk
+    click 260
+    expect (Host.model root) |> to.equal Night
+    let history = Host.log root
+    expect (Log.length history) |> to.equal 3
+    expect (Log.replay Picker.program.update Picker.program.init history) |> to.equal (Night, [])
+    let stale = (Gpu.frame Picker.config root).hits
+    Host.close root
+    Input.click root stale 60 181
+    expect (Host.model root) |> to.equal Night
+    expect (Log.length (Host.log root)) |> to.equal 3
+    expect (Host.stats root).live_bindings |> to.equal 0
+  }
+
+  test "keyboard navigation wraps in both directions" {
+    let periods = [Day, Dusk, Night]
+    expect (List.map Picker.next periods) |> to.equal [Dusk, Night, Day]
+    expect (List.map Picker.previous periods) |> to.equal [Night, Day, Dusk]
+    expect (List.map Picker.index periods) |> to.equal [0, 1, 2]
+  }
+}

@@ -1,0 +1,112 @@
+/// Pixel Bay only describes the artwork. Layout, controls and text are host-owned.
+module App.Shader exposing (bay)
+
+bay : String
+let bay = """
+fn rgb(hex: u32) -> vec3f {
+  return vec3f((vec3u(hex) >> vec3u(16, 8, 0)) & vec3u(255)) / 255.0;
+}
+
+fn tint(t: u32, day: u32, dusk: u32, night: u32) -> vec3f {
+  return rgb(vec3u(day, dusk, night)[t]);
+}
+
+fn noise(p: vec2f) -> f32 {
+  let a = fract(p * vec2f(0.1031, 0.11369));
+  let b = a + dot(a, a.yx + 19.19);
+  return fract((b.x + b.y) * b.x);
+}
+
+fn cloud(p: vec2f, size: f32) -> bool {
+  let x = p.x / size;
+  let h = (1.0 - x*x) * (0.17 + 0.07 * sin(7*x) + 0.04 * cos(15*x));
+  return abs(x) < 1 && p.y <= 0 && -p.y < ceil(h * size);
+}
+
+fn sky(p: vec2f, t: u32, sun: vec2f) -> vec3f {
+  let top = tint(t, 0x459adb, 0x5d539a, 0x111638);
+  let mid = tint(t, 0x81d6ed, 0xf68483, 0x323574);
+  let low = tint(t, 0xfff8d3, 0xffd783, 0x8c79b5);
+  let y = floor(p.y / 3) * 3.0;
+  var c = mix(mix(top, mid, min(1.0, y/49)), low, smoothstep(44, 94, y));
+  let d = distance(p, sun);
+  let glow = tint(t, 0xfff6bd, 0xffbd62, 0x889bf0);
+  c = mix(c, glow, 0.42 * max(0.0, 1.0 - floor(d / 5) / 12));
+  if (t == 2u && noise(p) > 0.994) { c = rgb(0xb7d9ff); }
+  if (t != 2u && d < 22) { c = rgb(0xfff9c0); }
+  if (t == 2u && d < 16 && distance(p, sun + vec2f(7,-5)) > 14) { c = rgb(0xfff6cd); }
+  if (cloud(p-vec2f(24,30), 51) || cloud(p-vec2f(96,44), 27) ||
+      cloud(p-vec2f(286,45), 58) || cloud(p-vec2f(260,61), 31) ||
+      cloud(p-vec2f(165,24), 22) || cloud(p-vec2f(0,68), 49)) {
+    c = mix(c, tint(t, 0xfffdf4, 0xffc696, 0x6462a0), 0.83);
+  }
+  return c;
+}
+
+fn pine(p: vec2f, height: f32) -> bool {
+  let h = p.y / height;
+  let radius = height * (0.24*h - 0.08*floor(h*4)/4 + 0.08*fract(h*4));
+  return h >= 0 && h < 1 && abs(p.x) <= radius;
+}
+
+fn gull(p: vec2f) -> bool {
+  return abs(p.x) <= 4 && p.y == floor((4-abs(p.x))*0.5);
+}
+
+fn bay(p: vec2f, t: u32) -> vec3f {
+  let sun = vec2f(213, vec3f(36, 68, 34)[t]);
+  let x = p.x;
+  let y = p.y;
+  var c = sky(p, t, sun);
+  let ink = tint(t, 0x194158, 0x30274b, 0x12152e);
+  // Distant ridges run down to the sea on either side of the light.
+  let edge = abs(x - sun.x);
+  let ridge = 6*sin(x*0.08) + 2*sin(x*0.21) + noise(p.xx)*2;
+  if (y > 90 - edge*0.22 + ridge) { c = tint(t, 0x7bacbc, 0xcb6d7f, 0x49477d); }
+  if (y > 98 - edge*0.18 - ridge) { c = tint(t, 0x41819c, 0x87537a, 0x2d3062); }
+  if (y > 104 - edge*0.14 + 4*sin(x*0.11) - noise(p.xx)*4) {
+    c = tint(t, 0x30617b, 0x523d67, 0x21254a);
+  }
+  if (y >= 101) {
+    let v = (y-101)/60;
+    let r = noise(vec2f(floor(x/7 + 9*noise(p.yy)),y));
+    let water = tint(t, 0x4abec9, 0xf79988, 0x635e99);
+    c = mix(water, tint(t, 0x126292, 0x473e78, 0x162043), v + r*0.15);
+    if (r > 0.85) { c += vec3f(0.08); }
+    if (edge < 6 + r*24 - v*11 && noise(p.yy) > 0.24 + v*0.4) {
+      c = mix(c, tint(t, 0xfffcdc, 0xffef98, 0xc3defa), 1.0-v*0.65);
+    }
+  }
+  if (t != 2u && (gull(p-vec2f(131,36)) || gull(p-vec2f(145,42)) || gull(p-vec2f(152,31)))) { c = ink; }
+  // A little sailboat.
+  let boat = p - vec2f(266, 123);
+  if (boat.y >= 0 && boat.y < 3 && abs(boat.x) <= 10-boat.y) { c = ink; }
+  if (boat.x == 0 && boat.y >= -19 && boat.y < 0) { c = ink; }
+  if (boat.y <= -2 && abs(boat.x) > 1 && abs(boat.x) < 9 + boat.y * select(0.44, 0.6, boat.x < 0)) {
+    c = select(tint(t, 0xfff8d3, 0xffdca4, 0x9294c9), ink, boat.x < 0);
+  }
+  // Cliff, pines and the lighthouse on the near shore.
+  let cliff = 99 + max(x-76, 0.0)*0.46 + 2*sin(x*0.21);
+  if (y >= cliff && x < 111 + 4*sin(y*0.52) + (y-125)*0.46) { c = ink; }
+  if (pine(p-vec2f(12,48), 61) || pine(p-vec2f(32,66), 47) ||
+      pine(p-vec2f(46,84), 28) || pine(p-vec2f(92,88), 31)) { c = ink; }
+  let a = abs(x-66);
+  if (y >= 58 && y < 102 && a <= 6 + floor((y-58)/11)) {
+    c = select(tint(t, 0xfff3d9, 0xffdba9, 0x8d8ba3), rgb(0xe65342), i32(y/9)%2 == 1);
+    if (x < 65) { c *= 0.68; }
+    if (a <= 1 && (i32(y)%14 < 4 || y >= 97)) { c = ink; }
+  }
+  if ((a < 10 && y >= 56 && y <= 59) || (a < 7 && y >= 46 && y < 56) ||
+      (a <= (y-39)*1.1 && y >= 39 && y <= 46) || (a == 0 && y >= 35 && y < 40)) { c = ink; }
+  if (a < 5 && y >= 48 && y <= 54) { c = rgb(0xffec94); }
+  if ((a == 9 && y >= 52 && y <= 56) || (a <= 9 && y == 52 && a >= 7)) { c = ink; }
+  if (t != 0u && x > 72 && abs(y-51) < 2 + (x-72)*0.10) {
+    c = mix(c, rgb(0xffeb9f), max(0.0, 0.38 - (x-72)*0.004));
+  }
+  return c;
+}
+
+fn shade(uv: vec2f, value: f32) -> vec3f {
+  return bay(floor(uv * vec2f(320, 160)), u32(value));
+}
+"""

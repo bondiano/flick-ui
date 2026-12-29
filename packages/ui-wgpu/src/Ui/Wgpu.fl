@@ -1,0 +1,255 @@
+/// A native VM host for ordinary Ui.Node programs and named fragment surfaces.
+module Ui.Wgpu exposing (
+  Config,
+  Brush,
+  defaults,
+  shader,
+  wgsl,
+  surface,
+  style,
+  frame,
+  capture,
+  run_root,
+  run,
+)
+
+import App
+import BigInt
+import Bytes
+import Duration
+import Effect
+import Float
+import Host as Native
+import Int
+import List
+import Result
+import Scope
+import Ui.Core exposing (Program)
+import Ui.Host as Host exposing (MountedRoot)
+import Ui.Node as N exposing (Attr, Node(..))
+import Ui.Shader as Shader
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Layout as Layout exposing (Frame)
+import Ui.Wgpu.Motion as Motion
+import Ui.Wgpu.Pipeline as Pipeline exposing (Brush, Config)
+import Ui.Wgpu.Render as Render
+import Vm.Graphics as G exposing (GraphicsError(..))
+import Vm.Input as Events
+import Vm.Window as Window
+
+defaults : Config
+let defaults = { title = "Flick UI"; width = 320; height = 200; shaders = [] }
+
+shader : String -> Shader.Color -> Brush
+let shader = Pipeline.shader
+
+wgsl : String -> String -> Brush
+let wgsl = Pipeline.wgsl
+
+/// The host resolves the name from its fixed registry. Views contain data only.
+surface : { name : String; height : Int; value : Int } -> Node msg
+let surface options =
+  N.element
+    N.Stack
+    [
+      { name = "data-surface"; value = options.name },
+      { name = "data-height"; value = Int.to_string options.height },
+      { name = "data-value"; value = Int.to_string options.value },
+    ]
+    []
+    []
+
+/// Optional presentation attributes on a normal element. Handlers and keys survive.
+style : List Attr -> Node msg -> Node msg
+let style attrs = fun
+  | Element el -> Element { ...el; attrs = List.append attrs el.attrs }
+  | Empty -> Empty
+  | Text value -> N.element N.Stack attrs [] [Text value]
+  | Fragment children -> N.element N.Stack attrs [] children
+  | Boundary owner children -> Boundary owner [N.element N.Stack attrs [] children]
+
+frame : Config -> MountedRoot model msg cmd ->{State} Frame
+let frame config root =
+  Layout.layout config.width config.height (Host.snapshot root) |> Layout.focus (Host.focused root)
+
+/// Read back RGBA8 using exactly the same pipeline and instance data as the window.
+capture : Config -> (Int, Int) -> List Frame ->{IO, Async; AppError} List Bytes.Bytes
+let capture config size frames =
+  try
+    scope {
+      let device = G.open_device G.defaults
+      let scene = Render.create device G.Rgba8Unorm config
+      List.map (Render.capture scene size) frames
+    }
+  with
+  | GraphicsError failure -> App.fail (show failure.reason ++ ": " ++ failure.message)
+
+type alias Screen = {
+  size : (Int, Int)
+  pointer : Option (Int, Int)
+  shift : Bool
+  content : Frame
+  revision : (Int, Int, Option Host.NodeId)
+  animation : Motion.State
+  last_tick : Float
+}
+
+paint : Window.Window^{s} -> Render.Scene c -> Screen ->{IO, Async; GraphicsError} Unit
+let paint window scene screen =
+  try
+    Window.with_frame window (fun target ->
+      Render.draw
+        scene
+        (G.FrameTarget target)
+        screen.size
+        (Motion.sample screen.animation screen.content)
+      Window.Present
+    )
+  with
+  | GraphicsError failure ->
+    match failure.reason with
+    | G.Timeout -> ()
+    | G.Outdated -> ()
+    | _ -> Fail.fail (GraphicsError failure)
+
+dispatch : MountedRoot model msg cmd -> Screen -> Events.Event ->{State} Unit
+let dispatch root screen event =
+  match event with
+  | Events.PointerDown "Left" ->
+    match screen.pointer with
+    | None -> ()
+    | Some (x, y) -> Input.click root screen.content.hits x y
+  | Events.KeyDown key false ->
+    let code = if screen.shift && key == "Tab" then "Shift+Tab" else key
+    Input.key root screen.content.hits code
+  | _ -> ()
+
+cursor : Config -> Screen -> Events.Event -> Screen
+let cursor config screen event =
+  match event with
+  | Events.PointerMove x y -> {
+    ...screen
+    pointer = Layout.local (config.width, config.height) screen.size (x, y)
+  }
+  | Events.Resized w h -> { ...screen; size = (w, h); pointer = None }
+  | Events.KeyDown "ShiftLeft" _ -> { ...screen; shift = true }
+  | Events.KeyDown "ShiftRight" _ -> { ...screen; shift = true }
+  | Events.KeyUp "ShiftLeft" -> { ...screen; shift = false }
+  | Events.KeyUp "ShiftRight" -> { ...screen; shift = false }
+  | Events.Overflow held ->
+    let shift = List.contains "ShiftLeft" held.keys || List.contains "ShiftRight" held.keys
+    { ...screen; shift; pointer = None }
+  | _ -> screen
+
+revision : MountedRoot model msg cmd ->{State} (Int, Int, Option Host.NodeId)
+let revision root =
+  let stats = Host.stats root
+  (stats.commits, stats.live_nodes, Host.focused root)
+
+/// A caller-owned root may have committed between native events.
+refresh : Config -> MountedRoot model msg cmd -> Screen ->{State} Screen
+let refresh config root screen =
+  let current = revision root
+  if current == screen.revision then
+    screen
+  else
+    { ...screen; revision = current; content = frame config root }
+
+/// Round absolute timestamps before subtraction. Frequent pointer events
+/// must not discard a fraction of a millisecond on every animation step.
+now : Unit ->{IO} Float
+let now () = Float.floor (BigInt.to_number (Native.raw_monotonic_time_nanos ()) / 1000000.0)
+
+/// Park indefinitely at rest. While animating, service input first and sleep
+/// only for the remainder of a frame when the window queue is empty.
+receive : Window.Window^{s} -> Screen ->{IO, Async; GraphicsError} Events.Event
+let receive window screen =
+  if Motion.active screen.animation then
+    match Events.poll window with
+    | Some event -> event
+    | None ->
+      let delay = 16.0 - (now () - screen.last_tick)
+      if delay > 0.0 then Effect.sleep (Result.with_default Duration.zero (Duration.millis delay))
+      Events.Redraw
+  else
+    Events.next window
+
+tick : Screen -> Screen ->{IO} Screen
+let tick previous screen =
+  let running = Motion.active previous.animation
+  if not running && screen.pointer == previous.pointer && screen.revision == previous.revision then
+    screen
+  else
+    let stamp = if running then now () else 0.0
+    let dt = if running then Int.truncate (stamp - previous.last_tick) else 0
+    let animation = Motion.advance dt screen.pointer screen.content previous.animation
+    let last_tick = if not running && Motion.active animation then now () else stamp
+    { ...screen; animation; last_tick }
+
+/// A click can commit a different tree. Resolve the ripple against the same
+/// geometry as the click, and carry the result by node ID into the new frame.
+press : Events.Event -> Screen -> Screen ->{IO} Screen
+let press event before after =
+  match (event, before.pointer) with
+  | (Events.PointerDown "Left", Some pos) ->
+    let animation = Motion.press pos before.content after.animation
+    if animation == after.animation then after else { ...after; animation; last_tick = now () }
+  | _ -> after
+
+loop :
+  Window.Window^{s} ->
+  Render.Scene c ->
+  MountedRoot model msg cmd ->
+  Screen ->{IO, Async, State; GraphicsError}
+  Unit
+let rec loop window scene root screen =
+  match receive window screen with
+  | Events.CloseRequested -> ()
+  | Events.KeyDown "Escape" _ -> ()
+  | event ->
+    let current = refresh scene.config root screen
+    let updated = cursor scene.config current event
+    if updated.pointer != current.pointer then
+      Input.hover root current.content.hits current.pointer updated.pointer
+    dispatch root current event
+    let next = press event current (tick screen (refresh scene.config root updated))
+    if event == Events.Redraw
+      || next.revision != screen.revision
+      || next.animation != screen.animation then
+      paint window scene next
+    loop window scene root next
+
+/// The caller owns an existing root, including its subscriptions and close.
+run_root : Config -> MountedRoot model msg cmd ->{IO, Async, State; AppError} Unit
+let run_root config root =
+  try
+    scope {
+      let device = G.open_device G.defaults
+      let window =
+        Window.open_window device {
+          ...Window.defaults
+          title = config.title
+          width = config.width * 4
+          height = config.height * 4
+        }
+      let scene = Render.create device (Window.surface_format window) config
+      let screen = {
+        size = (config.width * 4, config.height * 4)
+        pointer = None
+        shift = false
+        revision = revision root
+        content = frame config root
+        animation = Motion.idle
+        last_tick = 0.0
+      }
+      loop window scene root screen
+    }
+  with
+  | GraphicsError failure -> App.fail (show failure.reason ++ ": " ++ failure.message)
+
+run : Config -> Program model msg (Node msg) cmd ->{Alloc, State, IO, Async; AppError} Unit
+let run config program = scope {
+  let root = Host.mount program
+  Scope.defer (fun _ -> Host.close root)
+  run_root config root
+}

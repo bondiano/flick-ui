@@ -18,6 +18,22 @@ The [mobile notebook](targets/README.md) generates SwiftUI and Jetpack Compose f
 - **Desktop host & Flick Desk ([#1](https://github.com/bondiano/flick-ui/issues/1)–[#7](https://github.com/bondiano/flick-ui/issues/7))** — native VM runner and zgui renderer, Wasm plugin sample, 120 fps headless benchmark, and the Flick Desk reference application.
 - **Native mobile targets ([#15](https://github.com/bondiano/flick-ui/issues/15), [#16](https://github.com/bondiano/flick-ui/issues/16)):** generated SwiftUI and Jetpack Compose views wired to a native Flick core (messages in, versioned snapshots out).
 
+## Native wgpu renderer
+
+[Ui.Wgpu](./packages/ui-wgpu/README.md) runs ordinary `Ui.Node` programs on the desktop VM.
+It shares layout, hit testing and rendering across four examples. Use Flick 0.5.0
+with the native graphics runtime.
+
+```sh
+just wgpu --counter  # portable buttons, text and controlled input
+just wgpu --glow     # move the glow with the pointer and click rapidly to overlap ripples
+just wgpu --lab      # wave shader written in Flick with Ui.Shader
+just wgpu            # Pixel Bay and its hand-written WGSL landscape
+just wgpu-check      # strict checks and VM tests without a GPU
+just wgpu-preview    # check six GPU frames and save PNGs in examples/wgpu/dist/
+just wgpu-motion     # replay pointer moves and clicks as GIF and MP4
+```
+
 ## Drawing inside a desktop view
 
 **Planned in [#28](https://github.com/bondiano/flick-ui/issues/28).** `Gpu.surface` will let a Flick app draw with wgpu directly inside `ui {}`, alongside ordinary widgets in the same zgui window. This API sketch targets the native `client` and `dev` VM builds. The drawing helpers and sizing props are provisional.

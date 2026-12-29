@@ -1,0 +1,77 @@
+module ShaderTest
+
+import String
+import Test exposing (expect, to)
+import Ui.Shader as S
+
+black : S.Color
+let black = S.rgb 0 0 0
+
+white : S.Color
+let white = S.rgb 255 255 255
+
+suite "typed fragment shader" {
+  test "clamp channels and handle zero denominators before emitting WGSL" {
+    expect (S.compile (S.rgb (-9) 128 300))
+      |> to.equal "fn shade(uv: vec2f, value: f32) -> vec3f {\n  return (vec3f(0.0f, 128.0f, 255.0f) / 255.0f);\n}\n"
+    let source = S.compile (S.mix black white (S.fraction 7 0))
+    expect (String.contains "clamp(0.0f, 0.0f, 1.0f)" source) |> to.equal true
+    expect (String.contains "/ 0.0f" source) |> to.equal false
+  }
+
+  test "compose independent expressions while reusing the same sine" {
+    let a = S.sin (S.add S.x S.value)
+    let b = S.sin (S.sub S.y S.value)
+    let weight = S.mul (S.add a b) a
+    let source = S.compile (S.mix black white weight)
+    expect (String.contains "let s0 = uv.x + value;" source) |> to.equal true
+    expect (String.contains "let s2 = uv.y - value;" source) |> to.equal true
+    expect (String.contains "let s3 = sin(s2);" source) |> to.equal true
+    expect (String.contains "let s4 = s1 + s3;" source) |> to.equal true
+    expect (String.contains "let s5 = s4 * s1;" source) |> to.equal true
+    expect (List.length (String.split "sin(" source)) |> to.equal 3
+  }
+
+  test "only style inputs select the extended signature" {
+    let compile = fun weight -> S.compile (S.mix black white weight)
+    let style = "fn shade(uv: vec2f, value: f32, time: f32, hover: f32, perimeter: f32) -> vec3f"
+    expect (String.starts_with style (compile S.time)) |> to.equal true
+    expect (String.starts_with style (compile S.hover)) |> to.equal true
+    expect (String.starts_with style (compile S.perimeter)) |> to.equal true
+    let plain = compile (S.cos (S.add S.value S.x))
+    expect (String.starts_with "fn shade(uv: vec2f, value: f32) -> vec3f" plain) |> to.equal true
+  }
+
+  test "a moving border uses its own time, perimeter and hover weight" {
+    let light = S.cos (S.sub S.perimeter S.time)
+    let source = S.compile (S.mix black white (S.mul light S.hover))
+    expect (String.starts_with S.style_signature source) |> to.equal true
+    expect (String.contains "let s0 = perimeter - time;" source) |> to.equal true
+    expect (String.contains "let s1 = cos(s0);" source) |> to.equal true
+    expect (String.contains "let s2 = s1 * hover;" source) |> to.equal true
+  }
+
+  test "a cursor light and a click wave are independent fragment inputs" {
+    let source = S.compile (S.mix black white (S.add (S.mul S.hover S.proximity) S.wave))
+    expect (String.starts_with S.interaction_signature source) |> to.equal true
+    expect (String.contains "let s0 = hover * proximity;" source) |> to.equal true
+    expect (String.contains "let s1 = s0 + wave;" source) |> to.equal true
+  }
+
+  test "repeated squaring emits one multiplication per level" {
+    let square = fun a _ -> S.mul a a
+    let weight = List.fold_left square S.x (List.repeat 20 ())
+    let source = S.compile (S.mix black white weight)
+    expect (List.length (String.split " * " source)) |> to.equal 21
+    expect (String.contains "let s19 = s18 * s18;" source) |> to.equal true
+  }
+
+  test "circle masks compare surface-local distance to the radius" {
+    let half = S.fraction 1 2
+    let mask = S.circle half half S.value
+    let source = S.compile (S.mix black white mask)
+    expect (String.contains "vec2f((1.0f / 2.0f), (1.0f / 2.0f))" source) |> to.equal true
+    expect (String.contains "distance(uv, s0)" source) |> to.equal true
+    expect (String.contains "step(s1, value)" source) |> to.equal true
+  }
+}

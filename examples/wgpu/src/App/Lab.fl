@@ -1,0 +1,62 @@
+/// A shader built entirely from Flick expressions. Frequency changes per frame.
+module App.Lab exposing (config, program)
+
+import Int
+import Ui.Core exposing (Program, stay)
+import Ui.Node exposing (Node, stack, row, button, on_click, text)
+import Ui.Shader as S
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Style as Style
+
+wave : S.Scalar -> S.Scalar
+let wave phase =
+  let angle = S.add phase (S.mul S.x (S.mul S.value (S.scalar 6)))
+  S.add (S.fraction 1 2) (S.mul (S.fraction 1 5) (S.sin angle))
+
+band : S.Scalar -> S.Scalar
+let band phase =
+  let distance = S.sub S.y (wave phase)
+  S.sub (S.scalar 1) (S.mul (S.scalar 70) (S.mul distance distance))
+
+art : S.Color
+let art =
+  let sky = S.mix (S.rgb 26 24 61) (S.rgb 87 49 139) S.x
+  let back = S.mix sky (S.rgb 172 110 255) (band (S.scalar 2))
+  let front = S.mix back (S.rgb 77 236 210) (band (S.scalar 0))
+  S.mix front (S.rgb 255 225 145) (band (S.scalar 4))
+
+config : Gpu.Config
+let config = {
+  ...Gpu.defaults
+  title = "Flick • Wave Lab"
+  shaders = [Gpu.shader "waves" art]
+}
+
+type Msg = Adjust Int | Reset
+
+view : Int -> Node Msg
+let view frequency =
+  stack [
+    row [
+      text "WAVE LAB" |> Gpu.style [Style.foreground (Style.rgb 77 236 210)],
+      text ("FREQ " ++ show frequency) |> Gpu.style [Style.center],
+    ],
+    Gpu.surface { name = "waves"; height = 112; value = frequency },
+    row [
+      button [on_click (Adjust (-1))] [text "-"],
+      button [on_click Reset] [text "RESET"],
+      button [on_click (Adjust 1)] [text "+"],
+    ],
+  ]
+  |> Gpu.style [Style.padding 12, Style.gap 10]
+
+program : Program Int Msg (Node Msg) Unit
+let program = {
+  name = "Waves"
+  init = 3
+  update = fun n msg ->
+    match msg with
+    | Adjust delta -> stay (Int.max 1 (Int.min 9 (n + delta)))
+    | Reset -> stay 3
+  view
+}

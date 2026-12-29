@@ -1,0 +1,27 @@
+module GlowTest
+
+import App.Glow as Glow
+import Test exposing (expect, to)
+import Ui.Host as Ui
+import Ui.Log as Log
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Motion as Motion
+
+suite "styled button" {
+  test "the halo is decorative and the styled face still accepts normal activation" {
+    let root = Ui.mount Glow.program
+    let frame = Gpu.frame Glow.config root
+    let enter = Motion.advance 0 (Some (120, 60)) frame Motion.idle
+    expect (Motion.active enter) |> to.equal true
+    Input.click root frame.hits 120 34
+    expect (Log.length (Ui.log root)) |> to.equal 0
+    expect (Ui.texts root) |> to.equal ["✦ ЗАПУСК"]
+    Input.click root frame.hits 120 60
+    expect (Ui.texts root) |> to.equal ["✓ ГОТОВО"]
+    Input.key root (Gpu.frame Glow.config root).hits "Enter"
+    expect (Ui.texts root) |> to.equal ["✦ ЗАПУСК"]
+    expect (Log.length (Ui.log root)) |> to.equal 2
+    Ui.close root
+  }
+}

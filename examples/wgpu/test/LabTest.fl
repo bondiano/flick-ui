@@ -1,0 +1,22 @@
+module LabTest
+
+import App.Lab as Lab
+import Test exposing (expect, to)
+import Ui.Host as Host
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+
+suite "shader controls" {
+  test "the nested buttons change the parameter and the text together" {
+    let root = Host.mount Lab.program
+    let click = Input.click root (Gpu.frame Lab.config root).hits _ 170
+    expect (Host.model root) |> to.equal 3
+    click 265
+    expect (Host.texts root) |> to.equal ["WAVE LAB", "FREQ 4", "-", "RESET", "+"]
+    click 160
+    expect (Host.model root) |> to.equal 3
+    click 60
+    expect (Host.model root) |> to.equal 2
+    Host.close root
+  }
+}

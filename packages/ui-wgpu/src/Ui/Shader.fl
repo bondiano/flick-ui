@@ -1,0 +1,205 @@
+/// Pure fragment expressions over local coordinates, values and style inputs.
+/// Only this module can introduce WGSL tokens into expressions.
+module Ui.Shader exposing (
+  Scalar,
+  Color,
+  x,
+  y,
+  value,
+  time,
+  hover,
+  perimeter,
+  proximity,
+  wave,
+  scalar,
+  fraction,
+  rgb,
+  add,
+  sub,
+  mul,
+  sin,
+  cos,
+  clamp01,
+  mix,
+  circle,
+  style_signature,
+  interaction_signature,
+  compile,
+)
+
+import HashMap
+import Int
+import List
+import Option
+import String
+
+type alias Step = { name : String; op : String; args : List String }
+type alias Expr = { steps : List Step; result : String }
+
+opaque type Scalar = Scalar Expr
+opaque type Color = Color Expr
+
+atom : String -> Expr
+let atom result = { steps = []; result }
+
+/// Keep a topological list of local variables instead of expanding a reused
+/// expression twice. Names are assigned by first use, independent of map order.
+bind : List Step -> String -> List String -> (List Step, String)
+let bind steps op args =
+  match List.find (fun item -> item.op == op && item.args == args) steps with
+  | Some item -> (steps, item.name)
+  | None ->
+    let name = "s" ++ Int.to_string (List.length steps)
+    (List.append steps [{ name; op; args }], name)
+
+/// Incoming operands have their own local names. Remap references to the
+/// merged list before comparing steps so unrelated s0 definitions stay distinct.
+merge : List Step -> Expr -> (List Step, String)
+let merge prior expr =
+  if List.is_empty prior || prior == expr.steps then
+    (expr.steps, expr.result)
+  else
+    let rename = fun names ref -> Option.with_default ref (HashMap.get ref names)
+    let insert = fun (steps, names) item ->
+      let (updated, name) = bind steps item.op (List.map (rename names) item.args)
+      (updated, HashMap.insert item.name name names)
+    let (steps, names) = List.fold_left insert (prior, HashMap.empty) expr.steps
+    (steps, rename names expr.result)
+
+apply : String -> List Expr -> Expr
+let apply op operands =
+  let (prior, args) = List.map_accum [] merge operands
+  let (steps, result) = bind prior op args
+  { steps; result }
+
+number : Scalar -> Expr
+let number = fun
+  | Scalar expr -> expr
+
+color : Color -> Expr
+let color = fun
+  | Color expr -> expr
+
+/// Normalized horizontal coordinate, left to right.
+x : Scalar
+let x = Scalar (atom "uv.x")
+
+/// Normalized vertical coordinate, top to bottom.
+y : Scalar
+let y = Scalar (atom "uv.y")
+
+/// The current value supplied by the view, without recompiling the shader.
+value : Scalar
+let value = Scalar (atom "value")
+
+/// Animation time in seconds, supplied by the renderer.
+time : Scalar
+let time = Scalar (atom "time")
+
+/// Hover transition from zero at rest to one while hovered.
+hover : Scalar
+let hover = Scalar (atom "hover")
+
+/// Normalized clockwise position along the component's outline.
+perimeter : Scalar
+let perimeter = Scalar (atom "perimeter")
+
+/// Local falloff around the current pointer, zero outside a pointer glow.
+proximity : Scalar
+let proximity = Scalar (atom "proximity")
+
+/// Crest intensity in 0–1 after interference between direct and reflected waves.
+wave : Scalar
+let wave = Scalar (atom "wave")
+
+literal : Int -> String
+let literal n = Int.to_string n ++ ".0f"
+
+scalar : Int -> Scalar
+let scalar n = Scalar (atom (literal n))
+
+/// A zero denominator yields zero, including for a constant expression.
+fraction : Int -> Int -> Scalar
+let fraction n d =
+  if d == 0 then scalar 0 else Scalar (atom ("(" ++ literal n ++ " / " ++ literal d ++ ")"))
+
+/// Each channel is an sRGB byte, clamped to 0 through 255.
+rgb : Int -> Int -> Int -> Color
+let rgb r g b =
+  let channel = fun n -> literal (Int.max 0 (Int.min 255 n))
+  let channels = String.join ", " (List.map channel [r, g, b])
+  Color (atom ("(vec3f(" ++ channels ++ ") / 255.0f)"))
+
+binary : String -> Scalar -> Scalar -> Scalar
+let binary op a b = Scalar (apply op [number a, number b])
+
+add : Scalar -> Scalar -> Scalar
+let add = binary "+"
+
+sub : Scalar -> Scalar -> Scalar
+let sub = binary "-"
+
+mul : Scalar -> Scalar -> Scalar
+let mul = binary "*"
+
+/// Sine of an angle in radians.
+sin : Scalar -> Scalar
+let sin a = Scalar (apply "sin" [number a])
+
+/// Cosine of an angle in radians.
+cos : Scalar -> Scalar
+let cos a = Scalar (apply "cos" [number a])
+
+clamp01 : Scalar -> Scalar
+let clamp01 a = Scalar (apply "clamp" [number a, atom "0.0f", atom "1.0f"])
+
+/// Interpolate in sRGB. Weights below zero or above one select an endpoint.
+mix : Color -> Color -> Scalar -> Color
+let mix a b weight = Color (apply "mix" [color a, color b, number (clamp01 weight)])
+
+/// A mask in normalized UV space. Points on the circumference count as inside.
+circle : Scalar -> Scalar -> Scalar -> Scalar
+let circle cx cy radius =
+  let center = apply "vec2f" [number cx, number cy]
+  let distance = apply "distance" [atom "uv", center]
+  Scalar (apply "step" [distance, number radius])
+
+line : Step -> String
+let line step =
+  let rhs =
+    if List.contains step.op ["+", "-", "*"] then
+      String.join (" " ++ step.op ++ " ") step.args
+    else
+      step.op ++ "(" ++ String.join ", " step.args ++ ")"
+  "  let " ++ step.name ++ " = " ++ rhs ++ ";\n"
+
+/// The extended entry point shared with the style renderer.
+style_signature : String
+let style_signature =
+  "fn shade(uv: vec2f, value: f32, time: f32, hover: f32, perimeter: f32) -> vec3f"
+
+interaction_signature : String
+let interaction_signature =
+  "fn shade(uv: vec2f, value: f32, time: f32, hover: f32, perimeter: f32, proximity: f32, wave: f32) -> vec3f"
+
+/// Every scalar used by a color appears as an operand of a step.
+uses_input : List String -> Step -> Bool
+let uses_input names step = List.any (List.contains _ names) step.args
+
+/// Keep the two-argument entry point for expressions without style inputs.
+compile : Color -> String
+let compile shader =
+  let expr = color shader
+  let signature =
+    if List.any (uses_input ["proximity", "wave"]) expr.steps then
+      interaction_signature
+    else if List.any (uses_input ["time", "hover", "perimeter"]) expr.steps then
+      style_signature
+    else
+      "fn shade(uv: vec2f, value: f32) -> vec3f"
+  signature
+    ++ " {\n"
+    ++ String.join "" (List.map line expr.steps)
+    ++ "  return "
+    ++ expr.result
+    ++ ";\n}\n"

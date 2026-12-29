@@ -1,0 +1,162 @@
+/// Fixed-size instances reference a variable number of waves in a frame texture.
+module Ui.Wgpu.Batch exposing (encode, stride, attributes, Waves, invalid)
+
+import Bytes
+import Int
+import List
+import String
+import Ui.Wgpu.Font as Font
+import Ui.Host exposing (NodeId)
+import Ui.Wgpu.Layout exposing (Item, Lens, Material, Paint(..), Rect, Ripple)
+import Ui.Wgpu.Motion as Motion
+import Ui.Wgpu.Pipeline as Pipeline exposing (Config)
+import Vm.Graphics as G exposing (GraphicsError(..))
+
+stride : Int
+let stride = 56
+
+attributes : List G.VertexAttribute
+let attributes =
+  List.initialize (stride / 4) (fun i -> {
+    format = if i == 6 then G.Sint32 else G.Uint32
+    offset = i * 4
+    shader_location = i
+  })
+
+invalid : String ->{; GraphicsError} a
+let invalid message = Fail.fail (GraphicsError { reason = G.Invalid; message })
+
+pair : Int -> Int -> List Int
+let pair x y = [x % 256, x / 256, y % 256, y / 256]
+
+word : Int -> List Int
+let word n = pair (Int.bit_and n 65535) (Int.shift_right_unsigned n 16)
+
+rect : Rect -> List Int
+let rect box = pair box.x box.y ++ pair box.width box.height
+
+type alias Batch = { config : Config; screen : List Int; start : Int }
+
+/// Two RGBA8 texels per wave: the unclipped local origin and normalized age.
+type alias Waves = { width : Int; height : Int; bytes : Bytes.Bytes }
+type alias Table = { ranges : List (NodeId, Int); count : Int; rows : List (List Ripple) }
+
+/// Faces, borders and descendant labels share one set of waves, even when
+/// another styled component is drawn between the face and its text.
+reserve_range : Table -> NodeId -> List Ripple -> (Table, Int)
+let reserve_range table id ripples =
+  if List.is_empty ripples then
+    (table, 0)
+  else
+    match List.find (fun (owner, _) -> owner == id) table.ranges with
+    | Some (_, start) -> (table, start)
+    | None ->
+      let next = {
+        ranges = List.append [(id, table.count)] table.ranges
+        count = table.count + List.length ripples
+        rows = List.append [ripples] table.rows
+      }
+      (next, table.count)
+
+reserve : Table -> Item -> (Table, (Int, Item))
+let reserve table item =
+  let (next, start) =
+    match item.paint with
+    | Styled m -> reserve_range table m.id m.ripples
+    | Refracted _ _ lens -> reserve_range table lens.id lens.ripples
+    | Fill _ | Face _ | Label _ _ | Surface _ _ -> (table, 0)
+  (next, (start, item))
+
+wave_data : Table ->{; GraphicsError} Option Waves
+let wave_data table =
+  if table.count == 0 then
+    None
+  else
+    let columns = Int.min 512 table.count
+    let height = (table.count + columns - 1) / columns
+    let pad = (columns * height - table.count) * 8
+    let encode_wave = fun w -> pair w.x w.y ++ pair (w.age * 65535 / Motion.ripple_ms) 0
+    let data = List.flat_map encode_wave (List.concat (List.reverse table.rows))
+    match Bytes.from_list (data ++ List.repeat pad 0) with
+    | Ok bytes -> Some { width = columns * 2; height; bytes }
+    | Err _ -> invalid "Invalid ripple coordinates or age"
+
+/// 65535 is outside every valid local pixel index.
+interaction : Int -> Material -> List Int
+let interaction start m =
+  let pointer =
+    match m.pointer with
+    | None -> pair 65535 65535
+    | Some (x, y) -> pair x y
+  pointer ++ word start ++ word m.tint ++ word (List.length m.ripples)
+
+/// Layer 3 reuses the pointer and tint slots for glyph offset and lens size.
+/// Two extra pixels around each glyph cover the maximum optical shift.
+glyph_lens : Int -> Rect -> Lens -> List Int
+let glyph_lens start glyph lens =
+  if List.is_empty lens.ripples then
+    List.repeat 24 0
+  else
+    let box = lens.box
+    [lens.radius, 2, 0, 3]
+      ++ word 0
+      ++ pair (glyph.x - box.x) (glyph.y - box.y)
+      ++ word start
+      ++ pair box.width box.height
+      ++ word (List.length lens.ripples)
+
+quad : Batch -> Item -> Int -> (Int, Int) -> List Int
+let quad batch item color (mode, data) =
+  let style =
+    match item.paint with
+    | Styled m ->
+      [m.radius, m.glow, m.hover, if m.border then 2 else 1]
+        ++ word m.millis
+        ++ interaction batch.start m
+    | Refracted _ _ lens -> glyph_lens batch.start item.bounds lens
+    | Fill _ | Face _ | Label _ _ | Surface _ _ -> List.repeat 24 0
+  rect item.bounds
+    ++ rect item.clip
+    ++ word color
+    ++ word mode
+    ++ word data
+    ++ batch.screen
+    ++ style
+
+mode_of : Batch -> String ->{; GraphicsError} Int
+let mode_of batch name =
+  match Pipeline.slot batch.config name with
+  | Some slot -> slot + 3
+  | None -> invalid ("Unregistered wgpu surface: " ++ name)
+
+letters : Batch -> Item -> String -> Int -> List Int
+let letters batch item text color =
+  let available = (item.clip.x + item.clip.width - item.bounds.x + 11) / 12
+  let glyph = fun i char ->
+    let bounds = { ...item.bounds; x = item.bounds.x + 12 * i; width = 10 }
+    if char == " " then [] else quad batch { ...item; bounds } color (2, Font.mask char)
+  String.chars text |> List.take available |> List.map_indexed glyph |> List.concat
+
+pack : Batch -> Item ->{; GraphicsError} List Int
+let pack batch item =
+  match item.paint with
+  | Fill color -> quad batch item color (0, 0)
+  | Face color -> quad batch item color (1, 0)
+  | Label text color | Refracted text color _ -> letters batch item text color
+  | Surface name value -> quad batch item 0 (mode_of batch name, value)
+  | Styled m ->
+    let mode =
+      match m.name with
+      | None -> 0
+      | Some name -> mode_of batch name
+    quad batch item m.color (mode, 0)
+
+encode : Config -> (Int, Int) -> List Item ->{; GraphicsError} (Bytes.Bytes, Option Waves)
+let encode config (width, height) items =
+  let initial = { ranges = []; count = 0; rows = [] }
+  let (table, indexed) = List.map_accum initial reserve items
+  let screen = pair width height
+  let encode_item = fun (start, item) -> pack { config; screen; start } item
+  match Bytes.from_list (List.flat_map encode_item indexed) with
+  | Ok bytes -> (bytes, wave_data table)
+  | Err _ -> invalid "The frame exceeds the 16-bit coordinate range"

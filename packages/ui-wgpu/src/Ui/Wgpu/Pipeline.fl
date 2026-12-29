@@ -1,0 +1,303 @@
+/// Device-independent shader assembly. Names from the view only select registered slots.
+module Ui.Wgpu.Pipeline exposing (Config, Brush, shader, wgsl, source, slot, validate)
+
+import Int
+import List
+import String
+import Ui.Shader as Shader
+
+opaque type Brush = Brush String String
+
+type alias Config = { title : String; width : Int; height : Int; shaders : List Brush }
+
+shader : String -> Shader.Color -> Brush
+let shader name color = Brush name (Shader.compile color)
+
+/// Trusted host code can supply a hand-written fragment with the same signature.
+wgsl : String -> String -> Brush
+let wgsl = Brush
+
+name_of : Brush -> String
+let name_of = fun
+  | Brush name _ -> name
+
+slot : Config -> String -> Option Int
+let slot config name = List.find_index (fun brush -> name_of brush == name) config.shaders
+
+check_names : List String -> Option String
+let rec check_names = fun
+  | [] -> None
+  | [name, ...rest] ->
+    if name == "" || List.contains name rest then
+      Some ("Invalid or duplicate shader name: " ++ name)
+    else
+      check_names rest
+
+validate : Config -> Option String
+let validate config =
+  if config.width < 1 || config.width > 65535 || config.height < 1 || config.height > 65535 then
+    Some "Logical dimensions must be in 1..65535"
+  else
+    check_names (List.map name_of config.shaders)
+
+function_name : Int -> String
+let function_name i = "ui_shade_" ++ Int.to_string i
+
+function_source : Int -> Brush -> String
+let function_source i brush =
+  match brush with
+  | Brush _ code -> String.replace_all "fn shade(" ("fn " ++ function_name i ++ "(") code
+
+call : Int -> Brush -> String
+let call i brush =
+  let style = ", f32(v.millis) * 0.001, hover, perimeter"
+  let inputs =
+    match brush with
+    | Brush _ code ->
+      if String.starts_with Shader.interaction_signature code then
+        style ++ ", proximity, wave"
+      else if String.starts_with Shader.style_signature code then
+        style
+      else
+        ""
+  "    case "
+    ++ Int.to_string (i + 3)
+    ++ "u: { c = "
+    ++ function_name i
+    ++ "(brushUV, f32(v.data)"
+    ++ inputs
+    ++ "); }\n"
+
+vertex : String
+let vertex = """
+@group(0) @binding(0) var ui_waves: texture_2d<f32>;
+
+struct Vertex {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) extent: vec2f,
+  @location(2) @interpolate(flat) color: u32,
+  @location(3) @interpolate(flat) mode: u32,
+  @location(4) @interpolate(flat) data: i32,
+  @location(5) @interpolate(flat) style: u32,
+  @location(6) @interpolate(flat) millis: u32,
+  @location(7) @interpolate(flat) interaction: vec4u,
+}
+fn pair(n: u32) -> vec2f { return vec2f(f32(n & 65535u), f32(n >> 16u)); }
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32,
+      @location(0) origin: u32, @location(1) extent: u32,
+      @location(2) clip: u32, @location(3) limit: u32,
+      @location(4) color: u32, @location(5) mode: u32,
+      @location(6) data: i32, @location(7) screen: u32,
+      @location(8) style: u32, @location(9) millis: u32,
+      @location(10) pointer: u32, @location(11) first: u32,
+      @location(12) tint: u32, @location(13) count: u32) -> Vertex {
+  let corners = array(0u, 1u, 2u, 2u, 1u, 3u);
+  let corner = vec2f(f32(corners[i] & 1u), f32(corners[i] >> 1u));
+  let pad = f32((style >> 8u) & 255u);
+  let position = pair(origin) + corner * pair(extent) + (2.0 * corner - 1.0) * pad;
+  let p = clamp(position, pair(clip), pair(clip) + pair(limit));
+  let uv = (p - pair(origin)) / pair(extent);
+  let ratio = pair(screen) / canvas;
+  let ndc = (p * 2.0 - canvas) * min(ratio.x, ratio.y) / pair(screen);
+  return Vertex(vec4f(ndc.x, -ndc.y, 0, 1), uv, pair(extent), color, mode, data, style,
+                millis, vec4u(pointer, first, tint, count));
+}
+
+// Clockwise arc length from the top midpoint. Project to a straight edge or
+// a quarter circle before unfolding the other three quadrants.
+fn outline(p: vec2f, b: vec2f, r: f32) -> f32 {
+  let q = abs(p) - b;
+  let quarter = b.x + b.y + r * 1.57079633;
+  var d = select(abs(p.x), quarter - abs(p.y), q.x > q.y);
+  if (min(q.x, q.y) > 0.0) { d = b.x + r * atan2(q.x, q.y); }
+  if (p.y > 0.0) { d = 2.0 * quarter - d; }
+  if (p.x < 0.0) { d = 4.0 * quarter - d; }
+  return d / (4.0 * quarter);
+}
+
+fn rgb24(n: u32) -> vec3f {
+  return vec3f((vec3u(n) >> vec3u(16, 8, 0)) & vec3u(255)) / 255.0;
+}
+
+// Sum height and its analytic gradient for four paths. A continuous slope
+// keeps the fill and separately rasterized letters on the same optical ray.
+fn packet(x: vec4f, y: vec4f, travel: f32) -> vec3f {
+  let paths = sqrt(x * x + y * y);
+  let d = paths - travel;
+  let front = max(d, vec4f(0.0));
+  let phase = cos(d * 0.30);
+  let crest = phase * (0.45 + 0.55 * phase * phase);
+  let envelope = exp(-0.0036 * d * d - 0.09 * front * front);
+  let derivative = -0.30 * sin(d * 0.30) * (0.45 + 1.65 * phase * phase);
+  let radial = (derivative - crest * (0.0072 * d + 0.18 * front)) * envelope;
+  let gradient = radial / max(paths, vec4f(0.001));
+  return vec3f(dot(crest, envelope), dot(gradient, x), dot(gradient, y));
+}
+
+// Two horizontal and two vertical images of the click.
+fn sides(p: vec2f, a: vec2f, b: vec2f, travel: f32) -> vec3f {
+  let x = vec4f(a.x, b.x, p.x, p.x);
+  let y = vec4f(p.y, p.y, a.y, b.y);
+  return packet(x, y, travel);
+}
+
+fn ripple(pos: vec2f, size: vec2f, origin: vec2f, age: f32) -> vec3f {
+  // Measure both axes on the same scale. In an 800 ms lifetime the crest
+  // travels 110.4 units along a 140-unit long side, regardless of click point.
+  let scale = max(size.x, size.y) / 140.0;
+  let travel = age * 110.4;
+  let p = (pos - origin) / scale;
+  let span = 2.0 * size / scale;
+  let a = (pos + origin) / scale;
+  let b = a - span;
+  // Mirror the source once per side, then twice for opposite or adjacent sides.
+  let direct = 0.25 * packet(vec4f(p.x), vec4f(p.y), travel);
+  let once = sides(p, a, b, travel);
+  let twice = sides(p, p + span, p - span, travel);
+  let x = vec4f(a.x, b.x, a.x, b.x);
+  let y = vec4f(a.y, a.y, b.y, b.y);
+  let corners = packet(x, y, travel);
+  let reflected = 0.57 * once + 0.30 * (twice + corners);
+  return (direct + reflected) * (1.0 - smoothstep(0.40, 1.0, age));
+}
+
+// Superpose heights before lighting: a trough can cancel another click's crest.
+fn water_field(pos: vec2f, size: vec2f, first: u32, count: u32) -> vec3f {
+  if (count == 0u) { return vec3f(0.0); }
+  let columns = textureDimensions(ui_waves).x / 2u;
+  var field = vec3f(0.0);
+  for (var i = first; i < first + count; i++) {
+    let coord = vec2i(i32((i % columns) * 2u), i32(i / columns));
+    let bytes = round(textureLoad(ui_waves, coord, 0) * 255.0);
+    let origin = bytes.xz + bytes.yw * 256.0 + 0.5;
+    let age = textureLoad(ui_waves, coord + vec2i(1, 0), 0).xy;
+    field += ripple(pos, size, origin, dot(age, vec2f(1.0, 256.0)) / 257.0);
+  }
+  return field;
+}
+
+// Trace a vertical ray through the air/water interface to a shallow plane.
+// Soft-limit displacement to two logical pixels even when many crests meet.
+fn refraction(normal: vec3f) -> vec2f {
+  let ray = refract(vec3f(0.0, 0.0, -1.0), normal, 0.75);
+  let shift = ray.xy * (6.0 / -ray.z);
+  return shift * inverseSqrt(1.0 + 0.25 * dot(shift, shift));
+}
+
+fn glyph(mask: u32, pos: vec2f) -> f32 {
+  if (any(pos < vec2f(0.0)) || any(pos >= vec2f(10.0, 12.0))) { return 0.0; }
+  let cell = vec2u(pos * 0.5);
+  return f32((mask >> (cell.y * 5u + 4u - cell.x)) & 1u);
+}
+
+@fragment
+fn fs(v: Vertex) -> @location(0) vec4f {
+  var c = rgb24(v.color);
+  let localPos = v.uv * v.extent;
+  let p = floor(localPos);
+  let layer = v.style >> 24u;
+  let wetText = layer == 3u;
+  let size = select(v.extent, pair(v.interaction.z), wetText);
+  let pos = localPos + select(vec2f(0.0), pair(v.interaction.x), wetText);
+  let hover = smoothstep(0.0, 255.0, f32((v.style >> 16u) & 255u));
+  let halfSize = size * 0.5;
+  let radius = min(f32(v.style & 255u), min(halfSize.x, halfSize.y));
+  let local = pos - halfSize;
+  let straight = halfSize - radius;
+  let q = abs(local) - straight;
+  let sd = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+  let aa = max(fwidth(sd) * 0.5, 0.001);
+  let follows = v.interaction.x != 0xffffffffu;
+  // The halo extends beyond the face. Sample the nearest point of the rim
+  // there so a virtual source cannot light the halo before the wave arrives.
+  var samplePos = pos;
+  if (sd > 0.0) {
+    let outward = sign(local) * max(q, vec2f(0.0));
+    samplePos -= outward * (sd / (sd + radius));
+  }
+  let field = water_field(samplePos, size, v.interaction.y, v.interaction.w);
+  let height = field.x;
+  let slope = field.yz;
+  let normal = normalize(vec3f(-slope * 2.0, 1.0));
+  let wave = 1.0 - exp(-1.12 * max(height, 0.0));
+  var shift = vec2f(0.0);
+  if (v.interaction.w > 0u && (layer == 1u || wetText)) {
+    shift = refraction(normal) * smoothstep(0.0, 3.0, -sd);
+  }
+  let brushUV = v.uv + shift / v.extent;
+  var proximity = 0.0;
+  if (follows && (layer == 1u || layer == 2u)) {
+    let delta = pos + shift - (pair(v.interaction.x) + 0.5);
+    let spread = clamp(min(halfSize.x, halfSize.y) * 1.45, 16.0, 56.0);
+    proximity = exp(-dot(delta, delta) / (spread * spread));
+  }
+  let inkPos = localPos + shift;
+  let dx = dpdx(inkPos) * 0.25;
+  let dy = dpdy(inkPos) * 0.25;
+  var alpha = 1.0;
+  var perimeter = 0.0;
+  if (layer == 1u || layer == 2u) { perimeter = outline(local, straight, radius); }
+  switch v.mode {
+    case 1u: {
+      let edge = min(p, v.extent - 1.0 - p);
+      if (edge.x + edge.y < 2) { discard; }
+      if (p.y >= v.extent.y - 3) { c *= 0.62; }
+      if (p.y == 0) { c += vec3f(0.1); }
+    }
+    case 2u: {
+      let mask = u32(v.data);
+      if (wetText) {
+        // Cover subpixel strokes on both sides of the original glyph quad.
+        alpha = 0.25 * (glyph(mask, inkPos - dx - dy) + glyph(mask, inkPos + dx - dy)
+                      + glyph(mask, inkPos - dx + dy) + glyph(mask, inkPos + dx + dy));
+        alpha *= 1.0 - smoothstep(-aa, aa, sd);
+      } else {
+        alpha = glyph(mask, localPos);
+      }
+      if (alpha == 0.0) { discard; }
+    }
+"""
+
+fragment : String
+let fragment = """
+    default: {}
+  }
+  if (layer == 1u) {
+    if (v.interaction.w > 0u) {
+      let shine = pow(max(dot(normal, vec3f(-0.36, -0.48, 0.80)), 0.0), 16.0);
+      let trough = 1.0 - exp(1.5 * min(height, 0.0));
+      let tint = rgb24(v.interaction.z);
+      c = mix(c * (1.0 - 0.55 * trough), tint, wave * (0.35 + 0.58 * wave));
+      let glint = shine * smoothstep(0.0, 0.20, length(slope));
+      c = mix(c, 0.44 * tint + 0.56, 0.65 * glint);
+    }
+    alpha = 1.0 - smoothstep(-aa, aa, sd);
+  } else if (layer == 2u) {
+    let glow = f32((v.style >> 8u) & 255u);
+    let intensity = select(1.0, 0.1 + 1.25 * proximity, follows);
+    let width = mix(0.65, 1.45, hover * intensity);
+    let rim = 1.0 - smoothstep(width * 0.5 - aa, width * 0.5 + aa, abs(sd + width * 0.5));
+    let distanceToEdge = abs(sd) / max(glow, 1.0);
+    let halo = (0.50 * exp(-4.6 * distanceToEdge) + 0.35 * exp(-18.0 * distanceToEdge))
+               * (1.0 - smoothstep(0.65, 1.0, distanceToEdge));
+    let strength = select(0.0, hover * select(0.32, 1.0, sd >= 0.0), glow > 0.0);
+    alpha = min(1.0, max(rim, halo * strength * intensity));
+  }
+  if (srgb) { c = select(c/12.92, pow((c+0.055)/1.055, vec3f(2.4)), c > vec3f(0.04045)); }
+  return vec4f(c, alpha);
+}
+"""
+
+source : Config -> Bool -> String
+let source config srgb =
+  let canvas = "const canvas = vec2f(" ++ show config.width ++ ", " ++ show config.height ++ ");\n"
+  let encoding = if srgb then "const srgb = true;\n" else "const srgb = false;\n"
+  canvas
+    ++ encoding
+    ++ String.join "\n" (List.map_indexed function_source config.shaders)
+    ++ vertex
+    ++ String.join "" (List.map_indexed call config.shaders)
+    ++ fragment

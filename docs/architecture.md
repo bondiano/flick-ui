@@ -71,6 +71,18 @@ from their Flick types.
 | [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Planned |
 | [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | Planned |
 
+#### Native wgpu host
+
+[Ui.Wgpu](../packages/ui-wgpu/README.md) owns a VM window and renders ordinary
+`Ui.Node` programs. `Ui.Host.snapshot` exposes committed elements, stable IDs,
+binding IDs and ordered text without handler closures. Layout produces clipped
+draw commands and matching hit regions. A named surface selects a fragment from
+the window configuration. [Ui.Shader](../packages/ui-wgpu/src/Ui/Shader.fl)
+compiles typed Flick expressions to WGSL. The host tracks active ripples by
+committed node ID. Face, border and glyph instances read the same range of origins
+and ages from a frame texture. Refraction changes shader and glyph sampling while
+layout and input use the original geometry. The renderer is independent of the planned zgui integration.
+
 #### GPU surfaces on the desktop VM
 
 The native VM already exposes [`Vm.Graphics`](https://github.com/bondiano/flick-lang/blob/v0.5.0/docs/src/content/docs/reference/vm-graphics.md).

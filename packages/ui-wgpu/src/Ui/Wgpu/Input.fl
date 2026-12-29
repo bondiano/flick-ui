@@ -1,0 +1,179 @@
+/// Dispatch through the committed bindings in the same frame used for drawing.
+module Ui.Wgpu.Input exposing (click, hover, key, focusable)
+
+import Ui.Host as Host exposing (MountedRoot, NodeId, ViewElement, ViewNode(..))
+import Ui.Node exposing (DefaultAction(..), ElementKind(..), EventKind(..), EventSnapshot(..))
+import Ui.Wgpu.Layout as Layout exposing (Hit, attr)
+
+path : Hit -> List ViewElement
+let path target = List.append [target.element] target.ancestors
+
+enabled : ViewElement -> Bool
+let enabled el =
+  attr "disabled" el == None
+    && attr "aria-disabled" el != Some "true"
+    && attr "hidden" el == None
+    && attr "type" el != Some "hidden"
+
+control : ViewElement -> Bool
+let control el = List.contains el.tag [Button, Link, Input] || attr "tabindex" el != None
+
+/// Sequential focus follows the current tree order, including after keyed moves.
+focusable : Hit -> Bool
+let focusable target =
+  let el = target.element
+  let index = Option.with_default "0" (attr "tabindex" el)
+  control el && not (String.starts_with "-" index) && List.all enabled (path target)
+
+bubble :
+  MountedRoot model msg cmd ->
+  List ViewElement ->
+  EventKind ->
+  EventSnapshot ->{State}
+  DefaultAction
+let bubble root targets event snapshot =
+  match List.find (fun (tag, _) -> tag == event) (List.flat_map .events targets) with
+  | Some (_, id) -> Host.dispatch root id snapshot
+  | None -> AllowDefault
+
+current : MountedRoot model msg cmd -> List Hit ->{State} List ViewElement
+let current root hits =
+  let active = Host.focused root
+  match List.find (Some _.element.id == active) hits with
+  | Some item -> path item
+  | None -> []
+
+exclusive : List ViewElement -> List ViewElement -> List ViewElement
+let exclusive targets other = List.filter (fun el -> not (List.any (_.id == el.id) other)) targets
+
+under_pointer : List Hit -> Option (Int, Int) -> List ViewElement
+let under_pointer hits = fun
+  | None -> []
+  | Some (x, y) ->
+    match Layout.hit hits x y with
+    | Some target -> path target
+    | None -> []
+
+/// Crossing a child inside the same trigger must not dismiss its tooltip.
+hover :
+  MountedRoot model msg cmd -> List Hit -> Option (Int, Int) -> Option (Int, Int) ->{State} Unit
+let hover root hits previous next =
+  let before = under_pointer hits previous
+  let after = under_pointer hits next
+  ignore (bubble root (exclusive before after) PointerLeave LeaveEvent)
+  ignore (bubble root (exclusive after before) PointerEnter EnterEvent)
+
+move : MountedRoot model msg cmd -> List ViewElement -> List ViewElement ->{State} Unit
+let move root before after =
+  let target = Option.map .id (List.head after)
+  if Host.focused root != target && Host.set_focus root target then
+    ignore (bubble root (exclusive before after) FocusOut BlurEvent)
+    ignore (bubble root (exclusive after before) FocusIn FocusEvent)
+
+/// Moving focus can commit a different tree. Keep the original pointer target
+/// by identity, even if a different control now occupies those coordinates.
+find_path : NodeId -> List ViewElement -> List ViewNode -> List ViewElement
+let rec find_path id parents nodes =
+  match nodes with
+  | [] -> []
+  | [ViewText _ _, ...rest] -> find_path id parents rest
+  | [ViewBox el children, ...rest] ->
+    let route = List.append [el] parents
+    if el.id == id then
+      route
+    else
+      let nested = find_path id route children
+      if List.is_empty nested then find_path id parents rest else nested
+
+click : MountedRoot model msg cmd -> List Hit -> Int -> Int ->{State} Unit
+let click root hits x y =
+  let before = current root hits
+  match Layout.hit hits x y with
+  | None -> move root before []
+  | Some target ->
+    let route = path target
+    if List.all enabled route then
+      let revision = (Host.stats root).commits
+      move root before (List.drop_while (fun el -> not (control el)) route)
+      let latest =
+        if (Host.stats root).commits == revision then
+          route
+        else
+          find_path target.element.id [] (Host.snapshot root)
+      if List.all enabled latest then ignore (bubble root latest Click ClickEvent)
+
+tab : MountedRoot model msg cmd -> List Hit -> List ViewElement -> Bool ->{State} Unit
+let tab root hits before reverse =
+  let stops = List.filter focusable hits
+  let ordered = if reverse then List.reverse stops else stops
+  let active = Host.focused root
+  let next =
+    match List.drop_while (Some _.element.id != active) ordered with
+    | [_, item, ..._] -> Some item
+    | _ -> List.head ordered
+  move root before (Option.with_default [] (Option.map path next))
+
+/// Vm.Input supplies physical keys. Match the portable key names for shortcuts
+/// and support basic typing and backspace. The VM has no text composition events.
+key_name : String -> String
+let key_name code =
+  if code == "Space" then
+    " "
+  else if String.starts_with "Key" code && String.length code == 4 then
+    String.to_lower (String.take_right 1 code)
+  else if String.starts_with "Digit" code && String.length code == 6 then
+    String.take_right 1 code
+  else
+    code
+
+edit : MountedRoot model msg cmd -> List ViewElement -> ViewElement -> String ->{State} Unit
+let edit root route el name =
+  let value = Option.with_default "" (attr "value" el)
+  if name == "Enter" then
+    ignore (bubble root route Submit SubmitEvent)
+  else if attr "readonly" el == None then
+    let next =
+      if name == "Backspace" then
+        String.join "" (List.drop_right 1 (String.chars value))
+      else if String.length name == 1 then
+        value ++ name
+      else
+        value
+    if next != value then ignore (bubble root route InputChanged (InputEvent next))
+
+activate : MountedRoot model msg cmd -> List ViewElement -> String ->{State} Unit
+let activate root route name =
+  match route with
+  | [] -> ()
+  | [el, ..._] ->
+    if el.tag == Input then
+      edit root route el name
+    else if name == "Enter" || (name == " " && el.tag == Button) then
+      ignore (bubble root route Click ClickEvent)
+
+/// A shortcut may be handled by the nearest ancestor that recognizes it.
+allow_key : MountedRoot model msg cmd -> List ViewElement -> EventSnapshot ->{State} Bool
+let rec allow_key root route event =
+  match route with
+  | [] -> true
+  | [el, ...parents] ->
+    bubble root [el] KeyDown event == AllowDefault && allow_key root parents event
+
+/// A single root may own shortcuts even before the first Tab or pointer click.
+key : MountedRoot model msg cmd -> List Hit -> String ->{State} Unit
+let key root hits code =
+  let focused = current root hits
+  let route =
+    if List.is_empty focused then
+      match List.filter (List.is_empty _.ancestors) hits with
+      | [item] -> [item.element]
+      | _ -> []
+    else
+      focused
+  let name = key_name code
+  let allowed = List.all enabled route
+  if not allowed || allow_key root route (KeyEvent name) then
+    if name == "Tab" || name == "Shift+Tab" then
+      tab root hits focused (name == "Shift+Tab")
+    else if allowed then
+      activate root focused name
