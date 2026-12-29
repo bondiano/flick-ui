@@ -1,0 +1,77 @@
+/// One ordinary button. Only the renderer owns the animation clock.
+module App.Glow exposing (config, program)
+
+import Ui.Core exposing (Program, stay)
+import Ui.Node exposing (Node, button, on_click, row, stack, text)
+import Ui.Shader as S
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Style as Style
+
+square : S.Scalar -> S.Scalar
+let square x = S.mul x x
+
+half : S.Scalar
+let half = S.fraction 1 2
+
+backdrop : S.Color
+let backdrop =
+  let distance = S.add (square (S.sub S.x half)) (square (S.sub S.y half))
+  let field = S.mix (S.rgb 26 20 53) (S.rgb 7 8 21) (S.mul (S.scalar 3) distance)
+  let dots = S.add (S.cos (S.mul (S.scalar 151) S.x)) (S.cos (S.mul (S.scalar 75) S.y))
+  S.mix field (S.rgb 52 48 78) (S.mul (S.scalar 4) (S.sub dots (S.fraction 18 10)))
+
+ink : S.Color
+let ink =
+  let top = S.mix (S.rgb 36 34 66) (S.rgb 53 38 102) S.hover
+  let base = S.mix top (S.rgb 15 13 39) S.y
+  let light = S.mul (S.fraction 3 10) (S.mul S.hover S.proximity)
+  let lit = S.mix base (S.rgb 75 153 240) light
+  // Fine lines make the same displacement visible behind and between letters.
+  let phase = S.add (S.mul (S.scalar 36) S.y) (S.mul (S.scalar 14) S.x)
+  let lines = S.sub (S.cos phase) (S.fraction 4 5)
+  S.mix lit (S.rgb 108 164 247) (S.mul (S.fraction 3 5) lines)
+
+/// The spectrum stays on the rim. Its highlight follows the pointer while
+/// a click briefly lights each part of the border as the wave reaches it.
+aurora : S.Color
+let aurora =
+  let angle = S.mul S.perimeter (S.fraction 62832 10000)
+  let band = S.add half (S.mul half (S.cos angle))
+  let rest = S.mix (S.rgb 84 78 151) (S.rgb 143 97 202) band
+  let color = S.mix (S.rgb 134 72 255) (S.rgb 255 93 214) band
+  let pool = S.mix color (S.rgb 43 244 255) (S.mul (S.scalar 2) S.proximity)
+  let shine = S.mix pool (S.rgb 236 255 255) (square (square S.proximity))
+  let rim = S.mix rest shine (S.mul S.hover (S.add (S.fraction 1 4) S.proximity))
+  S.mix rim (S.rgb 184 255 255) S.wave
+
+config : Gpu.Config
+let config = {
+  title = "Flick • Aurora"
+  width = 240
+  height = 120
+  shaders = [Gpu.shader "night" backdrop, Gpu.shader "ink" ink, Gpu.shader "aurora" aurora]
+}
+
+view : Bool -> Node Unit
+let view launched =
+  let margin = stack [] |> Gpu.style [Style.width 12]
+  let action =
+    button [on_click ()] [text (if launched then "✓ ГОТОВО" else "✦ ЗАПУСК")]
+    |> Gpu.style [
+      Style.shader "ink",
+      Style.border_shader "aurora",
+      Style.radius 12,
+      Style.pointer_glow 32,
+      Style.ripple (Style.rgb 80 230 255),
+      Style.foreground (Style.rgb 249 247 255),
+    ]
+  row [margin, action, margin]
+  |> Gpu.style [Style.shader "night", Style.height 120, Style.padding 38, Style.gap 0]
+
+program : Program Bool Unit (Node Unit) Unit
+let program = {
+  name = "Glow"
+  init = false
+  update = fun launched _ -> stay (not launched)
+  view
+}

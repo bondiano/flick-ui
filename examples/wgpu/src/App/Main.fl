@@ -1,0 +1,59 @@
+module App.Main exposing (main)
+
+import App.Counter as Counter
+import App.Glow as Glow
+import App.Motion as Motion
+import App.Lab as Lab
+import App.Picker as Picker
+import Bytes
+import Host
+import List
+import Platform
+import Ui.Core exposing (Program)
+import Ui.Host as Ui
+import Ui.Node exposing (Node)
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Style as Style
+
+/// Preview clicks travel through the same layout and bindings as window input.
+preview :
+  Gpu.Config ->
+  Program m msg (Node msg) cmd ->
+  List (Int, Int) ->{Host.Console, IO, Async, Alloc, State; AppError}
+  Unit
+let preview config program clicks =
+  let root = Ui.mount program
+  let frames =
+    List.map
+      (fun (x, y) ->
+        Input.click root (Gpu.frame config root).hits x y
+        Gpu.frame config root
+      )
+      clicks
+  Ui.close root
+  let images = Gpu.capture config (960, 600) frames
+  List.each (fun image -> Platform.stdout_line (Bytes.encode_base64url image)) images
+
+main : Unit ->{Host.Console, Host.Arguments, IO, Async, Alloc, State; AppError} Unit
+let main () =
+  let args = Platform.args ()
+  let config = { ...Gpu.defaults; title = "Flick • Счётчик"; width = 240; height = 150 }
+  let counter = {
+    ...Counter.program
+    view = fun model -> Counter.program.view model |> Gpu.style [Style.padding 15, Style.gap 14]
+  }
+  if List.contains "--offscreen" args then
+    preview Picker.config Picker.program [(60, 181), (160, 181), (260, 181)]
+    preview Lab.config Lab.program [(160, 170), (265, 170)]
+    preview config counter [(190, 120)]
+  else if List.contains "--motion" args then
+    Motion.record ()
+  else if List.contains "--glow" args then
+    Gpu.run Glow.config Glow.program
+  else if List.contains "--counter" args then
+    Gpu.run config counter
+  else if List.contains "--lab" args then
+    Gpu.run Lab.config Lab.program
+  else
+    Gpu.run Picker.config Picker.program

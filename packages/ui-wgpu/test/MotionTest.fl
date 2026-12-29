@@ -1,0 +1,220 @@
+module MotionTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Layout as Layout exposing (Paint(..))
+import Ui.Wgpu.Motion as Motion
+import Ui.Wgpu.Style as Style
+
+type alias Root = Host.MountedRoot Bool Bool Unit
+
+control : Bool -> String -> N.Node Bool
+let control follows_pointer label =
+  let effects =
+    if follows_pointer then
+      [Style.pointer_glow 32, Style.ripple (Style.rgb 22 230 250)]
+    else
+      [Style.hover_glow 12]
+  N.button [N.on_click true] [N.stack [N.text label]]
+  |> Gpu.style ([Style.shader "fill", Style.border_shader "edge", Style.radius 6] ++ effects)
+  |> N.keyed label
+
+fixture_with : Bool -> List N.Attr ->{Alloc} Root
+let fixture_with follows_pointer second_attrs =
+  Host.mount {
+    name = "Motion"
+    init = false
+    update = fun _ value -> Core.stay value
+    view = fun swapped ->
+      let a = control follows_pointer "A"
+      let b = Gpu.style second_attrs (control follows_pointer "B")
+      N.row (if swapped then [b, a] else [a, b]) |> Gpu.style [Style.padding 8]
+  }
+
+fixture : Bool ->{Alloc} Root
+let fixture follows_pointer = fixture_with follows_pointer [{ name = "disabled"; value = "" }]
+
+mount : Unit ->{Alloc} Root
+let mount () = fixture false
+
+frame : Root ->{State} Layout.Frame
+let frame root = Layout.layout 146 80 (Host.snapshot root)
+
+materials : Layout.Frame -> Motion.State -> List Layout.Material
+let materials scene tracks =
+  let read = fun item ->
+    match item.paint with
+    | Styled m -> Some m
+    | Fill _ -> None
+    | Face _ -> None
+    | Label _ _ -> None
+    | Refracted _ _ _ -> None
+    | Surface _ _ -> None
+  List.filter_map read (Motion.sample tracks scene).items
+
+levels : Layout.Frame -> Motion.State -> List (Int, Int)
+let levels scene tracks = List.map (fun m -> (m.hover, m.millis)) (materials scene tracks)
+
+suite "shader motion" {
+  test "a nested label drives its button's fill and outline without model updates" {
+    let root = mount ()
+    let scene = frame root
+    let over = Some (20, 20)
+    let start = Motion.advance 0 over scene Motion.idle
+    expect (Motion.active start) |> to.equal true
+    let half = Motion.advance 128 over scene start
+    expect (levels scene half) |> to.equal [(128, 128), (128, 128), (0, 0), (0, 0)]
+    let full = Motion.advance 172 over scene half
+    expect (levels scene full) |> to.equal [(255, 300), (255, 300), (0, 0), (0, 0)]
+    let fading = Motion.advance 100 None scene full
+    expect (levels scene fading) |> to.equal [(155, 400), (155, 400), (0, 0), (0, 0)]
+    let done = Motion.advance 155 None scene fading
+    expect (Motion.active done) |> to.equal false
+    expect (Motion.sample done scene) |> to.equal scene
+    expect (Host.model root) |> to.equal false
+    expect (Log.length (Host.log root)) |> to.equal 0
+    Host.close root
+  }
+
+  test "the parent clips the halo and neither it nor a disabled face starts motion" {
+    let root = mount ()
+    let scene = frame root
+    match scene.items with
+    | [face, edge, ..._] ->
+      expect face.bounds |> to.equal { x = 8; y = 8; width = 62; height = 26 }
+      expect face.clip |> to.equal face.bounds
+      expect edge.bounds |> to.equal face.bounds
+      expect edge.clip |> to.equal { x = 0; y = 0; width = 146; height = 42 }
+      match edge.paint with
+      | Styled m ->
+        expect m.name |> to.equal (Some "edge")
+        expect m.border |> to.equal true
+        expect m.glow |> to.equal 12
+        expect m.radius |> to.equal 6
+      | _ -> Fail.fail (Test.AssertionFailed "expected an outline")
+    | _ -> Fail.fail (Test.AssertionFailed "expected face and outline")
+    let enter = Motion.advance 0 _ scene Motion.idle
+    expect (Motion.active (enter (Some (70, 20)))) |> to.equal false
+    expect (Motion.active (enter (Some (80, 20)))) |> to.equal false
+    Input.click root scene.hits 70 20
+    expect (Log.length (Host.log root)) |> to.equal 0
+    Host.close root
+  }
+
+  test "after a keyed reorder the moving outline belongs to the same button" {
+    let root = mount ()
+    let scene = frame root
+    let enter = Motion.advance 0 (Some (20, 20)) scene Motion.idle
+    let moving = Motion.advance 128 (Some (20, 20)) scene enter
+    Input.click root scene.hits 20 20
+    expect (Host.model root) |> to.equal true
+    let moved = frame root
+    expect (levels moved moving) |> to.equal [(0, 0), (0, 0), (128, 128), (128, 128)]
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Host.close root
+  }
+
+  test "the pointer moves independently and a second press leaves the first wave intact" {
+    let root = fixture true
+    let scene = frame root
+    let enter = Motion.advance 0 (Some (20, 20)) scene Motion.idle
+    let pressed = Motion.press (20, 20) scene enter
+    let moved = Motion.advance 140 (Some (55, 17)) scene pressed
+    match materials scene moved with
+    | [face, edge, ..._] ->
+      expect edge.pointer |> to.equal (Some (47, 9))
+      expect face.ripples |> to.equal [{ x = 12; y = 12; age = 140 }]
+    | _ -> Fail.fail (Test.AssertionFailed "expected a styled button")
+    let again = Motion.press (55, 17) scene moved
+    let both = [{ x = 47; y = 9; age = 0 }, { x = 12; y = 12; age = 140 }]
+    expect (List.map .ripples (materials scene again)) |> to.equal [both, both, [], []]
+    let expired = Motion.advance 660 None scene again
+    let last = [{ x = 47; y = 9; age = 660 }]
+    expect (List.map .ripples (materials scene expired)) |> to.equal [last, last, [], []]
+    expect (Motion.active (Motion.advance 140 None scene expired)) |> to.equal false
+    expect (Log.length (Host.log root)) |> to.equal 0
+    Host.close root
+  }
+
+  test "a same-point burst keeps every press and expires each group by age" {
+    let root = fixture true
+    let scene = frame root
+    let press = Motion.press (22, 21) scene
+    let first = Motion.advance 125 None scene (press Motion.idle)
+    let burst = List.fold_left (fun state _ -> press state) first (List.repeat 64 ())
+    let fresh = List.repeat 64 { x = 14; y = 13; age = 0 }
+    let all = fresh ++ [{ x = 14; y = 13; age = 125 }]
+    expect (List.map .ripples (materials scene burst)) |> to.equal [all, all, [], []]
+    let surviving = Motion.advance 675 None scene burst
+    let later = List.repeat 64 { x = 14; y = 13; age = 675 }
+    expect (List.map .ripples (materials scene surviving)) |> to.equal [later, later, [], []]
+    expect (Motion.active (Motion.advance 125 None scene surviving)) |> to.equal false
+    Host.close root
+  }
+
+  test "a press ignores disabled targets and halos and finishes after pointer exit" {
+    let root = fixture true
+    let scene = frame root
+    let press = Motion.press _ scene Motion.idle
+    expect (Motion.active (press (70, 20))) |> to.equal false
+    expect (Motion.active (press (90, 20))) |> to.equal false
+    let fading = Motion.advance 799 None scene (press (20, 19))
+    match materials scene fading with
+    | [face, ..._] ->
+      expect face.hover |> to.equal 0
+      expect face.ripples |> to.equal [{ x = 12; y = 11; age = 799 }]
+    | _ -> Fail.fail (Test.AssertionFailed "expected the ripple to outlive hover")
+    expect (Motion.active (Motion.advance 1 None scene fading)) |> to.equal false
+    Host.close root
+  }
+
+  test "a keyed reorder keeps overlapping waves isolated by component and local origin" {
+    let root = fixture_with true []
+    let scene = frame root
+    let pressed =
+      Motion.press (22, 21) scene Motion.idle
+      |> Motion.advance 120 None scene
+      |> Motion.press (85, 15) scene
+      |> Motion.advance 70 None scene
+      |> Motion.press (44, 18) scene
+    let a = [{ x = 36; y = 10; age = 0 }, { x = 14; y = 13; age = 190 }]
+    let b = [{ x = 9; y = 7; age = 70 }]
+    expect (List.map .ripples (materials scene pressed)) |> to.equal [a, a, b, b]
+    Input.click root scene.hits 22 21
+    expect (Host.model root) |> to.equal true
+    expect (List.map .ripples (materials (frame root) pressed)) |> to.equal [b, b, a, a]
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Host.close root
+  }
+
+  test "nested glyphs sample only their own button and leave the hit regions unchanged" {
+    let root = fixture_with true []
+    let scene = frame root
+    let moving =
+      Motion.press (22, 21) scene Motion.idle
+      |> Motion.advance 120 None scene
+      |> Motion.press (42, 18) scene
+    let sample = Motion.sample moving scene
+    expect sample.hits |> to.equal scene.hits
+    let labels = List.filter_map (fun item ->
+      match item.paint with
+      | Refracted _ _ lens -> Some lens
+      | _ -> None
+    ) sample.items
+    match labels with
+    | [a, b] ->
+      expect a.box |> to.equal { x = 8; y = 8; width = 62; height = 26 }
+      expect a.ripples |> to.equal [{ x = 34; y = 10; age = 0 }, { x = 14; y = 13; age = 120 }]
+      expect b.box |> to.equal { x = 76; y = 8; width = 62; height = 26 }
+      expect b.ripples |> to.equal []
+    | _ -> Fail.fail (Test.AssertionFailed "expected two refracted labels")
+    let done = Motion.advance 800 None scene moving
+    expect (Motion.sample done scene) |> to.equal scene
+    Host.close root
+  }
+}

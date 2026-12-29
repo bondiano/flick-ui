@@ -1,0 +1,34 @@
+module LayoutTest
+
+import App.Picker as Picker exposing (Period(..))
+import Test exposing (expect, to)
+import Ui.Host as Host
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Layout as Layout
+import Ui.Wgpu.Input as Input
+
+suite "pointer coordinates" {
+  test "only the button faces change the selected view" {
+    let root = Host.mount Picker.program
+    let click = fun x y -> Input.click root (Gpu.frame Picker.config root).hits x y
+    click 13 168
+    expect (Host.model root) |> to.equal Day
+    click 107 180
+    click 160 194
+    click 200 101
+    expect (Host.model root) |> to.equal Day
+    click 306 193
+    expect (Host.model root) |> to.equal Night
+    Host.close root
+  }
+
+  test "scaled and letterboxed windows use the drawing viewport" {
+    let local = Layout.local (320, 200)
+    expect (local (0, 0) (0.0, 0.0)) |> to.equal None
+    expect (local (1400, 805) (700.0, 728.0)) |> to.equal (Some (160, 180))
+    expect (local (1000, 400) (500.0, 362.0)) |> to.equal (Some (160, 181))
+    expect (local (1000, 400) (120.0, 362.0)) |> to.equal None
+    expect (local (640, 800) (520.0, 562.0)) |> to.equal (Some (260, 181))
+    expect (local (640, 800) (520.0, 362.0)) |> to.equal (Some (260, 81))
+  }
+}

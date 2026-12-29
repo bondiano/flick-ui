@@ -1,0 +1,73 @@
+module App.Picker exposing (Period(..), config, program, index, next, previous)
+
+import App.Shader as Art
+import Ui.Core exposing (Program, stay)
+import Ui.Node as N exposing (Node, button, on_click, row, text)
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Style as Style
+
+type Period = Day | Dusk | Night
+  deriving Eq, Show
+
+config : Gpu.Config
+let config = {
+  ...Gpu.defaults
+  title = "Flick • Pixel Bay"
+  shaders = [Gpu.wgsl "bay" Art.bay]
+}
+
+index : Period -> Int
+let index = fun
+  | Day -> 0
+  | Dusk -> 1
+  | Night -> 2
+
+next : Period -> Period
+let next = fun
+  | Day -> Dusk
+  | Dusk -> Night
+  | Night -> Day
+
+previous : Period -> Period
+let previous = fun
+  | Day -> Night
+  | Dusk -> Day
+  | Night -> Dusk
+
+choice : Period -> Period -> String -> Int -> Node Period
+let choice current period label accent =
+  let pressed = if current == period then "true" else "false"
+  button [on_click period] [text label]
+  |> Gpu.style [Style.accent accent, { name = "aria-pressed"; value = pressed }]
+
+shortcut : Period -> String -> Option Period
+let shortcut period = fun
+  | "ArrowLeft" -> Some (previous period)
+  | "ArrowRight" -> Some (next period)
+  | " " -> Some (next period)
+  | _ -> None
+
+view : Period -> Node Period
+let view period =
+  let controls =
+    row [
+      choice period Day "☀ DAY" (Style.rgb 255 219 121),
+      choice period Dusk "◒ DUSK" (Style.rgb 255 166 134),
+      choice period Night "☾ NIGHT" (Style.rgb 162 190 251),
+    ]
+  N.element
+    N.Stack
+    [Style.gap 1, Style.background (Style.rgb 25 25 46)]
+    [N.on_key (shortcut period)]
+    [
+      Gpu.surface { name = "bay"; height = 160; value = index period },
+      Gpu.style [Style.padding 7] controls,
+    ]
+
+program : Program Period Period (Node Period) Unit
+let program = {
+  name = "Picker"
+  init = Dusk
+  update = fun _ period -> stay period
+  view
+}

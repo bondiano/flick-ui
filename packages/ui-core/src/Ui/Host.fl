@@ -23,6 +23,9 @@ module Ui.Host exposing (
   enqueue,
   flush,
   try_mount,
+  ViewElement,
+  ViewNode(..),
+  snapshot,
   ElementInfo,
   elements,
   focused,
@@ -803,6 +806,48 @@ let send root source msg =
       (next.commits != st.commits, next)
   )
 
+/// A committed element with dispatchable IDs in place of handler closures.
+type alias ViewElement = {
+  id : NodeId
+  tag : ElementKind
+  attrs : List Attr
+  events : List (EventKind, BindingId)
+}
+
+/// Renderable nodes retain text positions and identity across keyed moves.
+type ViewNode = ViewText NodeId String | ViewBox ViewElement (List ViewNode)
+  deriving Eq, Show
+
+element_events : NodeId -> List (ActiveBinding msg) -> List (EventKind, BindingId)
+let element_events id bindings =
+  List.map (fun entry -> (entry.binding.event, entry.id)) (List.filter (_.node_id == id) bindings)
+
+view_nodes : forall msg. List (ActiveBinding msg) -> MountedNode -> List ViewNode
+let rec view_nodes bindings node =
+  let children = List.flat_map (view_nodes bindings)
+  match node with
+  | MEmpty -> []
+  | MText id value -> [ViewText id value]
+  | MBoundary _ items -> children items
+  | MFragment items -> children items
+  | MElement el ->
+    let box = {
+      id = el.id
+      tag = el.tag
+      attrs = el.attrs
+      events = element_events el.id bindings
+    }
+    [ViewBox box (children el.children)]
+
+/// Read the last committed tree without invoking the view. Fragments and
+/// component boundaries introduce no boxes. Detached roots have no view.
+snapshot : MountedRoot model msg cmd ->{State} List ViewNode
+let snapshot root =
+  match root with
+  | MountedRoot cell ->
+    let st = Ref.get cell
+    if st.closed || not st.ready then [] else view_nodes st.patch.bindings st.tree
+
 /// Observable data for queries, in document order, with no handler closures.
 type alias ElementInfo = {
   id : NodeId
@@ -823,17 +868,13 @@ let rec collect_elements bindings ancestors node =
   | MBoundary _ items -> children ancestors items
   | MFragment items -> children ancestors items
   | MElement el ->
-    let events =
-      List.map
-        (fun entry -> (entry.binding.event, entry.id))
-        (List.filter (_.node_id == el.id) bindings)
     let info = {
       id = el.id
       ancestors
       tag = el.tag
       attrs = el.attrs
       texts = collect_texts node
-      events
+      events = element_events el.id bindings
     }
     List.append [info] (children (List.append [el.id] ancestors) el.children)
 

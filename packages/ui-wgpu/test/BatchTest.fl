@@ -1,0 +1,79 @@
+module BatchTest
+
+import Bytes
+import Test exposing (expect, to)
+import Ui.Host exposing (NodeId(..))
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Batch as Batch
+import Ui.Wgpu.Layout exposing (Item, Paint(..), Ripple)
+import Vm.Graphics exposing (GraphicsError(..))
+
+layer : Int -> Bool -> List Ripple -> Item
+let layer id border ripples =
+  let bounds = { x = 0; y = 0; width = 640; height = 640 }
+  let paint =
+    Styled {
+      id = NodeId id
+      name = None
+      color = 0
+      border
+      radius = 0
+      glow = 0
+      hover = 0
+      millis = 0
+      pointer = None
+      ripples
+      tint = 0
+    }
+  { bounds; clip = bounds; paint }
+
+suite "wave texture" {
+  test "glyphs use the parent wave range and their own offsets after a nested face" {
+    let waves = [{ x = 14; y = 12; age = 50 }]
+    let other = [{ x = 2; y = 6; age = 0 }]
+    let box = { x = 16; y = 20; width = 140; height = 44 }
+    let lens = { id = NodeId 1; box; radius = 9; ripples = waves }
+    let label = {
+      bounds = { x = 24; y = 35; width = 40; height = 12 }
+      clip = box
+      paint = Refracted "A B" 0 lens
+    }
+    let face = { ...(layer 1 false waves); bounds = box; clip = box }
+    let items = [face, layer 2 false other, label]
+    let (instances, texture) =
+      try Batch.encode Gpu.defaults (640, 640) items with
+      | GraphicsError err -> Fail.fail (Test.AssertionFailed err.message)
+    expect (Option.map .width texture) |> to.equal (Some 4)
+    expect (Bytes.length instances) |> to.equal (4 * Batch.stride)
+    let params = fun i ->
+      let start = i * Batch.stride + 40
+      Option.map Bytes.to_list (Bytes.slice start (start + 16) instances)
+    // Glyph offset, start in waves, full face size, wave count.
+    let tail = [0, 0, 0, 0, 140, 0, 44, 0, 1, 0, 0, 0]
+    expect (params 2) |> to.equal (Some ([8, 0, 15, 0] ++ tail))
+    expect (params 3) |> to.equal (Some ([32, 0, 15, 0] ++ tail))
+  }
+
+  test "layers share a range and the next component starts on the second row" {
+    let first = List.repeat 512 { x = 300; y = 511; age = 400 }
+    let items = [layer 1 false first, layer 1 true first, layer 2 false [{ x = 63; y = 17; age = 0 }]]
+    let (instances, texture) =
+      try Batch.encode Gpu.defaults (640, 640) items with
+      | GraphicsError err -> Fail.fail (Test.AssertionFailed err.message)
+    let read = fun bytes start n -> Option.map Bytes.to_list (Bytes.slice start (start + n) bytes)
+    // Locations 11 and 13 are the wave offset and count, in waves rather than texels.
+    let range = fun i ->
+      let word = fun slot -> read instances (i * Batch.stride + slot * 4) 4
+      (word 11, word 13)
+    let shared = (Some [0, 0, 0, 0], Some [0, 2, 0, 0])
+    expect (range 0) |> to.equal shared
+    expect (range 1) |> to.equal shared
+    expect (range 2) |> to.equal (Some [0, 2, 0, 0], Some [1, 0, 0, 0])
+    match texture with
+    | None -> Fail.fail (Test.AssertionFailed "missing wave texture")
+    | Some data ->
+      expect (data.width, data.height, Bytes.length data.bytes) |> to.equal (1024, 2, 8192)
+      expect (read data.bytes 4088 8) |> to.equal (Some [44, 1, 255, 1, 255, 127, 0, 0])
+      expect (read data.bytes 4096 8) |> to.equal (Some [63, 0, 17, 0, 0, 0, 0, 0])
+  }
+}

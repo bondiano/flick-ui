@@ -1,0 +1,23 @@
+schema-version = 1
+
+[project]
+kind = "app"
+entry = "App.Main"
+
+[build]
+target = "vm"
+environment = "vm/native"
+
+[dependencies]
+std = "0.5.0"
+ui-core = { path = "../../packages/ui-core" }
+ui-wgpu = { path = "../../packages/ui-wgpu" }
+vm-host = "0.5.0"
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4

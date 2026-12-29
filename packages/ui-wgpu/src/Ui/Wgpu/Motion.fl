@@ -1,0 +1,109 @@
+/// Pure pointer effects keyed by committed node identity. The cursor moves
+/// each frame, but a ripple keeps the local point captured on pointer down.
+module Ui.Wgpu.Motion exposing (State, idle, active, advance, press, sample, ripple_ms)
+
+import Int
+import Ui.Host exposing (NodeId, ViewElement)
+import Ui.Wgpu.Layout as Layout exposing (Frame, Paint(..), Ripple)
+
+type alias Track = {
+  id : NodeId
+  hover : Int
+  millis : Int
+  pointer : Option (Int, Int)
+}
+
+type alias State = { tracks : List Track; ripples : List (NodeId, Ripple) }
+
+ripple_ms : Int
+let ripple_ms = 800
+
+idle : State
+let idle = { tracks = []; ripples = [] }
+
+active : State -> Bool
+let active state = not (List.is_empty state.tracks && List.is_empty state.ripples)
+
+enabled : ViewElement -> Bool
+let enabled el = Layout.attr "disabled" el == None && Layout.attr "aria-disabled" el != Some "true"
+
+route : Frame -> (Int, Int) -> List ViewElement
+let route frame (x, y) =
+  match Layout.hit frame.hits x y with
+  | None -> []
+  | Some hit ->
+    let path = List.append [hit.element] hit.ancestors
+    if List.all enabled path then path else []
+
+/// Hit testing uses the visible clip. The shader measures from the full box.
+local : Frame -> NodeId -> (Int, Int) -> Option (Int, Int)
+let local frame id (x, y) =
+  match List.find (_.element.id == id) frame.hits with
+  | None -> None
+  | Some hit -> Some (x - hit.box.x, y - hit.box.y)
+
+/// Each press adds a wave to the nearest enabled trigger. Even simultaneous
+/// presses at the same point retain their own lifetime.
+press : (Int, Int) -> Frame -> State -> State
+let press pos frame state =
+  let accepts = fun el -> Layout.attr "data-ripple" el != None
+  match List.find accepts (route frame pos) with
+  | None -> state
+  | Some el ->
+    match local frame el.id pos with
+    | None -> state
+    | Some (x, y) -> { ...state; ripples = List.append [(el.id, { x; y; age = 0 })] state.ripples }
+
+targets : Frame -> Option (Int, Int) -> List Track
+let targets frame pointer =
+  match pointer with
+  | None -> []
+  | Some pos ->
+    let enter = fun el ->
+      let follow = Layout.attr "data-pointer-glow" el != None
+      if follow || Layout.attr "data-hover-glow" el != None then
+        let point = if follow then local frame el.id pos else None
+        Some { id = el.id; hover = 0; millis = 0; pointer = point }
+      else
+        None
+    List.filter_map enter (route frame pos)
+
+/// A full hover transition takes 255 ms. Preserve intensity on reversal
+/// and the last position on exit, while each wave finishes independently.
+advance : Int -> Option (Int, Int) -> Frame -> State -> State
+let advance elapsed pointer frame state =
+  let over = targets frame pointer
+  let dt = Int.max 0 elapsed
+  let fresh = List.filter (fun t -> not (List.any (_.id == t.id) state.tracks)) over
+  let step = fun t ->
+    match List.find (_.id == t.id) over with
+    | Some target -> Some { ...target; hover = Int.min 255 (t.hover + dt); millis = t.millis + dt }
+    | None ->
+      if t.hover <= dt then None else Some { ...t; hover = t.hover - dt; millis = t.millis + dt }
+  let age_wave = fun (id, wave) ->
+    let age = wave.age + dt
+    if age < ripple_ms then Some (id, { ...wave; age }) else None
+  {
+    tracks = List.filter_map step state.tracks ++ fresh
+    ripples = List.filter_map age_wave state.ripples
+  }
+
+sample : State -> Frame -> Frame
+let sample state frame =
+  let waves = fun owner ->
+    List.filter_map (fun (id, wave) -> if id == owner then Some wave else None) state.ripples
+  let paint = fun item ->
+    match item.paint with
+    | Refracted text color lens -> {
+      ...item
+      paint = Refracted text color { ...lens; ripples = waves lens.id }
+    }
+    | Styled m ->
+      let ripples = waves m.id
+      let material =
+        match List.find (_.id == m.id) state.tracks with
+        | None -> { ...m; ripples }
+        | Some t -> { ...m; millis = t.millis; hover = t.hover; pointer = t.pointer; ripples }
+      { ...item; paint = Styled material }
+    | Fill _ | Face _ | Label _ _ | Surface _ _ -> item
+  if active state then { ...frame; items = List.map paint frame.items } else frame

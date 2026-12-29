@@ -1,0 +1,106 @@
+module LayoutTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Shader as S
+import Ui.Wgpu as Gpu
+import Ui.Wgpu.Layout as Layout exposing (Paint(..))
+import Ui.Wgpu.Pipeline as Pipeline
+import Ui.Wgpu.Style as Style
+
+render : (Unit -> N.Node Unit) ->{Alloc, State} Layout.Frame
+let render view =
+  let program : Core.Program Unit Unit (N.Node Unit) Unit = {
+    name = "Fixture"
+    init = ()
+    update = fun model _ -> Core.stay model
+    view
+  }
+  let root = Host.mount program
+  let frame = Layout.layout 101 80 (Host.snapshot root)
+  Host.close root
+  frame
+
+suite "layout and shader registration" {
+  test "plain nodes retain text order, including fragments and hidden siblings" {
+    let hidden = N.element N.Stack [{ name = "hidden"; value = "" }] [] [N.text "secret"]
+    let frame = render (fun _ -> N.stack [
+      N.text "first",
+      N.fragment [hidden, N.row [N.button [] [N.text "A"], N.button [] [N.text "B"]]],
+      N.text "last",
+    ])
+    let labels = List.filter_map (fun item ->
+      match item.paint with
+      | Label value _ -> Some value
+      | _ -> None
+    ) frame.items
+    expect labels |> to.equal ["first", "A", "B", "last"]
+    expect (List.map .bounds frame.hits) |> to.equal [
+      { x = 0; y = 0; width = 101; height = 62 },
+      { x = 0; y = 18; width = 101; height = 26 },
+      { x = 0; y = 18; width = 47; height = 26 },
+      { x = 53; y = 18; width = 48; height = 26 },
+    ]
+  }
+
+  test "a clipped surface keeps its local UVs and cannot take clicks outside" {
+    let preview = Gpu.surface { name = "paint"; value = -2; height = 100 }
+    let frame = render (fun _ -> Gpu.style [Style.height 30] (N.stack [preview]))
+    match frame.items with
+    | [item] ->
+      expect item.paint |> to.equal (Surface "paint" (-2))
+      expect item.bounds.height |> to.equal 100
+      expect item.clip.height |> to.equal 30
+      expect (Layout.hit frame.hits 12 30) |> to.equal None
+    | _ -> Fail.fail (Test.AssertionFailed "expected a single surface")
+  }
+
+  test "a refracted line can move within padded content while the lens keeps the full face" {
+    let action =
+      N.button [] [N.text "A"]
+      |> Gpu.style [Style.ripple 123, Style.radius 9, Style.padding 4, Style.height 42]
+    let frame = render (fun _ -> N.stack [action] |> Gpu.style [Style.height 28])
+    match (frame.items, frame.hits) with
+    | ([face, label], [_, button]) ->
+      expect face.bounds |> to.equal { x = 0; y = 0; width = 101; height = 42 }
+      expect label.bounds |> to.equal { x = 45; y = 14; width = 93; height = 12 }
+      expect label.clip |> to.equal { x = 4; y = 4; width = 93; height = 24 }
+      expect label.paint
+        |> to.equal (Refracted "A" (Style.rgb 255 246 229) {
+          id = button.element.id
+          box = face.bounds
+          radius = 9
+          ripples = []
+        })
+    | _ -> Fail.fail (Test.AssertionFailed "expected a clipped button with a label")
+  }
+
+  test "a nested ripple field owns its own label" {
+    let inner = N.stack [N.text "A"] |> Gpu.style [Style.ripple 77, Style.radius 4]
+    let frame = render (fun _ ->
+      N.button [] [inner] |> Gpu.style [Style.ripple 123, Style.radius 8]
+    )
+    match (List.map .paint frame.items, frame.hits) with
+    | ([_, Refracted "A" _ lens], [_, child]) ->
+      expect lens.id |> to.equal child.element.id
+      expect lens.radius |> to.equal 4
+      expect lens.box |> to.equal { x = 0; y = 6; width = 101; height = 12 }
+    | _ -> Fail.fail (Test.AssertionFailed "expected the inner ripple owner")
+  }
+
+  test "a registry can bind several shaders without interpolating names into WGSL" {
+    let a = Gpu.shader "warm" (S.rgb 255 170 120)
+    let b = Gpu.shader "cool!" (S.rgb 80 220 255)
+    let config = { ...Gpu.defaults; shaders = [a, b] }
+    let source = Pipeline.source config false
+    expect (String.contains "fn ui_shade_0(" source) |> to.equal true
+    expect (String.contains "fn ui_shade_1(" source) |> to.equal true
+    expect (String.contains "cool!" source) |> to.equal false
+    expect (Pipeline.slot config "cool!") |> to.equal (Some 1)
+    expect (Pipeline.slot config "missing") |> to.equal None
+    expect (Pipeline.validate { ...config; shaders = [a, a] })
+      |> to.equal (Some "Invalid or duplicate shader name: warm")
+  }
+}

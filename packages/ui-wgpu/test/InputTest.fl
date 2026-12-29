@@ -1,0 +1,168 @@
+module InputTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Wgpu.Input as Input
+import Ui.Wgpu.Layout as Layout
+
+type alias Root = Host.MountedRoot String String Unit
+
+hits : Root ->{State} List Layout.Hit
+let hits root = (Layout.layout 320 200 (Host.snapshot root)).hits
+
+mount : (String -> N.Node String) ->{Alloc} Root
+let mount view =
+  Host.mount {
+    name = "Controls"
+    init = ""
+    update = fun _ value -> Core.stay value
+    view
+  }
+
+suite "native input" {
+  test "tab follows document order, skipping disabled controls and honoring handled keys" {
+    let root = mount (fun _ ->
+      N.element N.Stack [] [N.on_key (fun k -> if k == "ArrowRight" || k == " " then Some "parent" else None)] [
+        N.element N.Button [{ name = "disabled"; value = "" }] [N.on_click "disabled"] [N.text "Off"],
+        N.button [N.on_click "first"] [N.text "First"],
+        N.button [
+          N.on_key (fun k -> if k == " " then Some "handled" else None),
+          N.on_click "second",
+        ] [N.text "Last"],
+      ]
+    )
+    let send = Input.key root (hits root) _
+    Input.click root (hits root) 2 2
+    expect (Host.model root) |> to.equal ""
+    expect (Host.focused root) |> to.equal None
+    send "ArrowRight"
+    expect (Host.model root) |> to.equal "parent"
+    send "Tab"
+    send "Enter"
+    expect (Host.model root) |> to.equal "first"
+    send "Shift+Tab"
+    send "Space"
+    expect (Host.model root) |> to.equal "handled"
+    expect (Log.length (Host.log root)) |> to.equal 3
+    send "ArrowRight"
+    expect (Host.model root) |> to.equal "parent"
+    send "Tab"
+    send "ArrowRight"
+    expect (Host.model root) |> to.equal "parent"
+    Host.close root
+  }
+
+  test "a focus commit can disable the clicked button before activation" {
+    let root = mount (fun state ->
+      let attrs = if state == "" then [] else [{ name = "disabled"; value = "" }]
+      N.element N.Button attrs [N.on_focus "disabled", N.on_click "clicked"] [N.text "Lock"]
+    )
+    Input.click root (hits root) 2 2
+    expect (Host.model root) |> to.equal "disabled"
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Host.close root
+  }
+
+  test "a blur commit can hide the ancestor of a retained button" {
+    let root = mount (fun state ->
+      let attrs = if state == "" then [] else [{ name = "hidden"; value = "" }]
+      N.row [
+        N.button [N.on_blur "hidden"] [N.text "One"],
+        N.element N.Stack attrs [] [N.button [N.on_click "clicked"] [N.text "Two"]],
+      ]
+    )
+    Input.key root (hits root) "Tab"
+    Input.click root (hits root) 250 5
+    expect (Host.model root) |> to.equal "hidden"
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Host.close root
+  }
+
+  test "a removed pointer target cannot activate the surviving parent" {
+    let root = mount (fun state ->
+      let target = N.button [N.on_focus "removed"] [N.text "Remove"]
+      N.element N.Stack [] [N.on_click "parent"] (if state == "" then [target] else [])
+    )
+    Input.click root (hits root) 2 2
+    expect (Host.model root) |> to.equal "removed"
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Host.close root
+  }
+
+  test "a pointer click uses the committed element, including after a keyed reorder" {
+    let root = mount (fun value ->
+      let a = N.keyed "a" (N.button [N.on_click "a"] [N.text "Alpha"])
+      let b = N.keyed "b" (N.button [N.on_click "b"] [N.text "Beta"])
+      N.row (if value == "a" then [b, a] else [a, b])
+    )
+    let original = hits root
+    match List.filter Input.focusable original with
+    | [a, b] ->
+      let click_first = fun () -> Input.click root (hits root) (a.bounds.x + 2) (a.bounds.y + 2)
+      click_first ()
+      expect (Host.model root) |> to.equal "a"
+      expect (Host.focused root) |> to.equal (Some a.element.id)
+      click_first ()
+      expect (Host.model root) |> to.equal "b"
+      expect (Host.focused root) |> to.equal (Some b.element.id)
+      Input.click root (hits root) (-1) 0
+      expect (Host.focused root) |> to.equal None
+      Host.close root
+      Input.click root original (a.bounds.x + 2) (a.bounds.y + 2)
+      expect (Log.length (Host.log root)) |> to.equal 2
+    | _ -> Fail.fail (Test.AssertionFailed "expected two buttons")
+  }
+
+  test "focus events are only sent across the boundary of a subtree" {
+    let root = mount (fun _ ->
+      N.element N.Row [] [N.on_focus "enter", N.on_blur "leave"] [
+        N.button [] [N.text "One"],
+        N.button [] [N.text "Two"],
+      ]
+    )
+    Input.key root (hits root) "Tab"
+    expect (Host.model root) |> to.equal "enter"
+    Input.key root (hits root) "Tab"
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Input.click root (hits root) (-1) 0
+    expect (Host.model root) |> to.equal "leave"
+    expect (Log.length (Host.log root)) |> to.equal 2
+    Host.close root
+  }
+
+  test "moving between children keeps a shared hover trigger active until exit" {
+    let root = mount (fun _ ->
+      N.element N.Row [] [N.on_enter "open", N.on_leave "closed"] [
+        N.button [] [N.text "One"],
+        N.button [] [N.text "Two"],
+      ]
+    )
+    let left = Some (4, 5)
+    let right = Some (200, 5)
+    Input.hover root (hits root) None left
+    expect (Host.model root) |> to.equal "open"
+    Input.hover root (hits root) left right
+    expect (Log.length (Host.log root)) |> to.equal 1
+    Input.hover root (hits root) right (Some (200, 26))
+    expect (Host.model root) |> to.equal "closed"
+    expect (Log.length (Host.log root)) |> to.equal 2
+    Host.close root
+  }
+
+  test "editing a controlled input builds on the latest committed value" {
+    let root = mount (N.input _ [N.on_input identity])
+    let send = Input.key root (hits root) _
+    send "Tab"
+    send "KeyA"
+    send "Space"
+    send "Digit7"
+    expect (Host.model root) |> to.equal "a 7"
+    send "Backspace"
+    send "ArrowUp"
+    expect (Host.model root) |> to.equal "a "
+    Host.close root
+  }
+}

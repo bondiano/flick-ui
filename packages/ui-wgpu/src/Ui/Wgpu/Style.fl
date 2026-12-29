@@ -1,0 +1,76 @@
+/// Optional layout hints. Sizes are logical pixels and colors are packed RGB.
+module Ui.Wgpu.Style exposing (
+  gap,
+  padding,
+  width,
+  height,
+  center,
+  rgb,
+  background,
+  foreground,
+  accent,
+  shader,
+  border_shader,
+  radius,
+  hover_glow,
+  pointer_glow,
+  ripple,
+)
+
+import Int
+import Ui.Node exposing (Attr)
+
+number : String -> Int -> Attr
+let number name n = { name; value = Int.to_string n }
+
+gap : Int -> Attr
+let gap = number "data-gap"
+
+padding : Int -> Attr
+let padding = number "data-pad"
+
+width : Int -> Attr
+let width = number "data-width"
+
+height : Int -> Attr
+let height = number "data-height"
+
+center : Attr
+let center = { name = "data-align"; value = "center" }
+
+rgb : Int -> Int -> Int -> Int
+let rgb r g b =
+  let channel = fun n -> Int.min 255 (Int.max 0 n)
+  channel r * 65536 + channel g * 256 + channel b
+
+background : Int -> Attr
+let background = number "data-bg"
+
+foreground : Int -> Attr
+let foreground = number "data-fg"
+
+accent : Int -> Attr
+let accent = number "data-accent"
+
+/// Paint a component's background with a registered fragment.
+shader : String -> Attr
+let shader value = { name = "data-shader"; value }
+
+/// Paint the outline independently of the face and its content.
+border_shader : String -> Attr
+let border_shader value = { name = "data-border-shader"; value }
+
+radius : Int -> Attr
+let radius = number "data-radius"
+
+/// Animate the component's brushes on hover. Zero keeps the clock without a halo.
+hover_glow : Int -> Attr
+let hover_glow = number "data-hover-glow"
+
+/// Concentrate the halo around the pointer, in logical pixels.
+pointer_glow : Int -> Attr
+let pointer_glow = number "data-pointer-glow"
+
+/// Primary presses add waves of this RGB color that refract the fill and text.
+ripple : Int -> Attr
+let ripple = number "data-ripple"

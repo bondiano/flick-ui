@@ -1,0 +1,23 @@
+module FontTest
+
+import String
+import Test exposing (expect, to)
+import Ui.Wgpu.Font exposing (mask)
+
+suite "bitmap font" {
+  test "retain the original Pixel Bay bit order" {
+    expect (List.map mask (String.chars "ADGHIKNSTUY"))
+      |> to.equal [589284910, 1025033790, 488358446, 588840497, 1044517023, 589984337, 588896049, 487635471, 138547359, 488162865, 138553905]
+    expect (mask " ") |> to.equal 0
+    expect (mask "-") |> to.equal 1015808
+  }
+
+  test "cover labels, numbers and the three period icons" {
+    let labels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+−☀◒☾АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+    let fallback = mask "?"
+    expect (mask "🙂") |> to.equal fallback
+    expect (mask "я") |> to.equal (mask "Я")
+    expect (mask "n") |> to.equal (mask "N")
+    expect (List.any (== fallback) (List.map mask (String.chars labels))) |> to.equal false
+  }
+}

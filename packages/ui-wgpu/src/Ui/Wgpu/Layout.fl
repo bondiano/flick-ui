@@ -1,0 +1,384 @@
+/// A single, pure layout pass supplies both the GPU and event routing.
+module Ui.Wgpu.Layout exposing (
+  Rect,
+  Hit,
+  Material,
+  Ripple,
+  Lens,
+  Paint(..),
+  Item,
+  Frame,
+  attr,
+  layout,
+  hit,
+  local,
+  focus,
+)
+
+import Float
+import Int
+import Ui.Host exposing (NodeId, ViewElement, ViewNode(..))
+import Ui.Node exposing (ElementKind(..))
+import Ui.Wgpu.Style as Style
+
+type alias Rect = { x : Int; y : Int; width : Int; height : Int }
+type alias Hit = { bounds : Rect; box : Rect; element : ViewElement; ancestors : List ViewElement }
+
+type alias Ripple = { x : Int; y : Int; age : Int }
+
+/// Text samples the nearest ripple owner's field in its full local coordinates.
+type alias Lens = { id : NodeId; box : Rect; radius : Int; ripples : List Ripple }
+
+type alias Material = {
+  id : NodeId
+  name : Option String
+  color : Int
+  border : Bool
+  radius : Int
+  glow : Int
+  hover : Int
+  millis : Int
+  pointer : Option (Int, Int)
+  ripples : List Ripple
+  tint : Int
+}
+
+type Paint =
+  | Fill Int
+  | Face Int
+  | Label String Int
+  | Refracted String Int Lens
+  | Surface String Int
+  | Styled Material
+  deriving Eq, Show
+
+type alias Item = { bounds : Rect; clip : Rect; paint : Paint }
+type alias Frame = { items : List Item; hits : List Hit }
+
+type Block = Line String | Group ViewElement Int (List Block)
+type alias Area = {
+  bounds : Rect
+  clip : Rect
+  outer : Rect
+  ancestors : List ViewElement
+  ink : Int
+  lens : Option Lens
+}
+
+empty : Frame
+let empty = { items = []; hits = [] }
+
+attr : String -> ViewElement -> Option String
+let attr name el = Option.map .value (List.find (_.name == name) el.attrs)
+
+number : String -> Int -> ViewElement -> Int
+let number name fallback el =
+  match attr name el with
+  | None -> fallback
+  | Some value -> Option.with_default fallback (Int.parse value)
+
+size : String -> Int -> ViewElement -> Int
+let size name fallback el = Int.max 0 (Int.min 65535 (number name fallback el))
+
+pad : ViewElement -> Int
+let pad = size "data-pad" 0
+
+gap : ViewElement -> Int
+let gap = size "data-gap" 6
+
+height_of : Block -> Int
+let height_of = fun
+  | Line _ -> 12
+  | Group _ h _ -> h
+
+natural : ViewElement -> List Block -> Int
+let natural el children =
+  let heights = List.map height_of children
+  let spaces = Int.max 0 (List.length children - 1) * gap el
+  let inner = if el.tag == Row then List.fold_left Int.max 0 heights else List.sum heights + spaces
+  let h = inner + pad el * 2
+  if el.tag == Button || el.tag == Input then
+    Int.max 26 h
+  else if el.tag == Image then
+    Int.max 12 h
+  else
+    h
+
+visible : ViewNode -> Bool
+let visible = fun
+  | ViewText _ _ -> true
+  | ViewBox el _ -> attr "hidden" el == None && attr "type" el != Some "hidden"
+
+measure : ViewNode -> Block
+let rec measure = fun
+  | ViewText _ value -> Line value
+  | ViewBox el nodes ->
+    let children = List.map measure (List.filter visible nodes)
+    Group el (size "data-height" (natural el children) el) children
+
+/// Intersect the actual drawing and event areas, preserving the original UVs.
+intersect : Rect -> Rect -> Rect
+let intersect a b =
+  let x = Int.max a.x b.x
+  let y = Int.max a.y b.y
+  let width = Int.max 0 (Int.min (a.x + a.width) (b.x + b.width) - x)
+  let height = Int.max 0 (Int.min (a.y + a.height) (b.y + b.height) - y)
+  { x; y; width; height }
+
+inset : Rect -> Int -> Rect
+let inset box n = {
+  x = box.x + n
+  y = box.y + n
+  width = Int.max 0 (box.width - 2 * n)
+  height = Int.max 0 (box.height - 2 * n)
+}
+
+item : Area -> Paint -> Item
+let item area paint = { bounds = area.bounds; clip = area.clip; paint }
+
+selected : ViewElement -> Bool
+let selected el = attr "aria-pressed" el == Some "true" || attr "aria-selected" el == Some "true"
+
+radius : ViewElement -> Int
+let radius el = Int.min 255 (size "data-radius" 0 el)
+
+with_lens : ViewElement -> Area -> Area
+let with_lens el area =
+  if attr "data-ripple" el == None then
+    area
+  else
+    let lens = { id = el.id; box = area.bounds; radius = radius el; ripples = [] }
+    { ...area; lens = Some lens }
+
+/// A halo is clipped by the parent rather than the face. It never changes hit regions.
+decoration : ViewElement -> Area -> Int -> List Item
+let decoration el area color =
+  let face = {
+    id = el.id
+    name = attr "data-shader" el
+    color
+    border = false
+    radius = radius el
+    glow = 0
+    hover = 0
+    millis = 0
+    pointer = None
+    ripples = []
+    tint = number "data-ripple" 0 el
+  }
+  let fill =
+    if face.name != None || el.tag == Button || el.tag == Input || attr "data-bg" el != None then
+      [item area (Styled face)]
+    else
+      []
+  match attr "data-border-shader" el with
+  | None -> fill
+  | Some name ->
+    let glow = Int.min 255 (size "data-pointer-glow" (size "data-hover-glow" 0 el) el)
+    let edge = { ...face; name = Some name; border = true; glow }
+    fill ++ [item { ...area; clip = area.outer } (Styled edge)]
+
+background : ViewElement -> Area -> List Item
+let background el area =
+  let base = number "data-bg" (-1) el
+  let normal = if base < 0 then (Style.rgb 54 53 82) else base
+  match attr "data-surface" el with
+  | Some name -> [item area (Surface name (number "data-value" 0 el))]
+  | None ->
+    let color = if selected el then number "data-accent" (Style.rgb 255 166 134) el else normal
+    if List.any (fun key -> attr key el != None) [
+      "data-shader",
+      "data-border-shader",
+      "data-ripple",
+    ] then
+      decoration el area color
+    else if el.tag == Button then
+      [item area (Face color)]
+    else if el.tag == Input then
+      [item area (Fill normal)]
+    else if base >= 0 then
+      [item area (Fill base)]
+    else
+      []
+
+ink : ViewElement -> Int -> Int
+let ink el inherited =
+  if selected el then
+    number "data-selected-fg" (Style.rgb 25 25 46) el
+  else if el.tag == Link then
+    number "data-fg" (Style.rgb 162 190 251) el
+  else
+    number "data-fg" inherited el
+
+/// A nonzero data-width reserves a column. Other row children share the remainder.
+fixed : Block -> Int
+let fixed = fun
+  | Line _ -> 0
+  | Group el _ _ -> size "data-width" 0 el
+
+columns : Int -> Int -> List Block -> List Int
+let columns width spacing children =
+  let widths = List.map fixed children
+  let count = List.length (List.filter (== 0) widths)
+  let free = Int.max 0 (width - spacing * (List.length widths - 1) - List.sum widths)
+  let step = fun (i, acc) n ->
+    if n > 0 then
+      (i, List.append [n] acc)
+    else
+      let w = free * (i + 1) / count - free * i / count
+      (i + 1, List.append [w] acc)
+  let (_, sizes) = List.fold_left step (0, []) widths
+  List.reverse sizes
+
+/// A glyph may move above or below its line, within its parent's visible
+/// content. Keep the column clip and never revive a fully hidden line.
+child_clip : Block -> Option Lens -> Rect -> Rect -> Rect
+let child_clip block lens content bounds =
+  let clip = intersect content bounds
+  match (block, lens) with
+  | (Line _, Some _) ->
+    if clip.height == 0 then clip else { ...clip; y = content.y; height = content.height }
+  | _ -> clip
+
+positions : Area -> ViewElement -> List Block -> List Area
+let positions parent el children =
+  let box = inset parent.bounds (pad el)
+  let content = intersect parent.clip box
+  let horizontal = el.tag == Row
+  let spacing = gap el
+  let lengths =
+    if horizontal then columns box.width spacing children else List.map height_of children
+  let start =
+    if el.tag == Button then
+      Int.max 0 ((box.height - List.sum lengths - spacing * (List.length lengths - 1)) / 2 - 1)
+    else
+      0
+  let step = fun (offset, areas) (child, length) ->
+    let bounds =
+      if horizontal then
+        { ...box; x = box.x + offset; width = length }
+      else
+        { ...box; y = box.y + offset; height = length }
+    let area = {
+      bounds
+      clip = child_clip child parent.lens content bounds
+      outer = parent.clip
+      ancestors = List.append [el] parent.ancestors
+      ink = ink el parent.ink
+      lens = parent.lens
+    }
+    (offset + length + spacing, List.append [area] areas)
+  let (_, areas) = List.fold_left step (start, []) (List.zip children lengths)
+  List.reverse areas
+
+line : Area -> String -> Item
+let line area text =
+  let box = area.bounds
+  let centered =
+    match area.ancestors with
+    | [el, ..._] -> el.tag == Button || attr "data-align" el == Some "center"
+    | [] -> false
+  let width = List.length (String.chars text) * 12 - 2
+  let x = if centered then box.x + Int.max 0 ((box.width - width) / 2) else box.x
+  let y = box.y + Int.max 0 ((box.height - 12) / 2)
+  let paint =
+    match area.lens with
+    | Some lens -> Refracted text area.ink lens
+    | None -> Label text area.ink
+  item { ...area; bounds = { ...box; x; y; height = 12 } } paint
+
+contents : ViewElement -> Area -> List Item
+let contents el area =
+  let bounds = inset area.bounds 5
+  let inner = { ...area; bounds; clip = intersect area.clip bounds; ink = ink el area.ink }
+  if el.tag == Input then
+    [line inner (Option.with_default "" (attr "value" el))]
+  else if el.tag == Image then
+    [line area (Option.with_default "" (attr "alt" el))]
+  else
+    []
+
+combine : List Frame -> Frame
+let combine frames = { items = List.flat_map .items frames; hits = List.flat_map .hits frames }
+
+place : Area -> Block -> Frame
+let rec place area block =
+  if area.clip.width <= 0 || area.clip.height <= 0 then
+    empty
+  else
+    match block with
+    | Line value -> { ...empty; items = [line area value] }
+    | Group el _ children ->
+      let scoped = with_lens el area
+      let areas = positions scoped el children
+      let nested = combine (List.zip_with children place areas)
+      let target = {
+        bounds = area.clip
+        box = area.bounds
+        element = el
+        ancestors = area.ancestors
+      }
+      {
+        items = background el area ++ contents el scoped ++ nested.items
+        hits = List.append [target] nested.hits
+      }
+
+layout : Int -> Int -> List ViewNode -> Frame
+let layout width height nodes =
+  let clip = { x = 0; y = 0; width; height }
+  let step = fun (y, frames) block ->
+    let bounds = { ...clip; y; height = height_of block }
+    let area = {
+      bounds
+      clip = intersect clip bounds
+      outer = clip
+      ancestors = []
+      ink = (Style.rgb 255 246 229)
+      lens = None
+    }
+    (y + bounds.height + 6, List.append [place area block] frames)
+  let (_, frames) = List.fold_left step (0, []) (List.map measure (List.filter visible nodes))
+  combine (List.reverse frames)
+
+hit : List Hit -> Int -> Int -> Option Hit
+let hit hits x y =
+  List.find_last
+    (fun target ->
+      let b = target.bounds
+      x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+    )
+    hits
+
+/// The same centered scale as the vertex shader. Ignore clicks in the margins.
+local : (Int, Int) -> (Int, Int) -> (Float, Float) -> Option (Int, Int)
+let local (w, h) (width, height) (px, py) =
+  let scale = Float.min (Int.to_float width / Int.to_float w) (Int.to_float height / Int.to_float h)
+  if scale <= 0.0 then
+    None
+  else
+    let x =
+      Int.truncate (Float.floor ((px - Int.to_float width / 2.0) / scale + Int.to_float w / 2.0))
+    let y =
+      Int.truncate (Float.floor ((py - Int.to_float height / 2.0) / scale + Int.to_float h / 2.0))
+    if x < 0 || y < 0 || x >= w || y >= h then None else Some (x, y)
+
+focus : Option NodeId -> Frame -> Frame
+let focus id frame =
+  match List.find (Some _.element.id == id) frame.hits with
+  | None -> frame
+  | Some target ->
+    let b = target.bounds
+    let rounded = size "data-radius" 0 target.element > 0
+    let inset_x = if rounded then b.width / 3 else 0
+    let lift = if rounded then Int.min 6 b.height else 1
+    let mark = {
+      bounds = {
+        x = b.x + inset_x
+        y = b.y + b.height - lift
+        width = b.width - 2 * inset_x
+        height = 1
+      }
+      clip = b
+      paint = Fill (Style.rgb 255 246 229)
+    }
+    { ...frame; items = List.append frame.items [mark] }

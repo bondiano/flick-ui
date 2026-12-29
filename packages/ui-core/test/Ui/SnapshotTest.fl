@@ -1,0 +1,72 @@
+module Ui.SnapshotTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host exposing (BindingId(..), NodeId(..), ViewNode(..))
+import Ui.Node as N
+
+view : Bool -> N.Node Bool
+let view swapped =
+  let owner = { path = Core.root_path "Child"; generation = 1 }
+  let a = N.keyed "a" (N.button [N.on_click true] [N.text "A"])
+  let b = N.keyed "b" (N.button [N.on_focus false, N.on_click false] [N.text "B"])
+  let buttons = if swapped then [b, N.text "/", a] else [a, N.text "/", b]
+  N.fragment [
+    N.text "before",
+    N.empty,
+    N.Boundary owner [N.element N.Row [{ name = "gap"; value = "4" }] [] buttons],
+    N.text "after",
+  ]
+
+expected : Bool -> List ViewNode
+let expected swapped =
+  let a =
+    ViewBox { id = NodeId 2; tag = N.Button; attrs = []; events = [(N.Click, BindingId 0)] } [
+      ViewText (NodeId 3) "A",
+    ]
+  let b =
+    ViewBox
+      {
+        id = NodeId 5
+        tag = N.Button
+        attrs = []
+        events = [(N.FocusIn, BindingId 1), (N.Click, BindingId 2)]
+      }
+      [ViewText (NodeId 6) "B"]
+  let separator = ViewText (NodeId 4) "/"
+  let row = { id = NodeId 1; tag = N.Row; attrs = [{ name = "gap"; value = "4" }]; events = [] }
+  let children = if swapped then [b, separator, a] else [a, separator, b]
+  [ViewText (NodeId 0) "before", ViewBox row children, ViewText (NodeId 7) "after"]
+
+program : Core.Program Bool Bool (N.Node Bool) Unit
+let program = {
+  name = "Snapshot"
+  init = false
+  update = fun _ value -> Core.stay value
+  view
+}
+
+suite "committed view" {
+  test "a pending attachment exposes no tree or event IDs" {
+    let observed = Ref.make None
+    let _ = Host.try_mount program (fun root ->
+      Ref.set observed (Some (Host.snapshot root))
+      Err "abort attachment"
+    )
+    expect (Ref.get observed) |> to.equal (Some [])
+  }
+
+  test "text order, attributes and live bindings survive keyed moves until close" {
+    let root = Host.mount program
+    let original = Host.snapshot root
+    expect original |> to.equal (expected false)
+    let _ = Host.dispatch root (BindingId 0) N.ClickEvent
+    expect (Host.snapshot root) |> to.equal (expected true)
+    expect original |> to.equal (expected false)
+    let _ = Host.dispatch root (BindingId 2) N.ClickEvent
+    expect (Host.snapshot root) |> to.equal (expected false)
+    Host.close root
+    expect (Host.snapshot root) |> to.equal []
+  }
+}

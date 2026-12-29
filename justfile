@@ -173,3 +173,28 @@ android mode="build": native-generate
 
 native-host: native-contracts native-core
     targets/android/host-test.sh
+
+# Resolve the native host only for the desktop example.
+_wgpu-setup:
+    flick install --locked --project examples/wgpu
+
+# Check the renderer, shader DSL and examples without opening a GPU device.
+wgpu-check: _wgpu-setup
+    flick install --locked --project packages/ui-wgpu
+    flick fmt --check packages/ui-wgpu/src packages/ui-wgpu/test examples/wgpu/src examples/wgpu/test
+    flick check --project packages/ui-wgpu --warnings-as-errors
+    flick check --project examples/wgpu --warnings-as-errors
+    flick test --project packages/ui-wgpu --target vm --forbid-only --warnings-as-errors
+    flick test --project examples/wgpu --target vm --forbid-only --warnings-as-errors
+
+# Open Pixel Bay, --glow, --lab or --counter on the native Flick VM.
+wgpu *args: _wgpu-setup
+    flick run --project examples/wgpu --target vm --warnings-as-errors -- {{args}}
+
+# Render and check all three examples without opening a window.
+wgpu-preview: _wgpu-setup
+    flick run --project examples/wgpu --target vm --warnings-as-errors -- --offscreen | node examples/wgpu/preview.mjs
+
+# Check cursor lighting and overlapping click waves, then encode the replay with ffmpeg.
+wgpu-motion: _wgpu-setup
+    flick run --project examples/wgpu --target vm --warnings-as-errors -- --motion | node examples/wgpu/motion.mjs
