@@ -1,0 +1,11 @@
+module Host exposing (validate, project)
+
+import Ui.Html as Html
+import Ui.Web as Web
+import Ui.Node as N
+
+validate : String -> List N.Attr -> Bool -> Result String Unit
+let validate = Html.validate
+
+project : Web.Renderer msg item -> N.Node msg -> List item
+let project = Web.project

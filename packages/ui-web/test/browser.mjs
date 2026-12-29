@@ -8,6 +8,8 @@ import { app, Increment, Edit, Select, SetRows } from '../dist/Ui/WebExample.js'
 import { mount } from '../js/dom.mjs';
 import { renderRoot } from '../js/server.mjs';
 import { snapshot } from '../js/state.mjs';
+import { retained } from './retained.mjs';
+import { templates } from './template.mjs';
 
 function check(value, reason) {
   if (!value) throw new Error(reason);
@@ -300,6 +302,8 @@ function interactions() {
 
 try {
   scenarios();
+  retained(check);
+  templates(check);
   interactions();
   document.title = 'PASS';
 } catch (error) {

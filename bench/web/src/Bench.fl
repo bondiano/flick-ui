@@ -1,0 +1,62 @@
+module Bench exposing (app, template)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Row = { id : String; label : String; selected : Bool }
+  deriving Schema
+type alias Model = { rows : List Row }
+  deriving Schema
+
+type Msg = Create | Update | Swap | Clear | Toggle String
+
+fresh : Int -> Row
+let fresh i =
+  let id = show (i + 1)
+  { id; label = "Row " ++ id; selected = false }
+
+swap : List Row -> List Row
+let swap rows =
+  match (List.get 1 rows, List.get 998 rows) with
+  | (Some a, Some b) -> rows |> List.set 1 b |> List.set 998 a
+  | _ -> rows
+
+bump : Int -> Row -> Row
+let bump i item = if i % 10 == 0 then { ...item; label = item.label ++ " !" } else item
+
+toggle : String -> Row -> Row
+let toggle id item = if item.id == id then { ...item; selected = not item.selected } else item
+
+update : Model -> Msg -> Core.Next Model String
+let update model = fun
+  | Create -> Core.stay { rows = List.initialize 1000 fresh }
+  | Clear -> Core.stay { rows = [] }
+  | Update -> Core.stay { rows = List.map_indexed bump model.rows }
+  | Swap -> Core.stay { rows = swap model.rows }
+  | Toggle id -> Core.stay { rows = List.map (toggle id) model.rows }
+
+button : Msg -> String -> N.Node Msg
+let button msg label = N.button [N.on_click msg] [N.text label]
+
+row : Row -> N.Node Msg
+let row item =
+  let label = if item.selected then item.label ++ " *" else item.label
+  N.keyed item.id (button (Toggle item.id) label)
+
+view : Web.Memo Row Msg -> Model -> N.Node Msg
+let view memo model =
+  N.stack [
+    button Create "Create",
+    button Update "Update",
+    button Swap "Swap",
+    button Clear "Clear",
+    N.stack (List.map (memo row) model.rows),
+  ]
+
+template : Web.Template Model Row Msg
+let template = Web.template view
+
+app : Web.Application Model Msg String
+let app =
+  Web.application Model.schema { name = "Rows"; init = { rows = [] }; view = template.view; update }

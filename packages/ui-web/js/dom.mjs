@@ -1,8 +1,44 @@
 import { attachCommands, trapTab } from './commands.mjs';
 import { restore } from './state.mjs';
-import { adopt, patch, projector } from './tree.mjs';
+import { adopt, handler as eventHandler, patch, projector } from './tree.mjs';
 
 const live = new WeakSet();
+
+// Only the preceding render can contribute entries to the next one. This
+// bounds retention even for primitive inputs and discarded function closures.
+function bindTemplate(template) {
+  let frame = 0;
+  let previous = new Map();
+  let current = new Map();
+  const negativeZero = Symbol();
+  const view = template.bind(build => input => {
+    let cache = current.get(build);
+    if (!cache) {
+      cache = { objects: previous.get(build)?.objects ?? new WeakMap(), values: new Map() };
+      current.set(build, cache);
+    }
+    if (input !== null && typeof input === 'object') {
+      let entry = cache.objects.get(input);
+      if (!entry || entry.frame < frame - 1) {
+        entry = { frame, node: build(input) };
+        cache.objects.set(input, entry);
+      }
+      entry.frame = frame;
+      return entry.node;
+    }
+    const key = Object.is(input, -0) ? negativeZero : input;
+    const node = cache.values.get(key) ?? previous.get(build)?.values.get(key) ?? build(input);
+    cache.values.set(key, node);
+    return node;
+  });
+  return model => {
+    frame++;
+    current = new Map();
+    const tree = view(model);
+    previous = current;
+    return tree;
+  };
+}
 
 function readSnapshot(container, app, id) {
   const script = container.previousElementSibling;
@@ -16,11 +52,12 @@ function readSnapshot(container, app, id) {
 // One container owns one attachment, one delegated listener per event kind,
 // and an abort signal for any work started by its command sink.
 export function mount(container, app, {
-  project, validate, hydrate = false, onError = console.error,
+  project, validate, template, hydrate = false, onError = console.error,
   onCommand, onCommit, onRestart, deferCommandPaint = false,
 }) {
   if (live.has(container)) throw new Error('Root already mounted');
   const id = container.getAttribute('data-ui-root');
+  let view = template ? bindTemplate(template) : app.view;
   const render = projector(project, validate);
   const scope = new container.ownerDocument.defaultView.AbortController();
   const pending = [];
@@ -28,6 +65,7 @@ export function mount(container, app, {
   let model = app.init;
   let log = app.log;
   let bindings = new WeakMap();
+  let slots = [];
   let active = false;
   let flushing = false;
   let streaming = false;
@@ -40,6 +78,8 @@ export function mount(container, app, {
     active = streaming = false;
     pending.length = 0;
     bindings = new WeakMap();
+    slots = [];
+    view = null;
     scope.abort();
     container.replaceChildren();
     live.delete(container);
@@ -56,11 +96,10 @@ export function mount(container, app, {
   }
 
   function paint(next, nextLog) {
-    const tree = render(app.view(next));
-    const listeners = new WeakMap();
+    const tree = render(view(next));
     active = false;
-    patch(container, tree, listeners);
-    commit(next, listeners, nextLog);
+    slots = patch(container, slots, tree, bindings);
+    commit(next, bindings, nextLog);
   }
 
   function send(...messages) {
@@ -123,7 +162,7 @@ export function mount(container, app, {
     if (key) value = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
     for (const node of event.composedPath()) {
       if (node === container) break;
-      const handler = bindings.get(node)?.get(event.type);
+      const handler = eventHandler(bindings.get(node), event.type);
       if (!handler) continue;
       if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
       const [prevent, msg] = handler(value);
@@ -143,11 +182,12 @@ export function mount(container, app, {
         report(error);
       }
     }
-    const tree = render(app.view(model));
+    const tree = render(view(model));
     const inputs = [];
     let listeners = new WeakMap();
     const adopting = streaming || hydrate === 'markup';
     const matched = adopting && adopt(container, tree, listeners, inputs);
+    if (matched) slots = matched;
     if (adopting && !matched) {
       streaming = false;
       listeners = new WeakMap();
@@ -156,7 +196,7 @@ export function mount(container, app, {
     }
     if (!matched) {
       const fragment = container.ownerDocument.createDocumentFragment();
-      patch(fragment, tree, listeners);
+      slots = patch(fragment, [], tree, listeners);
       container.replaceChildren(fragment);
     }
     for (const name of ['click', 'input', 'submit', 'keydown', 'focusin', 'focusout',

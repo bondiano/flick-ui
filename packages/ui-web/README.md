@@ -107,10 +107,56 @@ returns the same model by identity, the host commits its log and starts the
 commands without overwriting the user's draft or selection. Send a model
 transition to accept or reject the draft. The default keeps inputs controlled.
 
-This implementation projects a full view per batch and patches retained
-nodes. Compiled read paths, per-component/store/query snapshots, client-only
-components, partial updates to nested streams and load measurements remain in
-[#17](https://github.com/bondiano/flick-ui/issues/17) and
+## Retained DOM targets and memoized subtrees
+
+At mount or hydration the host compiles the projected tree into slots holding
+the DOM nodes that own text, attributes, events and child lists. A compatible
+patch writes through those references. Changed element kinds, keys and
+fragment boundaries are reconciled locally. A reordered keyed list keeps a
+longest increasing subsequence in place, moving only the remaining siblings.
+Browsers with `moveBefore` preserve focus during those moves.
+
+Existing `project` callers get retained targets automatically and still build
+the view on each paint. A view with expensive pure subtrees can also opt into
+`Web.template`. Define the reference view and the browser plan together.
+
+```flick
+view : Web.Memo Row Msg -> Model -> N.Node Msg
+let view memo model = N.stack (List.map (memo row) model.rows)
+
+template : Web.Template Model Row Msg
+let template = Web.template view
+
+app : Web.Application Model Msg String
+let app =
+  Web.application Model.schema { name = "Rows"; init = { rows = [] }; view = template.view; update }
+```
+
+Export both `app` and `template` from the application module. SSR uses
+`app.view`. In the browser pass the matching template and the cached projector
+from the same build.
+
+```js
+import { app, template } from './dist/Bench.js';
+import { project_cached as project } from './dist/Ui/Web.js';
+import { validate } from './dist/Ui/Html.js';
+import { mount } from './js/dom.mjs';
+
+mount(container, app, { project, validate, template });
+```
+
+Use a stable builder and immutable inputs. Include every dependency in the
+input, including values read by event handlers. A new closure or a new record
+rebuilds the subtree even when its DOM key is unchanged. Reuse depends on
+builder and input identity within a root across consecutive renders. A
+template has one input type. The parent still enumerates the list. An
+unchanged element skips projection and DOM patching except for live controls,
+such as a text field whose draft diverged from its model.
+
+These slots are compiled at runtime. Compiler-generated model read paths
+and automatic tracking of dependencies remain separate work. See the
+[runnable Flick and Elm benchmark](../../bench/web/README.md) and the web
+roadmap in [#17](https://github.com/bondiano/flick-ui/issues/17) and
 [#18](https://github.com/bondiano/flick-ui/issues/18).
 
 ## Keyboard, focus and positioning
