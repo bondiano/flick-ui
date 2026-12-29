@@ -1,0 +1,136 @@
+/// Both generators accept the same ordered stream. No option is executable source.
+module Render exposing (Document, source)
+
+header : Bool -> String
+let header apple =
+  if apple then
+    "import SwiftUI\n\nstruct GeneratedView: View {\n    @ObservedObject var store: FlickStore\n\n    var body: some View {\n        VStack(spacing: 16) {\n"
+  else
+    "package dev.flick.ui\n\nimport androidx.compose.foundation.lazy.items\nimport androidx.compose.runtime.Composable\n\n@Composable\nfun GeneratedScreen(snapshot: Snapshot, send: (Message) -> Unit) {\n    NativePage {\n"
+
+footer : Bool -> String
+let footer apple = if apple then "        }\n        .padding()\n    }\n}\n" else "    }\n}\n"
+
+rows : Bool -> String
+let rows apple =
+  if apple then
+    "List(store.snapshot.items) { item in\n                    TextField(\"Item \\(item.id)\", text: store.binding(for: item.id))\n                        .accessibilityLabel(\"Item \\(item.id)\")\n                        .accessibilityIdentifier(\"item-\\(item.id)\")\n                }"
+  else
+    "items(snapshot.items, key = { it.id }) { row ->\n                Editor(\"Item ${row.id}\", row.title) { send(Message.Edit(row.id, it)) }\n            }"
+
+action : String -> Option String
+let action = fun
+  | "Increment" -> Some "increment"
+  | "Reorder" -> Some "reorder"
+  | "Open" -> Some "open"
+  | "Back" -> Some "back"
+  | "Load" -> Some "load"
+  | "Cancel" -> Some "cancel"
+  | _ -> None
+
+safe_at : Int -> String -> Bool
+let rec safe_at i value =
+  match String.char_code_at i value with
+  | None -> true
+  | Some code -> code >= 32 && code != 34 && code != 36 && code != 92 && safe_at (i + 1) value
+
+safe : String -> Bool
+let safe value = value != "" && safe_at 0 value
+
+key_at : Int -> String -> Bool
+let rec key_at i value =
+  match String.char_code_at i value with
+  | None -> i > 0
+  | Some code ->
+    let letter = code >= 97 && code <= 122
+    let extra = code == 45 || (code >= 48 && code <= 57)
+    (letter || (i > 0 && extra)) && key_at (i + 1) value
+
+valid_key : List String -> String -> Bool
+let valid_key keys key =
+  not (String.starts_with "item-" key) && key_at 0 key && not (List.any (== key) keys)
+
+button : Bool -> List String -> String -> (String, String) -> Option String
+let button apple keys msg (key, label) =
+  match action msg with
+  | Some name when valid_key keys key && safe label ->
+    if apple then
+      Some
+        ("Button(\""
+          ++ label
+          ++ "\") { store.send(."
+          ++ name
+          ++ ") }.accessibilityIdentifier(\""
+          ++ key
+          ++ "\")")
+    else
+      Some ("item { Action(\"" ++ label ++ "\") { send(Message." ++ msg ++ ") } }")
+  | _ -> None
+
+count : Bool -> String -> String
+let count apple prefix =
+  if apple then
+    "Text(\"" ++ prefix ++ "\\(store.snapshot.count)\").accessibilityIdentifier(\"count\")"
+  else
+    "item { Label(\"" ++ prefix ++ "${snapshot.count}\") }"
+
+indent : Bool -> String
+let indent apple = if apple then "            " else "        "
+
+status : Bool -> String
+let status apple =
+  if apple then
+    "Text(store.snapshot.status).accessibilityIdentifier(\"status\")"
+  else
+    "item { Label(snapshot.status) }"
+
+type alias Document = { source : String; mapping : String; keys : List String; edited : Bool }
+
+emit : Document -> String -> Document
+let emit doc line =
+  let at = List.length (String.split "\n" doc.source)
+  { ...doc; source = doc.source ++ line ++ "\n"; mapping = doc.mapping ++ show at ++ "\n" }
+
+close : Bool -> Bool -> Document -> Option Document
+let close apple detail result =
+  if detail || not result.edited then
+    None
+  else
+    let doc = emit result (indent apple ++ "}")
+    Some { ...doc; source = doc.source ++ footer apple }
+
+can_edit : Bool -> Document -> Bool
+let can_edit detail doc = not detail && not doc.edited
+
+lines : Bool -> Bool -> Document -> List String -> Option Document
+let rec lines apple detail result facts =
+  let base = indent apple
+  let inner = base ++ "    "
+  match facts with
+  | ["status", ...rest] when detail -> lines apple detail (emit result (inner ++ status apple)) rest
+  | ["button", msg, key, label, ...rest] ->
+    match button apple result.keys msg (key, label) with
+    | None -> None
+    | Some line ->
+      let next = { ...result; keys = List.append [key] result.keys }
+      lines apple detail (emit next (inner ++ line)) rest
+  | ["else", ...rest] when detail -> lines apple false (emit result (base ++ "} else {")) rest
+  | ["edit-rows", ...rest] when can_edit detail result ->
+    lines apple detail (emit { ...result; edited = true } (inner ++ rows apple)) rest
+  | ["end"] -> close apple detail result
+  | _ -> None
+
+source : String -> List String -> Option Document
+let source platform facts =
+  let apple = platform == "apple"
+  match facts with
+  | ["ui-v1", "count", prefix, "if-detail", ...rest] when (apple || platform == "android")
+    && safe prefix ->
+    let base = indent apple
+    let guard = if apple then "if store.snapshot.detail {" else "if (snapshot.detail) {"
+    let doc =
+      emit
+        { source = header apple; mapping = ""; keys = ["count", "status"]; edited = false }
+        (base ++ count apple prefix)
+    lines apple true (emit doc (base ++ guard)) rest
+  | _ -> None

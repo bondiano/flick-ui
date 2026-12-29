@@ -2,6 +2,10 @@
 
 Portable MVU runtime, web hosts, typed routes and forms for [Flick 0.5.0](https://github.com/bondiano/flick-lang/releases/tag/v0.5.0). The current packages build views with `Ui.Node`. The [roadmap](./docs/architecture.md) covers compiled templates, testing tools, accessible components and native hosts.
 
+## Native mobile targets
+
+The [mobile notebook](targets/README.md) generates SwiftUI and Jetpack Compose from the same checked Flick program. The native VM owns the model. Follow the [Apple](targets/apple/README.md) and [Android](targets/android/README.md) guides for the simulator and emulator profiles.
+
 ## Goals
 
 `flick-ui` implements the MVU architecture defined in the [portable UI contract](https://github.com/bondiano/flick-lang/blob/main/docs/src/content/docs/contributing/portable-ui-contract.md) with one pure Flick core shared across the VM, JS (`rt`), and Go backends, keeping only host operations in platform code:

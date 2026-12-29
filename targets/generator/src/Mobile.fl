@@ -1,0 +1,188 @@
+module Mobile exposing (..)
+
+import Backend.Bindings exposing (..)
+import Bytes
+import Render
+
+capability : Capability
+let capability = {
+  name = "flick.check-target"
+  version = "0.1.0"
+}
+
+range : String -> String -> VersionRange
+let range start end_ = {
+  minimum = start
+  maximum_exclusive = end_
+}
+
+@export "describe"
+describe : Unit -> Descriptor
+let describe () = {
+  identity = {
+    id = "flick-ui/mobile"
+    version = "0.1.0"
+  }
+  backend_api = range "0.1.0" "0.2.0"
+  ir = range "0.35.0" "0.36.0"
+  language = range "0.5.0" "0.6.0"
+  runtime_abis = [
+    {
+      name = "flickrt"
+      versions = range "0.5.0" "0.6.0"
+    },
+    {
+      name = "flick.kernel"
+      versions = range "0.1.0" "0.2.0"
+    },
+  ]
+  environments = [
+    {
+      backend = "mobile"
+      platform = "apple"
+    },
+    { backend = "mobile"; platform = "android" },
+  ]
+  tags = ["mobile"]
+  axes = []
+  profiles = [ProfileDebug, ProfileRelease]
+  modes = [ModeWholeProgram]
+  capabilities = [capability]
+  options = [
+    {
+      parameter = {
+        name = "view"
+        kind_ = CommandValueKindText
+        multiple = true
+        required = true
+        help = "Ordered portable UI v1 facts"
+      }
+      default = None
+      implicit_value = None
+      choices = []
+      verbs = [VerbBuild]
+    },
+  ]
+  launch_runtimes = []
+  host_tools = []
+  projections = []
+  stages_by_class_option = None
+  foreign_extension = None
+  foreign_suffixes = []
+  handled_services = []
+  foreign_adapters = []
+  type_form_attributes = []
+  value_abi = None
+}
+
+render : BuildRequest -> Result (List Diagnostic) Render.Document
+let render request =
+  let facts = List.map .value (List.filter (_.key == "option.view") request.target.options)
+  let platform = request.target.environment.platform
+  match Render.source platform facts with
+  | Some source -> Ok source
+  | None ->
+    Err [
+      {
+        code = "P012"
+        severity = SeverityError
+        message = "Expected portable UI v1 facts for the mobile profile"
+        span = None
+        notes = []
+      },
+    ]
+
+@export "check-target"
+check_target : BuildRequest -> Result (List Diagnostic) TargetSupport
+let check_target request =
+  match render request with
+  | Err errors -> Err errors
+  | Ok _ -> Ok { capabilities = [capability] }
+
+@export "generate"
+generate : BuildRequest -> Result (List Diagnostic) BuildResult
+let generate request =
+  match render request with
+  | Err errors -> Err errors
+  | Ok source ->
+    let apple = request.target.environment.platform == "apple"
+    Ok {
+      artifacts = [
+        {
+          id = "view"
+          path = if apple then "GeneratedView.swift" else "GeneratedScreen.kt"
+          kind_ = ArtifactKindSource
+          bytes = Bytes.encode_utf8 source.source
+        },
+        {
+          id = "origins"
+          path = "view.lines"
+          kind_ = ArtifactKindSourceMap
+          bytes = Bytes.encode_utf8 source.mapping
+        },
+      ]
+      steps = []
+      runtime_dependencies = []
+      launches = []
+      diagnostics = []
+    }
+
+@export "package-files"
+package_files : Unit -> List String
+let package_files () = []
+
+@export "packages"
+packages : List ProjectFile -> List CommandDependency -> List OptionValue -> Packages
+let packages _ _ _ = {
+  name = None
+  version = None
+  declared = []
+  sources = []
+  runtime = []
+  inputs = []
+  diagnostics = []
+  needs = []
+}
+
+@export "flick:command/command@0.1.0#describe"
+command_describe : Unit -> List CommandDescriptor
+let command_describe _ = []
+
+@export "flick:command/command@0.1.0#run"
+command_run : CommandInvocation -> Result (List CommandDiagnostic) CommandPlan
+let command_run _ = Err []
+
+@export "flick:command/command@0.1.0#resume"
+command_resume :
+  Bytes.Bytes ->
+  List CommandFile ->
+  List CommandAnswer ->
+  Result (List CommandDiagnostic) CommandPlan
+let command_resume _ _ _ = Err []
+
+@export "flick:command/command@0.1.0#open"
+command_open : CommandInvocation -> Result (List CommandDiagnostic) CommandOpened
+let command_open _ = Err []
+
+@export "flick:command/command@0.1.0#handle"
+command_handle : Bytes.Bytes -> Bytes.Bytes -> List CommandAnswer -> Result String CommandHandled
+let command_handle _ _ _ = Err "no session"
+
+@export "flick:command/command@0.1.0#close"
+command_close : Bytes.Bytes -> CommandPlan
+let command_close _ = {
+  files = []
+  steps = []
+  diagnostics = []
+  stdout = Bytes.empty
+  resume = None
+  needs = []
+}
+
+@export "flick:command/command@0.1.0#templates"
+command_templates : Unit -> List CommandTemplateDescriptor
+let command_templates _ = []
+
+@export "flick:command/command@0.1.0#scaffold"
+command_scaffold : CommandTemplateRequest -> Result (List CommandDiagnostic) CommandPlan
+let command_scaffold _ = Err []

@@ -16,6 +16,7 @@ export FLICK_NO_CHECKOUT_STD := env("FLICK_NO_CHECKOUT_STD", "1")
 
 # Keep official release contents isolated from compiler development checkouts.
 export FLICK_STORE := env("FLICK_STORE", justfile_directory() / ".flick" / "store")
+export FLICK_LANG := env("FLICK_LANG", justfile_directory() / ".." / "flick-lang")
 
 default:
     @just --list
@@ -23,6 +24,9 @@ default:
 # Install locked Flick packages and JS runtime dependencies.
 setup:
     flick install --locked
+    flick install --locked --project targets/demo
+    flick install --locked --project targets/demo/checks
+    pnpm --dir targets/demo install --frozen-lockfile
     flick install --locked --project tools/devtools
     flick install --locked --project formal/runner
     flick install --locked --project packages/ui-web/fixtures/go
@@ -38,6 +42,8 @@ setup:
 # Verify that a populated store satisfies the committed locks without a network.
 install-offline:
     flick install --locked --offline
+    flick install --locked --offline --project targets/demo
+    flick install --locked --offline --project targets/demo/checks
     flick install --locked --offline --project tools/devtools
     flick install --locked --offline --project formal/runner
     flick install --locked --offline --project packages/ui-web/fixtures/go
@@ -52,16 +58,23 @@ doctor:
 # Format all Flick sources in place.
 fix:
     flick fmt
+    flick fmt --project targets/demo
+    flick fmt targets/demo/checks/test
+    flick fmt targets/generator/src
     flick fmt packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src
 
 # Verify formatting without modifying files.
 fmt-check:
     flick fmt --check
+    flick fmt --check --project targets/demo
+    flick fmt --check targets/demo/checks/test
+    flick fmt --check targets/generator/src
     flick fmt --check packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src
 
 # Format check and strict type/lint check across the workspace.
 check: fmt-check
     flick check --warnings-as-errors
+    flick check --project targets/demo --warnings-as-errors
     flick check --project tools/devtools --warnings-as-errors
 
 # Build library artifacts for targets that support library builds.
@@ -128,4 +141,35 @@ bundle-size: build
     node scripts/bundle-size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web
+ci: check build test contracts test-web native-demo
+
+# Independent portable expectations, also executed by the mobile hosts.
+native-demo:
+    flick test --project targets/demo/checks --target vm --forbid-only --warnings-as-errors
+    flick test --project targets/demo/checks --target vm --native off --forbid-only --warnings-as-errors
+    flick test --project targets/demo/checks --target vm --vm-tier reference --forbid-only --warnings-as-errors
+    flick test --project targets/demo/checks --target js --forbid-only --warnings-as-errors
+    flick test --project targets/demo/checks --target go --forbid-only --warnings-as-errors
+    flick build --project targets/demo --target js --warnings-as-errors
+    node --test targets/demo/test-web.test.mjs
+
+# Build the backend component, check both projections and publish together.
+native-generate:
+    node targets/generator/build.mjs
+
+native-contracts: native-generate
+    node --test targets/generator/contract.test.mjs
+    python3 -B targets/apple/Tests/test_driver.py
+
+native-core:
+    cd "$FLICK_LANG" && cargo rustc --locked -p flick-vm-c --lib --features dist-mobile --crate-type staticlib
+
+apple mode="build": native-generate native-core
+    cd "$FLICK_LANG" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --locked -p flick-vm-c --target aarch64-apple-ios-sim --lib --features dist-mobile --crate-type staticlib
+    python3 -B targets/apple/apple.py "{{mode}}"
+
+android mode="build": native-generate
+    targets/android/android.sh "{{mode}}"
+
+native-host: native-contracts native-core
+    targets/android/host-test.sh

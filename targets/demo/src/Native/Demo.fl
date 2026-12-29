@@ -1,0 +1,170 @@
+/// One pure program for mobile and web. Each active request owns its revision.
+module Native.Demo exposing (
+  Item,
+  Model,
+  Msg(..),
+  Command(..),
+  demo,
+  update,
+  policy,
+  view,
+  row,
+  init,
+  dispatch,
+  snapshot,
+)
+
+import Codec
+import Json
+import Ui.Core as Core
+import Ui.Node as N
+
+type alias Item = { id : Int; title : String }
+  deriving Schema
+
+type alias Model = {
+  version : Int
+  revision : Int
+  count : Int
+  detail : Bool
+  items : List Item
+  request : Int
+  status : String
+} deriving Schema
+
+type Msg =
+  | Increment
+  | Reorder
+  | Edit Int String
+  | Open
+  | Back
+  | Load
+  | Cancel
+  | Loaded Int
+  | Failed Int
+type Command = Fetch Int
+
+policy : Command -> Core.Policy
+let policy = fun
+  | Fetch _ -> Core.Latest
+
+commit : Model -> Core.Next Model Command
+let commit model = Core.stay { ...model; revision = model.revision + 1 }
+
+edit : Model -> Int -> String -> Core.Next Model Command
+let edit model id title =
+  if model.detail || not (List.any (_.id == id) model.items) then
+    Core.stay model
+  else
+    let change = fun item -> if item.id == id then { ...item; title } else item
+    commit { ...model; items = List.map change model.items }
+
+finish : Model -> Int -> String -> Core.Next Model Command
+let finish model token status =
+  if token > 0 && token == model.request then
+    commit { ...model; request = 0; status }
+  else
+    Core.stay model
+
+start : Model -> Core.Next Model Command
+let start model =
+  if model.detail then
+    let revision = model.revision + 1
+    Core.with_cmd { ...model; revision; request = revision; status = "Loading" } (Fetch revision)
+  else
+    Core.stay model
+
+navigate : Model -> Bool -> Core.Next Model Command
+let navigate model detail =
+  if detail == model.detail then
+    Core.stay model
+  else
+    let status = if model.request > 0 then "Cancelled" else "Idle"
+    commit { ...model; detail; status; request = 0 }
+
+home : Model -> Model -> Core.Next Model Command
+let home model changed = if model.detail then Core.stay model else commit changed
+
+update : Model -> Msg -> Core.Next Model Command
+let update model = fun
+  | Increment -> home model { ...model; count = model.count + 1 }
+  | Reorder -> home model { ...model; items = List.reverse model.items }
+  | Edit id title -> edit model id title
+  | Open -> navigate model true
+  | Back -> navigate model false
+  | Load -> start model
+  | Cancel -> finish model model.request "Cancelled"
+  | Loaded token -> finish model token "Loaded"
+  | Failed token -> finish model token "Failed"
+
+row : Item -> N.Node Msg
+let row item = N.keyed (show item.id) (N.input item.title [N.on_input (Edit item.id)])
+
+view : Model -> N.Node Msg
+let view model =
+  N.stack [
+    N.text ("Count: " ++ show model.count),
+    (
+      if model.detail then
+        N.fragment [
+          N.text model.status,
+          N.keyed "load" (N.button [N.on_click Load] [N.text "Load"]),
+          N.keyed "cancel" (N.button [N.on_click Cancel] [N.text "Cancel"]),
+          N.keyed "back" (N.button [N.on_click Back] [N.text "Back"]),
+        ]
+      else
+        N.fragment [
+          N.keyed "increment" (N.button [N.on_click Increment] [N.text "Increment"]),
+          N.fragment (List.map row model.items),
+          N.keyed "reorder" (N.button [N.on_click Reorder] [N.text "Reorder"]),
+          N.keyed "open" (N.button [N.on_click Open] [N.text "Details"]),
+        ]
+    ),
+  ]
+
+demo : Core.Program Model Msg (N.Node Msg) Command
+let demo = {
+  name = "Notebook"
+  init = {
+    version = 1
+    revision = 0
+    count = 0
+    detail = false
+    items = [{ id = 1; title = "One" }, { id = 2; title = "Two" }]
+    request = 0
+    status = "Idle"
+  }
+  update
+  view
+}
+
+init : Unit -> Model
+let init () = demo.init
+
+decode : List String -> Option Msg
+let decode = fun
+  | ["increment"] -> Some Increment
+  | ["reorder"] -> Some Reorder
+  | ["open"] -> Some Open
+  | ["back"] -> Some Back
+  | ["load"] -> Some Load
+  | ["cancel"] -> Some Cancel
+  | ["loaded", token] -> Option.map Loaded (Int.parse token)
+  | ["failed", token] -> Option.map Failed (Int.parse token)
+  | ["edit", key, first, ...rest] ->
+    let title = String.join ":" (List.append [first] rest)
+    Option.map (Edit _ title) (Int.parse key)
+  | _ -> None
+
+/// The command stays cold until the host observes its committed request token.
+dispatch : Model -> String -> Model
+let dispatch model payload =
+  match decode (String.split ":" payload) with
+  | None -> model
+  | Some msg -> Core.next_model (update model msg)
+
+snapshot : Model -> String
+let snapshot model =
+  match Codec.encode_result (Codec.json Model.schema) model with
+  | Ok json -> Json.stringify json
+  | Err _ -> ""

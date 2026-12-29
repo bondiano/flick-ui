@@ -1,0 +1,240 @@
+{
+  "version": 1,
+  "component": "Native.Demo.demo",
+  "name": "Notebook",
+  "model": {
+    "count": "Int",
+    "detail": "Bool",
+    "items": [
+      {
+        "id": "Int",
+        "title": "String"
+      }
+    ],
+    "request": "Int",
+    "revision": "Int",
+    "status": "String",
+    "version": "Int"
+  },
+  "messages": {
+    "Increment": [],
+    "Reorder": [],
+    "Edit": [
+      "Int",
+      "String"
+    ],
+    "Open": [],
+    "Back": [],
+    "Load": [],
+    "Cancel": [],
+    "Loaded": [
+      "Int"
+    ],
+    "Failed": [
+      "Int"
+    ]
+  },
+  "update": "update",
+  "view": "view",
+  "commands": [
+    {
+      "name": "Fetch",
+      "args": [
+        "Int"
+      ],
+      "policy": "Latest",
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 719,
+        "end": 749,
+        "line": 48,
+        "column": 14
+      }
+    }
+  ],
+  "subscriptions": [],
+  "stores": [],
+  "styles": [],
+  "capabilities": [
+    "portable"
+  ],
+  "reads": [
+    "count",
+    "detail",
+    "status",
+    "items"
+  ],
+  "list": {
+    "path": "items",
+    "key": "id",
+    "read": "title",
+    "message": "Edit",
+    "at": {
+      "file": "Native/Demo.fl",
+      "start": 2574,
+      "end": 2586,
+      "line": 101,
+      "column": 25
+    }
+  },
+  "nodes": [
+    {
+      "op": "count",
+      "args": [
+        "Count: "
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2698,
+        "end": 2736,
+        "line": 106,
+        "column": 5
+      }
+    },
+    {
+      "op": "if-detail",
+      "args": [],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2779,
+        "end": 3051,
+        "line": 109,
+        "column": 9
+      }
+    },
+    {
+      "op": "status",
+      "args": [],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2802,
+        "end": 2821,
+        "line": 110,
+        "column": 11
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Load",
+        "load",
+        "Load"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2833,
+        "end": 2892,
+        "line": 111,
+        "column": 11
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Cancel",
+        "cancel",
+        "Cancel"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2904,
+        "end": 2969,
+        "line": 112,
+        "column": 11
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Back",
+        "back",
+        "Back"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2981,
+        "end": 3040,
+        "line": 113,
+        "column": 11
+      }
+    },
+    {
+      "op": "else",
+      "args": [],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 3071,
+        "end": 3382,
+        "line": 116,
+        "column": 9
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Increment",
+        "increment",
+        "Increment"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 3094,
+        "end": 3168,
+        "line": 117,
+        "column": 11
+      }
+    },
+    {
+      "op": "edit-rows",
+      "args": [],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 3180,
+        "end": 3217,
+        "line": 118,
+        "column": 11
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Reorder",
+        "reorder",
+        "Reorder"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 3229,
+        "end": 3297,
+        "line": 119,
+        "column": 11
+      }
+    },
+    {
+      "op": "button",
+      "args": [
+        "Open",
+        "open",
+        "Details"
+      ],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 3309,
+        "end": 3371,
+        "line": 120,
+        "column": 11
+      }
+    },
+    {
+      "op": "end",
+      "args": [],
+      "at": {
+        "file": "Native/Demo.fl",
+        "start": 2750,
+        "end": 3382,
+        "line": 108,
+        "column": 7
+      }
+    }
+  ]
+}

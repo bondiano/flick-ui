@@ -1,0 +1,33 @@
+schema-version = 1
+
+[package]
+name = "native-demo"
+version = "0.1.0"
+flick = ">=0.5, <0.6"
+
+[project]
+kind = "lib"
+source-dir = "src"
+test-dir = "test"
+
+[dependencies]
+std = "0.5.0"
+ui-core = { path = "../../packages/ui-core" }
+
+[build]
+target = "vm"
+
+[target.js]
+runtime = "rt"
+
+[tools]
+"flick/js" = ["pnpm"]
+"flick/go" = ["go"]
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4

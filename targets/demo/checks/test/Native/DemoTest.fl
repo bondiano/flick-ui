@@ -1,0 +1,74 @@
+module Native.DemoTest
+
+import Native.Demo as Demo
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host exposing (BindingId(..))
+import Ui.Node exposing (EventSnapshot(..))
+
+run : List String -> Demo.Model
+let run = List.fold_left Demo.dispatch (Demo.init ()) _
+
+suite "Portable notebook outcomes" {
+  test "replaying raw messages without a host preserves the active request" {
+    let apply = fun model msg -> Core.next_model (Demo.demo.update model msg)
+    let events = [Demo.Open, Demo.Load, Demo.Load, Demo.Loaded 2]
+    let pending = List.fold_left apply Demo.demo.init events
+    expect pending.request |> to.equal 3
+    expect pending.status |> to.equal "Loading"
+    expect pending.revision |> to.equal 3
+    let completed = apply pending (Demo.Loaded 3)
+    expect completed.status |> to.equal "Loaded"
+    expect completed.request |> to.equal 0
+    expect completed.revision |> to.equal 4
+  }
+
+  test "reordering preserves identity, editing preserves punctuation and Unicode" {
+    let model = run ["increment", "reorder", "edit:1:A:📝", "edit:9:missing"]
+    expect model.count |> to.equal 1
+    expect model.revision |> to.equal 3
+    expect (List.map .id model.items) |> to.equal [2, 1]
+    expect (List.map .title model.items) |> to.equal ["Two", "A:📝"]
+    let empty = Demo.dispatch model "edit:2:"
+    expect (List.map .title empty.items) |> to.equal ["", "A:📝"]
+  }
+
+  test "commands are cold and only the latest token can commit" {
+    let screen = run ["open"]
+    let step = Demo.update screen Demo.Load
+    expect screen.request |> to.equal 0
+    expect (Core.next_model step).request |> to.equal 2
+    expect (Core.next_model step).status |> to.equal "Loading"
+    expect (Core.next_cmds step |> List.length) |> to.equal 1
+    let busy = run ["open", "load", "load", "loaded:2", "edit:1:hidden", "increment"]
+    expect busy.revision |> to.equal 3
+    expect busy.request |> to.equal 3
+    expect busy.status |> to.equal "Loading"
+    let failure = Demo.dispatch busy "failed:3"
+    expect failure.status |> to.equal "Failed"
+    expect failure.request |> to.equal 0
+    let retry = Demo.dispatch failure "load"
+    expect (Demo.dispatch retry "loaded:5").status |> to.equal "Loaded"
+  }
+
+  test "leaving, reopening and cancelling revoke old completions" {
+    let left = run ["open", "load", "back", "loaded:2", "cancel"]
+    expect left.status |> to.equal "Cancelled"
+    expect left.detail |> to.equal false
+    expect left.revision |> to.equal 3
+    let reopened = Demo.dispatch left "open"
+    expect reopened.status |> to.equal "Idle"
+    let cancelled = run ["open", "load", "cancel", "failed:2", "loaded:0", "bogus"]
+    expect cancelled.request |> to.equal 0
+    expect cancelled.revision |> to.equal 3
+    expect cancelled.status |> to.equal "Cancelled"
+  }
+
+  test "the portable view dispatches actual clicks" {
+    let root = Host.mount Demo.demo
+    expect (Host.texts root) |> to.equal ["Count: 0", "Increment", "Reorder", "Details"]
+    let _ = Host.dispatch root (BindingId 0) ClickEvent
+    expect (Host.texts root) |> to.equal ["Count: 1", "Increment", "Reorder", "Details"]
+    Host.close root
+  }
+}
