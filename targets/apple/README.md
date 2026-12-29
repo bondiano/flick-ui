@@ -74,6 +74,9 @@ Rebuild a corrupt entry by removing just its reported cache directory.
   Provider failure sends `failed:<token>`. ABI, image and decode errors close
   the worker and display an error. The fixture reducer is excluded from all
   native builds.
+* While typing, each field echoes the latest input until the serial worker
+  has answered all outstanding edits for that ID. Ignored edits also get a
+  response. Closing the root discards pending text and revokes old bindings.
 * The Swift harness checks worker affinity, snapshot copying, stale events,
   repeated close, reentrant delivery and release counts. XCUITest checks
   both screens, values and coordinates after reorder, load success and error,

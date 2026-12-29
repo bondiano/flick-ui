@@ -59,6 +59,9 @@ final class FlickStore: ObservableObject {
     private var generation = 0
     private var request = 0
     private var operation: Task<Void, Never>?
+    // TextField reads its binding synchronously. Keep the latest input visible
+    // until the worker has answered every edit for that row, even for A → B → A.
+    private var edits: [Int: (text: String, pending: Int)] = [:]
 
     init(factory: @escaping Factory, provider: @escaping Provider) {
         self.factory = factory
@@ -75,9 +78,10 @@ final class FlickStore: ObservableObject {
         worker = Task { [weak self, factory, generation, previous = worker] in
             await previous?.value
             guard !Task.isCancelled else { return }
-            await sink.run(factory: factory) { [weak self] result in
+            await sink.run(factory: factory) { [weak self] result, edited in
                 guard let self, self.generation == generation else { return }
                 do {
+                    if let edited { self.acknowledge(edited) }
                     try self.publish(result.get(), generation: generation)
                 } catch {
                     self.close()
@@ -88,12 +92,28 @@ final class FlickStore: ObservableObject {
     }
 
     func send(_ message: Message) {
-        inbox?.send(message)
+        guard let inbox else { return }
+        if case let .edit(id, text) = message {
+            edits[id] = (text, (edits[id]?.pending ?? 0) + 1)
+        }
+        inbox.send(message)
+    }
+
+    private func acknowledge(_ id: Int) {
+        guard let edit = edits[id] else { return }
+        if edit.pending == 1 { edits.removeValue(forKey: id) }
+        else { edits[id] = (edit.text, edit.pending - 1) }
     }
 
     func binding(for id: Int) -> Binding<String> {
-        Binding(get: { self.snapshot.items.first { $0.id == id }?.title ?? "" },
-                set: { self.send(.edit(id, $0)) })
+        let owner = generation
+        return Binding(get: {
+            guard owner == self.generation else { return "" }
+            return self.edits[id]?.text ?? self.snapshot.items.first { $0.id == id }?.title ?? ""
+        }, set: { text in
+            guard owner == self.generation else { return }
+            self.send(.edit(id, text))
+        })
     }
 
     @discardableResult
@@ -101,6 +121,7 @@ final class FlickStore: ObservableObject {
         guard let inbox else { return worker }
         self.inbox = nil
         generation += 1
+        edits.removeAll()
         operation?.cancel()
         operation = nil
         request = 0

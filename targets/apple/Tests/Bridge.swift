@@ -91,6 +91,7 @@ struct Bridge {
         } catch BridgeError.open {}
         #endif
         try directTrace(factory)
+        try await rapidEdits(factory)
         try await lifecycle(factory)
         try await invalidSnapshot(0, "Idle", version: 2)
         try await invalidSnapshot(2, "Loading")
@@ -99,6 +100,44 @@ struct Bridge {
         try await invalidSnapshot(0, "Loading")
         try await invalidSnapshot(1, "Idle")
         print("Apple bridge: state, ownership, cancellation and reentrant delivery passed")
+    }
+
+    static func rapidEdits(_ factory: @escaping FlickStore.Factory) async throws {
+        let store = FlickStore(factory: factory, provider: { _ in fatalError("unexpected load") })
+        store.attach()
+        try await eventually { store.snapshot.revision == 0 }
+        let first = store.binding(for: 1)
+        let second = store.binding(for: 2)
+        // All writes run on the main actor before it can process the first response.
+        first.wrappedValue = "One XYZ"
+        first.wrappedValue = "One XY"
+        second.wrappedValue = "Two!"
+        first.wrappedValue = "One XYZ"
+        precondition(first.wrappedValue == "One XYZ" && second.wrappedValue == "Two!")
+        let subscription = store.$snapshot.sink { state in
+            if state.revision == 3 {
+                precondition(first.wrappedValue == "One XYZ", "older response overwrote input")
+            }
+        }
+        store.send(.reorder)
+        try await eventually { store.snapshot.revision == 5 }
+        subscription.cancel()
+        precondition(store.snapshot.items == [Item(id: 2, title: "Two!"), Item(id: 1, title: "One XYZ")])
+        // A no-op edit on the details screen still acknowledges the pending input.
+        store.send(.open)
+        first.wrappedValue = "hidden"
+        store.send(.back)
+        try await eventually { store.snapshot.revision == 7 }
+        precondition(first.wrappedValue == "One XYZ")
+        first.wrappedValue = "uncommitted"
+        await store.close()?.value
+        store.attach()
+        try await eventually { store.snapshot.revision == 0 }
+        first.wrappedValue = "late"
+        store.send(.increment)
+        try await eventually { store.snapshot.count == 1 }
+        precondition(store.binding(for: 1).wrappedValue == "One" && store.snapshot.revision == 1)
+        await store.close()?.value
     }
 
     static func invalidSnapshot(_ request: Int, _ status: String, version: Int = 1,

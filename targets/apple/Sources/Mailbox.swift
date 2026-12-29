@@ -32,7 +32,7 @@ final class Mailbox: @unchecked Sendable {
         return closed ? nil : pending.removeFirst()
     }
 
-    typealias Publish = @MainActor @Sendable (Result<Snapshot, Error>) -> Void
+    typealias Publish = @MainActor @Sendable (Result<Snapshot, Error>, Int?) -> Void
 
     func run(factory: @escaping FlickStore.Factory, publish: @escaping Publish) async {
         await withCheckedContinuation { (stopped: CheckedContinuation<Void, Never>) in
@@ -48,14 +48,16 @@ final class Mailbox: @unchecked Sendable {
         do {
             let core = try factory()
             defer { core.close() }
-            repeat {
-                let next = try core.read()
-                DispatchQueue.main.async { publish(.success(next)) }
-                guard let message = receive() else { break }
+            let initial = try core.read()
+            DispatchQueue.main.async { publish(.success(initial), nil) }
+            while let message = receive() {
                 try core.send(message)
-            } while true
+                let next = try core.read()
+                let edited: Int? = if case let .edit(id, _) = message { id } else { nil }
+                DispatchQueue.main.async { publish(.success(next), edited) }
+            }
         } catch {
-            DispatchQueue.main.async { publish(.failure(error)) }
+            DispatchQueue.main.async { publish(.failure(error), nil) }
         }
     }
 }
