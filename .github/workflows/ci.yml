@@ -44,6 +44,7 @@ jobs:
             packages/*/pnpm-lock.yaml
             formal/runner/pnpm-lock.yaml
             tools/devtools/pnpm-lock.yaml
+            targets/demo/pnpm-lock.yaml
 
       - name: Install dependencies
         run: just setup

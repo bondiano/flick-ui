@@ -104,10 +104,12 @@ lacks GPU support must report a reachable `Gpu.surface` at its use site.
 
 ### Track 4: Native mobile targets
 
+The [native profile](../targets/README.md) shares one typed UI projection and a Flick-authored backend component. SwiftUI and Compose own platform controls. A serial worker owns a mobile VM session, sends messages and copies snapshots through ABI v1. The host starts a cancellable timer only after a committed request. Both packaging drivers consume an immutable generation. The app has no browser dependency.
+
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#15](https://github.com/bondiano/flick-ui/issues/15) (SW) | Native Apple UI apps (SwiftUI generation + Swift ABI bridge) | `targets/apple/` | Planned |
-| [#16](https://github.com/bondiano/flick-ui/issues/16) (AN) | Native Android UI apps (Jetpack Compose generation + JNI bridge) | `targets/android/` | Planned |
+| [#15](https://github.com/bondiano/flick-ui/issues/15) (SW) | Native Apple UI apps (SwiftUI generation + Swift ABI bridge) | `targets/apple/` | Mobile VM, iOS Simulator |
+| [#16](https://github.com/bondiano/flick-ui/issues/16) (AN) | Native Android UI apps (Jetpack Compose generation + JNI bridge) | `targets/android/` | Mobile VM, Android emulator |
 
 ## Portable runtime in `packages/ui-core`
 

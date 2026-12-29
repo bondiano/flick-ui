@@ -23,7 +23,7 @@ These instructions govern all work in `flick-ui`. Read [docs/architecture.md](do
 | Typed router & forms (`#13`) | `packages/ui-router/` | Active (derived and explicit fields) |
 | Reference model & Lean proofs (`#10`) | `formal/` | Active |
 | Desktop VM runner, renderer & Flick Desk (`#1`–`#7`) | `desktop/`, `examples/flick-desk/` | Planned |
-| Native Apple & Android targets (`#15`, `#16`) | `targets/` | Planned |
+| Native Apple & Android targets (`#15`, `#16`) | [`targets/`](targets/README.md) | Mobile VM, simulator and emulator |
 | Architecture & agent harness docs | `docs/`, `AGENTS.md`, `CONTRIBUTING.md` | Active |
 
 ## Workflow
@@ -40,6 +40,7 @@ just test-go   # Go native target
 just test      # all three backends (VM + JS + Go)
 just test-web  # real browser and server rendering
 just ci        # lint + build + test, including contracts and web hosts
+just native-contracts  # typed facts, component, recovery and packaging
 just model     # Lean proofs + acceptance examples + VM and JS comparison
 ```
 
