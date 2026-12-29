@@ -74,10 +74,21 @@ internal class Store(
         try {
             task()
         } catch (error: Exception) {
-            // A malformed frame ends this session. Keep the error visible until its owner closes.
-            timer?.cancel(false)
-            core?.close()
-            core = null
+            fail(error)
+        } catch (error: LinkageError) {
+            // JNI can fail on library load or on the first call to a missing symbol.
+            fail(error)
+        }
+    }
+
+    private fun fail(error: Throwable) {
+        timer?.cancel(false)
+        val session = core
+        core = null
+        try {
+            session?.close()
+        } finally {
+            // Missing cleanup symbols must not hide the original error or trigger another close.
             onMain { if (!closed.get()) failure(error.message ?: "Flick session failed") }
         }
     }

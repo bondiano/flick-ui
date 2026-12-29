@@ -102,6 +102,32 @@ private fun exerciseStore() {
     check(runCatching { seen.first().copy(items = listOf(Item(1, "a"), Item(1, "b"))) }.isFailure)
 }
 
+private fun exerciseLinkFailure() {
+    val events = LinkedBlockingQueue<() -> Unit>()
+    val errors = mutableListOf<String>()
+    val closes = AtomicInteger()
+    val broken = object : Core {
+        override fun snapshot(): Snapshot = throw UnsatisfiedLinkError("Missing snapshot symbol")
+        override fun send(message: Message) = error("Sent after link failure")
+        override fun close() { closes.incrementAndGet() }
+    }
+    fun verify(open: () -> Core, expected: String, expectedCloses: Int) {
+        val store = Store(open, { events.add(it) }, { error("Broken frame") }, errors::add)
+        try {
+            checkNotNull(events.poll(5, TimeUnit.SECONDS)) { "No link error published" }.invoke()
+            check(errors.single() == expected)
+            errors.clear()
+            store.send(Message.Increment)
+        } finally {
+            store.close()
+            store.close()
+        }
+        check(store.awaitClosed(5_000) && events.isEmpty() && closes.get() == expectedCloses)
+    }
+    verify({ throw UnsatisfiedLinkError("Missing JNI library") }, "Missing JNI library", 0)
+    verify({ broken }, "Missing snapshot symbol", 1)
+}
+
 private fun exerciseJni(image: ByteArray, result: File) {
     check(runCatching { NativeWire(image, 2).close() }.isFailure)
     check(runCatching { NativeWire(byteArrayOf(0)).close() }.isFailure)
@@ -133,6 +159,7 @@ private fun exerciseJni(image: ByteArray, result: File) {
 
 fun main(args: Array<String>) {
     exerciseStore()
+    exerciseLinkFailure()
     println("Android store: latest, cancellation, reentry, main-thread publication and cleanup passed")
     if (args.isNotEmpty()) exerciseJni(File(args[0]).readBytes(), File(args[1]))
 }

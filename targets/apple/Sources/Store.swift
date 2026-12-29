@@ -119,6 +119,9 @@ final class FlickStore: ObservableObject {
         guard generation == self.generation else { return }
         guard next.version == 1, next.revision >= 0, next.request >= 0,
               next.revision >= snapshot.revision,
+              next.request <= next.revision, next.detail || next.request == 0,
+              ["Idle", "Loading", "Cancelled", "Loaded", "Failed"].contains(next.status),
+              (next.request > 0) == (next.status == "Loading"),
               Set(next.items.map(\.id)).count == next.items.count else { throw BridgeError.snapshot }
         if next.revision == snapshot.revision {
             guard next == snapshot else { throw BridgeError.snapshot }

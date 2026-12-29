@@ -68,6 +68,25 @@ if [[ "$mode" != prototype ]]; then
     generated="$FLICK_ANDROID_SCREEN_DIR/GeneratedScreen.kt"
     image="$graph/main.fvm"
     file "$generated"
+    python3 - "$graph" "$lang/vm/c/include/flick_ui.h" "$mode" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+graph = Path(sys.argv[1])
+manifest = json.loads((graph / "manifest.json").read_text())
+if manifest.get("version") != 1 or manifest.get("abi") != 1:
+    sys.exit("Android target: unsupported generator manifest or ABI")
+files = ["android/GeneratedScreen.kt", "android/GeneratedScreen.kt.map.json"]
+if sys.argv[3] != "generated":
+    if hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest() != manifest.get("header"):
+        sys.exit("Android target: generated ABI header mismatch")
+    files.append("main.fvm")
+for name in files:
+    if hashlib.sha256((graph / name).read_bytes()).hexdigest() != manifest["files"].get(name):
+        sys.exit(f"Android target: changed generated artifact {name}")
+PY
 fi
 if [[ "$mode" == build || "$mode" == test ]]; then
     file "$image"

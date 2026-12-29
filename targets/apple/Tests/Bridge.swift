@@ -41,9 +41,9 @@ private final class WatchedCore: Core {
 }
 
 private final class InvalidCore: Core {
-    func read() throws -> Snapshot {
-        Snapshot(version: 2, revision: 0, count: 404, detail: false, items: [], request: 1, status: "")
-    }
+    let frame: Snapshot
+    init(_ frame: Snapshot) { self.frame = frame }
+    func read() throws -> Snapshot { frame }
     func send(_ message: Message) throws { fatalError("message reached incompatible core") }
     func close() {}
 }
@@ -92,13 +92,21 @@ struct Bridge {
         #endif
         try directTrace(factory)
         try await lifecycle(factory)
-        try await invalidSnapshot()
+        try await invalidSnapshot(0, "Idle", version: 2)
+        try await invalidSnapshot(2, "Loading")
+        try await invalidSnapshot(1, "Loading", detail: false)
+        try await invalidSnapshot(0, "Unknown")
+        try await invalidSnapshot(0, "Loading")
+        try await invalidSnapshot(1, "Idle")
         print("Apple bridge: state, ownership, cancellation and reentrant delivery passed")
     }
 
-    static func invalidSnapshot() async throws {
+    static func invalidSnapshot(_ request: Int, _ status: String, version: Int = 1,
+                                detail: Bool = true) async throws {
         let audit = Audit()
-        let store = FlickStore(factory: { WatchedCore(InvalidCore(), audit) },
+        let frame = Snapshot(version: version, revision: 1, count: 404, detail: detail,
+                             items: [], request: request, status: status)
+        let store = FlickStore(factory: { WatchedCore(InvalidCore(frame), audit) },
                                provider: { _ in fatalError("invalid command started") })
         store.attach()
         try await eventually { store.failure == "snapshot" }
