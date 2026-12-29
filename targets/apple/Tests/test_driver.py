@@ -31,6 +31,14 @@ class Toolchain(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     apple.check_toolchain()
 
+    def test_select_only_declared_toolchains(self):
+        self.assertEqual(apple.profile("27.1")["sdkBuild"], "24A94232")
+        self.assertEqual(apple.profile("26.2")["sdkBuild"], "23C53")
+        for key in ("runtimeBuild", "device", "triple", "abi"):
+            self.assertEqual(apple.profile("27.1")[key], apple.profile("26.2")[key])
+        with self.assertRaisesRegex(ValueError, "unsupported Xcode"):
+            apple.profile("latest")
+
     def test_unsupported_target(self):
         with patch.dict(apple.PROFILE, {"triple": "arm64-apple-ios18.0"}):
             with self.assertRaisesRegex(ValueError, "arm64 iOS Simulator"):
@@ -118,6 +126,14 @@ class Publication(unittest.TestCase):
         (first / "main.fvm").write_bytes(b"corrupted")
         with self.assertRaisesRegex(ValueError, "changed simulator artifact"):
             self.build()
+
+    def test_cache_separates_toolchains(self):
+        with patch.object(apple, "PROFILE", apple.profile("27.1")):
+            local = self.build()
+        with patch.object(apple, "PROFILE", apple.profile("26.2")):
+            hosted = self.build()
+        self.assertNotEqual(local, hosted)
+        self.assertEqual(self.calls, 2)
 
     def test_previous_publication_survives_failure(self):
         previous = self.build()

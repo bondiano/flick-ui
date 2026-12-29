@@ -1,9 +1,19 @@
 {
   "abi": 1,
-  "xcode": "Xcode 27.1\nBuild version 27A9275",
-  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)",
-  "sdk": "27.1",
-  "sdkBuild": "24A94232",
+  "toolchains": {
+    "27.1": {
+      "xcode": "Xcode 27.1\nBuild version 27A9275",
+      "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)",
+      "sdk": "27.1",
+      "sdkBuild": "24A94232"
+    },
+    "26.2": {
+      "xcode": "Xcode 26.2\nBuild version 17C52",
+      "swift": "Apple Swift version 6.2.3 (swiftlang-6.2.3.3.21 clang-1700.6.3.2)",
+      "sdk": "26.2",
+      "sdkBuild": "23C53"
+    }
+  },
   "triple": "arm64-apple-ios18.0-simulator",
   "deployment": "18.0",
   "device": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",

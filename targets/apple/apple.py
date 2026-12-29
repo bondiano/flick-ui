@@ -22,7 +22,6 @@ LANG = Path(os.getenv("FLICK_LANG", ROOT.parent / "flick-lang")).resolve()
 TARGET = Path(os.getenv("CARGO_TARGET_DIR", LANG / "target")).resolve()
 OUT = ROOT / ".flick/apple"
 GENERATED = (ROOT / ".flick/native/current").resolve()
-PROFILE = json.loads((HERE / "profile.json").read_text())
 HEADER = LANG / "vm/c/include/flick_ui.h"
 IMAGE = GENERATED / "main.fvm"
 VIEW = GENERATED / "apple/GeneratedView.swift"
@@ -39,6 +38,16 @@ SIM = ["xcrun", "simctl"]
 def require(good, reason):
     if not good:
         raise ValueError(reason)
+
+
+def profile(version):
+    settings = json.loads((HERE / "profile.json").read_text())
+    tools = settings.pop("toolchains")
+    require(version in tools, f"unsupported Xcode profile: {version}")
+    return {**settings, **tools[version]}
+
+
+PROFILE = profile(os.getenv("FLICK_XCODE", "27.1"))
 
 
 def output(*args):
@@ -129,7 +138,7 @@ def package(sdk, mode, swiftc=compile_view):
     if mode != "prototype":
         inputs.extend(graph_inputs(not fake))
     manifest = {f"{i}/{p.name}": digest(p) for i, p in enumerate(inputs) if isinstance(p, Path)}
-    key = hashlib.sha256(json.dumps([mode, manifest], sort_keys=True).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([mode, PROFILE, manifest], sort_keys=True).encode()).hexdigest()
     publication = OUT / mode
     directory = OUT / key
     with tempfile.TemporaryDirectory(dir=OUT) as temporary:
