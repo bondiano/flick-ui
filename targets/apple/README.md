@@ -3,8 +3,15 @@
 [Русский](README.ru.md)
 
 The supported destination is **iPhone 17, iOS Simulator 26.2 (23C54), arm64, portrait**.
-[profile.json](profile.json) pins Xcode 27.1 (27A9275), Swift 6.4 and the
-27.1 Simulator SDK (24A94232). The minimum deployment target is iOS 18.0.
+[profile.json](profile.json) pins the toolchains below. The minimum
+deployment target is iOS 18.0 for both. When using the CI profile locally,
+set `FLICK_XCODE=26.2` and point `DEVELOPER_DIR` at that installation.
+
+| FLICK_XCODE | Xcode build | Swift | Simulator SDK |
+| --- | --- | --- | --- |
+| 27.1 (default) | 27A9275 | 6.4 | 27.1 (24A94232) |
+| 26.2 (CI) | 17C52 | 6.2.3 | 26.2 (23C53) |
+
 The UI vocabulary is a vertical stack, conditional screens, text, buttons,
 and a keyed list with single-line text fields. Layout uses SwiftUI defaults,
 16-point stack spacing and system padding. The demo uses English labels.
@@ -88,9 +95,16 @@ The Xcode result bundle lives under `.flick/apple/Results/`.
 | Provider error | The failure fixture produces Failed on the details screen. |
 | Large text | At XXXL both rows follow their visual order in the accessibility tree. Controls have descriptions and stay on screen. |
 
-### Measured run
+### Measurements on 2026-12-29
 
-On the pinned iPhone 17 simulator all four generated native cases passed.
+At `1002e45` with `flick-lang` `b3a70c462`, the Xcode 27.1 app was
+54,119,211 bytes including a 350,796-byte image (SHA-256
+`23299381b24f3be5568ad0762634163cd9fd7c707112c988913ce98272412b4b`).
+The Swift bridge passed against this image on macOS and inside iOS 26.2.
+Two local retries timed out launching the XCTest runner before any test ran.
+
+Before the request-token replay fix, all four native XCUITests passed on
+the same simulator profile with Xcode 27.1.
 The raw uncompressed app was 54,120,507 bytes with a 352,236-byte mobile VM
 image (SHA-256 `5adf278c335ef6d634961856417fc86cb4358dcc7b67e15238740d07ccac3202`).
 Swift used `-O`, dead stripping and a debug Rust archive. Elapsed seconds
@@ -99,8 +113,3 @@ from launch to the counter were 3.773201292 (cancel), 4.817720458
 updated counter the edit scenario took 2.493588125 seconds. These are
 individual automation observations under concurrent host load. They include
 test queries and waits, so they cannot estimate frame time or device latency.
-
-The standalone prototype passed the initial three interaction cases.
-The two independently built fixture executables matched byte for byte.
-A repeat of the prototype suite was stopped under high host load after
-two cases. The separate generated-fixture simulator run was skipped.

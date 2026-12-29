@@ -25,7 +25,7 @@ const json = value => JSON.stringify(value, null, 2) + '\n';
 const read = file => JSON.parse(readFileSync(file));
 const tools = {
   sdk: '00df064b5de295c7363cebdf64add57a5cb8cadc48ef4ad1feaf8d0c4fba08b3',
-  wasm: 'e1a1ab921560c14c41d8c5439571c3c796b7add015e51c548b63039147b995f7',
+  wasm: 'c5c3619b1407e11e80542ef4f11e8df54c50581477b03c3a0a80ea038bbcae9b',
 };
 assert.equal(digest(bindings), tools.sdk, 'Unexpected flick:backend SDK');
 assert.equal(digest(backend), tools.wasm, 'Unexpected authoring backend');

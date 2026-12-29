@@ -46,3 +46,15 @@ The first command tests ownership, ordered publication, reentry, cancellation, e
 - The activity retains one `ScreenModel` across configuration changes. It exposes a read-only snapshot to Compose, provides the store through `CompositionLocal` and closes it from `onCleared`. Leaving the foreground cancels a pending operation. System Back dispatches the same message as the visible Back control.
 - The store creates, calls and frees its JNI handle on one serial worker. The only model owner in the native build is Flick. Each accepted revision is copied before the next dispatch and delivered to the main looper. Closed sessions drop late events. A snapshot with a new positive request token replaces the previous timer. Only its corresponding completion can change the model.
 - The generator emits typed `Message` calls and keyed lazy rows. `NativePage`, `Label`, `Action` and `Editor` map the supported controls to Compose layout modifiers, Material typography, live regions, labelled editable fields and native button semantics. The text field echoes pending IME input while awaiting the worker's snapshot. Navigation and row identity always come from Flick.
+
+## Emulator evidence
+
+On 2026-12-29 [the API 35 x86_64 run](https://github.com/bondiano/flick-ui/actions/runs/52453229360/job/162264230756) built and tested all three variants at `1002e45` against `flick-lang` `b3a70c462`. Each passed count, keyed edit and reorder, cancel, failure, retry and Back with a pending request. The Linux runner and Apple Silicon host published the same generation digest, `60b9b917c2a54c68ceb4b33b5fe1011e309847e17878f2fdd1e1d2c54c0bf771`.
+
+| Debug variant | APK bytes | ActivityManager TotalTime (ms) | WaitTime (ms) |
+| --- | ---: | ---: | ---: |
+| prototype | 9,251,361 | 2,027 | 2,041 |
+| generatedFake | 9,251,361 | 2,583 | 2,600 |
+| nativeCore | 71,815,321 | 1,885 | 1,890 |
+
+These are single `am start -W -S` observations from a KVM emulator with software rendering. They include startup overhead. They do not measure frame time, physical device performance or release size.

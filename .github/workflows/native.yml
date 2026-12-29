@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: bondiano/flick-lang
-          ref: b3a70c462d6cfd38f2353611cdb85797c1e53127
+          ref: 24fc5e89391659968642db571207eb809dd61836
           path: .flick/lang
           persist-credentials: false
 
@@ -103,8 +103,11 @@ jobs:
           python3 -B targets/apple/apple.py doctor
           python3 -B targets/apple/Tests/test_driver.py
 
+      - name: Add the simulator target to the runtime's pinned Rust toolchain
+        working-directory: .flick/lang
+        run: rustup target add aarch64-apple-ios-sim
+
       - name: Build both archives and test all three variants on iPhone 17
         run: |
-          rustup target add aarch64-apple-ios-sim
           flick install --locked --project targets/demo
           just apple suite
