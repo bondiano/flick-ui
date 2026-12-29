@@ -1,3 +1,4 @@
+import './dependencies.test.mjs';
 import './order.test.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

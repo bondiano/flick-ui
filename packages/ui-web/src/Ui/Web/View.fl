@@ -1,0 +1,49 @@
+/// One layout has two interpreters. The server builds a portable Ui.Node,
+/// the browser compiles a dependency graph once for each attached root.
+module Ui.Web.View exposing (Builder, Compiler, Page, render, compile)
+
+import Ui.Node as N
+import Ui.Web.Rows as Rows
+
+type alias Page a = {
+  count : Int
+  values : List a
+  children : List (Rows.Rows a)
+}
+
+type alias Builder model msg part = {
+  fixed : (Unit -> N.Node msg) -> part
+  read : forall a. (model -> a) -> (a -> N.Node msg) -> part
+  each : forall input. (model -> Rows.Rows input) -> (Int -> input -> N.Node msg) -> part
+  stack : List part -> part
+  row : List part -> part
+}
+
+type alias Compiler model msg part = {
+  fixed : (Unit -> N.Node msg) -> part
+  read : forall a. (model -> a) -> (a -> N.Node msg) -> part
+  each : forall input. (Rows.Rows input -> Page input) ->
+    (List (N.Node msg) -> N.Node msg) ->
+    (model -> Rows.Rows input) ->
+    (Int -> input -> N.Node msg) ->
+    part
+  group : (List (N.Node msg) -> N.Node msg) -> List part -> part
+}
+
+compile : Compiler model msg part -> Builder model msg part
+let compile target = {
+  fixed = target.fixed
+  read = target.read
+  each = fun select build -> target.each Rows.inspect N.stack select build
+  stack = target.group N.stack
+  row = target.group N.row
+}
+
+render : model -> Builder model msg (N.Node msg)
+let render model = {
+  fixed = (_ ())
+  read = fun select build -> build (select model)
+  each = fun select build -> N.stack (List.map_indexed build (Rows.to_list (select model)))
+  stack = N.stack
+  row = N.row
+}

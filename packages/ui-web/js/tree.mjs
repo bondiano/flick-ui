@@ -1,62 +1,5 @@
 import { reorder } from './order.mjs';
-import { checked } from './state.mjs';
-
-// Match the parser at fragment boundaries without mutating shared projections.
-function siblings(items) {
-  if (items.length < 2) return items;
-  let keys;
-  let merged;
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.key !== undefined) {
-      keys ??= new Set();
-      if (keys.has(item.key)) throw new Error('Duplicate sibling key');
-      keys.add(item.key);
-    }
-    if (item.tag === undefined && i && items[i - 1].tag === undefined) {
-      merged ??= items.slice(0, i);
-      merged[merged.length - 1] = { text: merged.at(-1).text + item.text };
-    } else if (merged) merged.push(item);
-  }
-  return merged ?? items;
-}
-
-export function projector(project, validate) {
-  // An attribute-free element only depends on the tag and the void-child rule.
-  // Never reuse a validation result for user attributes, especially URLs.
-  const empty = [new Set(), new Set()];
-  const projections = new WeakMap();
-  const render = project({
-    reuse: node => build => {
-      let items = projections.get(node);
-      if (!items) {
-        items = build();
-        projections.set(node, items);
-      }
-      return items;
-    },
-    text: text => ({ text }),
-    element({ tag, generated, attrs, events, key, children }) {
-      const known = empty[Number(children.length > 0)];
-      if (attrs.length || !known.has(tag)) {
-        checked(validate(tag)(attrs)(children.length > 0));
-        if (!attrs.length) known.add(tag);
-      }
-      if (events.length > 1 && new Set(events.map(e => e.name)).size !== events.length) {
-        throw new Error('Duplicate event binding');
-      }
-      const attributes = attrs.length && generated.length ? generated.concat(attrs) : generated.length ? generated : attrs;
-      return {
-        tag, key: key.value, events, attrs: attributes,
-        ui: generated[0]?.name === 'data-ui' ? generated[0].value : undefined,
-        children: siblings(children),
-        controls: tag === 'input' || tag === 'textarea' || tag === 'details' ||
-          tag === 'canvas' || children.some(child => child.controls),
-      };
-    },
-  });
-  return node => siblings(render(node));
-}
+import { compatible } from './projection.mjs';
 
 const svg = new Set(['svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon']);
 function namespace(tag) {
@@ -75,16 +18,33 @@ function island(item) {
   return !item.children.length && attribute(item, 'data-flick-preserve') !== undefined;
 }
 
+// Track the small set of possible dialogs while slots are attached. A
+// preserved island may also contain dialogs managed by another host.
+export function bindingsForRoot() {
+  return { events: new WeakMap(), dialogs: new Set(), islands: new Set() };
+}
+
+function track(node, item, bindings, old) {
+  if (item.events?.length) bindings.events.set(node, item);
+  else if (old?.events.length) bindings.events.delete(node);
+  if (item.modal) bindings.dialogs.add(node);
+  else if (old?.modal) bindings.dialogs.delete(node);
+  if (item.tag !== undefined && island(item)) bindings.islands.add(node);
+  else if (old && island(old)) bindings.islands.delete(node);
+}
+
 // A slot is a compiled write target. Static shape is resolved once on creation
 // or adoption. A compatible update has direct references to its dynamic holes.
 function compile(node, item, children, bindings) {
-  if (item.events?.length) bindings.set(node, item);
+  track(node, item, bindings);
   return { node, item, children };
 }
 
 function revoke(slot, bindings) {
-  if (slot.item.events?.length) bindings.delete(slot.node);
-  for (const child of slot.children) revoke(child, bindings);
+  if (slot.item.events?.length) bindings.events.delete(slot.node);
+  if (slot.item.modal) bindings.dialogs.delete(slot.node);
+  if (slot.item.tag !== undefined && island(slot.item)) bindings.islands.delete(slot.node);
+  if (slot.children) for (const child of slot.children) revoke(child, bindings);
 }
 
 function matches(node, item) {
@@ -188,12 +148,13 @@ function create(doc, item, bindings) {
     ? doc.createElementNS(namespace(item.tag), item.tag)
     : doc.createElement(item.tag);
   attributes(node, item);
-  const children = [];
   if (item.children.length === 1 && item.children[0].tag === undefined) {
+    // Keep a lone text hole on its parent. Only a shape change needs
+    // a child slot or an array of siblings.
     node.textContent = item.children[0].text;
-    children.push(compile(node.firstChild, item.children[0], [], bindings));
-    return compile(node, item, children, bindings);
+    return compile(node, item, null, bindings);
   }
+  const children = [];
   for (const child of item.children) {
     const slot = create(doc, child, bindings);
     node.appendChild(slot.node);
@@ -204,8 +165,13 @@ function create(doc, item, bindings) {
 
 function restoreControls(slot) {
   control(slot.node, slot.item);
-  for (const child of slot.children) {
-    if (child.item.controls) restoreControls(child);
+  if (!slot.children) return;
+  if (slot.item.controlRows) {
+    for (const i of slot.item.controlRows) restoreControls(slot.children[i]);
+  } else {
+    for (const child of slot.children) {
+      if (child.item.controls) restoreControls(child);
+    }
   }
 }
 
@@ -219,10 +185,23 @@ function update(slot, item, bindings) {
     if (old.text !== item.text) node.data = item.text;
   } else {
     attributes(node, item, old);
-    if (item.events.length) bindings.set(node, item);
-    else if (old.events.length) bindings.delete(node);
+    track(node, item, bindings, old);
     if (item.tag !== 'textarea') {
-      if (island(item)) {
+      if (!slot.children) {
+        const text = old.children[0];
+        if (item.children.length === 1 && item.children[0].tag === undefined) {
+          if (text.text !== item.children[0].text) node.firstChild.data = item.children[0].text;
+          slot.item = item;
+          return;
+        }
+        slot.children = [compile(node.firstChild, text, [], bindings)];
+      }
+      if (item.edits && old.children === item.children) {
+        // The plan validated keys and shape against this exact row region.
+        // A newly attached or relocated region falls back to normal matching.
+        for (const i of item.edits) update(slot.children[i], item.children[i], bindings);
+        for (const i of item.controlRows) restoreControls(slot.children[i]);
+      } else if (island(item)) {
         for (const child of slot.children) revoke(child, bindings);
         slot.children = [];
       } else {
@@ -232,10 +211,6 @@ function update(slot, item, bindings) {
     }
   }
   slot.item = item;
-}
-
-function compatible(old, item) {
-  return old === item || (old.key === item.key && old.tag === item.tag && old.ui === item.ui);
 }
 
 export function patch(parent, slots, items, bindings) {

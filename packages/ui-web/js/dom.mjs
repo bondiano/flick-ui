@@ -1,6 +1,8 @@
 import { attachCommands, trapTab } from './commands.mjs';
+import { compileView } from './view.mjs';
 import { restore } from './state.mjs';
-import { adopt, handler as eventHandler, patch, projector } from './tree.mjs';
+import { projector } from './projection.mjs';
+import { adopt, bindingsForRoot, handler as eventHandler, patch } from './tree.mjs';
 
 const live = new WeakSet();
 
@@ -52,19 +54,18 @@ function readSnapshot(container, app, id) {
 // One container owns one attachment, one delegated listener per event kind,
 // and an abort signal for any work started by its command sink.
 export function mount(container, app, {
-  project, validate, template, hydrate = false, onError = console.error,
+  project, validate, template, plan, hydrate = false, onError = console.error,
   onCommand, onCommit, onRestart, deferCommandPaint = false,
 }) {
   if (live.has(container)) throw new Error('Root already mounted');
   const id = container.getAttribute('data-ui-root');
-  let view = template ? bindTemplate(template) : app.view;
-  const render = projector(project, validate);
+  let present;
   const scope = new container.ownerDocument.defaultView.AbortController();
   const pending = [];
   const syncCommands = attachCommands(container, scope.signal);
   let model = app.init;
   let log = app.log;
-  let bindings = new WeakMap();
+  let bindings = bindingsForRoot();
   let slots = [];
   let active = false;
   let flushing = false;
@@ -77,9 +78,9 @@ export function mount(container, app, {
     if (scope.signal.aborted) return;
     active = streaming = false;
     pending.length = 0;
-    bindings = new WeakMap();
+    bindings = bindingsForRoot();
     slots = [];
-    view = null;
+    present = null;
     scope.abort();
     container.replaceChildren();
     live.delete(container);
@@ -89,14 +90,14 @@ export function mount(container, app, {
     log = nextLog;
     model = next;
     bindings = listeners;
-    syncCommands();
+    syncCommands(plan ? bindings : undefined);
     active = true;
     commits++;
     onCommit?.(model);
   }
 
   function paint(next, nextLog) {
-    const tree = render(view(next));
+    const tree = present(next);
     active = false;
     slots = patch(container, slots, tree, bindings);
     commit(next, bindings, nextLog);
@@ -162,7 +163,7 @@ export function mount(container, app, {
     if (key) value = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
     for (const node of event.composedPath()) {
       if (node === container) break;
-      const handler = eventHandler(bindings.get(node), event.type);
+      const handler = eventHandler(bindings.events.get(node), event.type);
       if (!handler) continue;
       if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
       const [prevent, msg] = handler(value);
@@ -174,6 +175,10 @@ export function mount(container, app, {
   }
 
   function attach() {
+    if (template && plan) throw new Error('Choose one view compiler');
+    const render = projector(project, validate);
+    const view = template ? bindTemplate(template) : app.view;
+    present = plan ? compileView(plan, render) : model => render(view(model));
     if (hydrate && hydrate !== 'markup') {
       try {
         model = readSnapshot(container, app, id);
@@ -182,15 +187,15 @@ export function mount(container, app, {
         report(error);
       }
     }
-    const tree = render(view(model));
+    const tree = present(model);
     const inputs = [];
-    let listeners = new WeakMap();
+    let listeners = bindingsForRoot();
     const adopting = streaming || hydrate === 'markup';
     const matched = adopting && adopt(container, tree, listeners, inputs);
     if (matched) slots = matched;
     if (adopting && !matched) {
       streaming = false;
-      listeners = new WeakMap();
+      listeners = bindingsForRoot();
       inputs.length = 0;
       report(new Error('Server markup mismatch'));
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { patch } from '../js/tree.mjs';
+import { bindingsForRoot, patch } from '../js/tree.mjs';
 
 function check(before, after, moves, atomic = false) {
   const children = [];
@@ -56,7 +56,7 @@ function check(before, after, moves, atomic = false) {
   // Keyed text fixtures isolate matching and ordering from HTML creation.
   const item = node => ({ key: node.id, text: node.id });
   const slots = old.map(node => ({ node, item: item(node), children: [] }));
-  const result = patch(parent, slots, next.map(item), new WeakMap());
+  const result = patch(parent, slots, next.map(item), bindingsForRoot());
   assert.deepEqual(result.map(slot => slot.node), next);
   assert.deepEqual(children.map(item => item.id), Array.from(after));
   assert.deepEqual(new Set(inserted), new Set(next.filter(item => !old.includes(item))));

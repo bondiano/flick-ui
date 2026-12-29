@@ -12,12 +12,17 @@ const warmups = smoke ? 1 : 3;
 const repetitions = smoke ? 2 : 5;
 const ops = ['create', 'one', 'update', 'swap', 'clear'];
 const viewport = { width: 1280, height: 800 };
-const out = join(import.meta.dirname, 'dist');
+const out = process.env.BUNDLES || join(import.meta.dirname, 'dist');
 const results = process.env.RESULTS || join(out, smoke ? 'smoke.json' : 'results.json');
-const names = ['flick', 'elm'];
-const assets = {};
+const names = (process.env.NAMES ?? 'flick,elm').split(',').map(name => name.trim());
+assert.equal(new Set(names).size, names.length, 'Duplicate bundle name');
+const assets = Object.create(null);
+const scripts = new Map();
 for (const name of names) {
+  assert.match(name, /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, 'Invalid bundle name');
   const code = readFileSync(join(out, name + '.js'));
+  // Measure exactly the bytes hashed here, even if a build replaces dist.
+  scripts.set(name, code.toString('utf8'));
   assets[name] = {
     bytes: code.length, gzip: gzipSync(code, { level: 9 }).length,
     hash: createHash('sha256').update(code).digest('hex'),
@@ -48,7 +53,7 @@ async function measure(page, name, round) {
   await page.setContent(`<!doctype html><meta charset="utf-8">
     <style>body{margin:0}button{width:120px;height:24px;padding:0;vertical-align:top}</style>
     <div id="app"></div>`);
-  await page.addScriptTag({ path: join(out, name + '.js') });
+  await page.addScriptTag({ content: scripts.get(name) });
   await page.waitForFunction(() => document.querySelectorAll('#app button').length === 4);
   await page.addScriptTag({ path: join(import.meta.dirname, 'measure.js') });
   const session = await page.context().newCDPSession(page);
@@ -60,7 +65,7 @@ async function measure(page, name, round) {
   await session.send('Tracing.start', { categories: 'blink.user_timing' });
   for (let trial = -warmups; trial < repetitions; trial++) {
     for (const [index, op] of ops.entries()) {
-      // Send matching clicks at different offsets into the frame for both apps.
+      // Send matching clicks at different offsets into the frame for every app.
       const offset = ((trial + warmups + round * repetitions) * 7 + index * 3) % 16;
       await page.evaluate(ms => prepare(ms), offset);
       const observation = await page.evaluate(key => action(key), op);
@@ -125,7 +130,11 @@ try {
     cpu: cpus()[0]?.model, node: process.version, chromium: browser.version(), viewport, rounds, warmups, repetitions, ops, assets,
   };
   for (let round = 0; round < rounds; round++) {
-    for (const name of round % 2 ? names.toReversed() : names) {
+    // Reverse each pair of rounds to balance early and late slots. Rotate
+    // longer lineups between pairs to vary which implementations run first.
+    const start = names.length > 2 ? Math.floor(round / 2) % names.length : 0;
+    const order = names.slice(start).concat(names.slice(0, start));
+    for (const name of round % 2 ? order.reverse() : order) {
       const page = await browser.newPage({ viewport });
       samples.push(...await measure(page, name, round));
       await page.close();

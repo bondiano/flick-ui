@@ -15,3 +15,7 @@ NODE_PATH="$root/packages/ui-web/node_modules${NODE_PATH:+:$NODE_PATH}" \
 printf '\nElm.Main.init({node:document.getElementById("app").appendChild(document.createElement("div"))});\n' >> dist/elm-app.js
 # Elm installs its exports on top-level this. Use script mode outside dist's ESM package.
 esbuild --minify --target=es2022 < dist/elm-app.js > dist/elm.js
+
+if [ -n "${SOLID_TOOLS:-}" ]; then
+  node build-solid.mjs
+fi

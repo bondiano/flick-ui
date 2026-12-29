@@ -57,11 +57,21 @@ function focusDialog(dialog, target) {
   (target ?? dialog).focus();
 }
 
+function candidates(container, bindings) {
+  if (!bindings) return Array.from(container.querySelectorAll(modal));
+  const open = Array.from(bindings.dialogs).filter(node => node.matches(modal));
+  for (const island of bindings.islands) {
+    for (const node of island.querySelectorAll(modal)) open.push(node);
+  }
+  // Match document order even after a keyed reorder.
+  return open.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
+}
+
 // Preserve pre-existing inert subtrees. Several roots can have a modal open,
 // but only the most recently opened one owns the document's tab sequence.
-function syncDialogs(container, closing) {
+function syncDialogs(container, closing, bindings) {
   const doc = container.ownerDocument;
-  const open = closing ? [] : Array.from(container.querySelectorAll(modal))
+  const open = closing ? [] : candidates(container, bindings)
     .filter(node => !node.closest('[hidden]'));
   if (!open.length && !documents.has(doc)) return;
   const state = documents.get(doc) ?? { stack: [], inert: new Set() };
@@ -112,8 +122,8 @@ export function attachCommands(container, signal) {
     anchors.delete(container);
     syncDialogs(container, true);
   }, { once: true });
-  return () => {
-    syncDialogs(container, false);
+  return bindings => {
+    syncDialogs(container, false, bindings);
     update();
   };
 }

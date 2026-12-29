@@ -153,11 +153,82 @@ template has one input type. The parent still enumerates the list. An
 unchanged element skips projection and DOM patching except for live controls,
 such as a text field whose draft diverged from its model.
 
-These slots are compiled at runtime. Compiler-generated model read paths
-and automatic tracking of dependencies remain separate work. See the
-[runnable Flick and Elm benchmark](../../bench/web/README.md) and the web
-roadmap in [#17](https://github.com/bondiano/flick-ui/issues/17) and
-[#18](https://github.com/bondiano/flick-ui/issues/18).
+## Compile a layout into independent updates
+
+Use `Ui.Web.View` for layouts that read independent parts of the model.
+Define the layout once. `View.render` builds the portable tree for SSR and
+tests. At mount, `View.compile` connects the typed reads to the browser
+compiler. Each root owns its own caches. No message names, dirty flags or
+model field names cross the host boundary.
+
+```flick
+import Ui.Node as N
+import Ui.Web.Rows as Rows
+import Ui.Web.View as View
+
+type alias Model = { title : String; names : Rows.Rows String }
+type Msg = Select Int
+
+layout : View.Builder Model Msg part -> part
+let layout ui =
+  ui.stack [
+    ui.fixed (fun () -> N.text "Team "),
+    ui.read .title N.text,
+    ui.each .names (fun i name ->
+      N.keyed name (N.button [N.on_click (Select i)] [N.text name])
+    ),
+  ]
+
+view : Model -> N.Node Msg
+let view model = layout (View.render model)
+
+plan : View.Compiler Model Msg part -> part
+let plan target = layout (View.compile target)
+```
+
+In this example names must be unique. For editable labels, use a stable
+record ID as the key. Pass `view` to `Web.application`, export `app` and
+`plan`, and use the standard projector from the same build.
+
+```js
+import { app, plan } from './dist/Bench.js';
+import { project } from './dist/Ui/Web.js';
+import { validate } from './dist/Ui/Html.js';
+import { mount } from './js/dom.mjs';
+
+mount(container, app, { project, validate, plan });
+```
+
+- `fixed` builds once. `read` runs the selector on each paint and only
+  rebuilds if its result changes by `Object.is`. Keep inputs immutable.
+  An allocating selector that returns a fresh record always invalidates.
+- `each` renders its own stack. `Rows.modify index change rows` and
+  `Rows.set index value rows` copy the path to one block of at most 16
+  values. The host skips shared branches and builds each changed row once
+  for the final model of a batch. Reading that path costs O(log n + 16).
+  Direct writes require stable keys and compatible nodes. Empty and
+  multi-node rows use offsets into the flattened children.
+- Resizing, changing a row's width in DOM nodes, or merging adjacent text
+  across rows can rebuild a region. Key changes need sibling validation
+  and reconciliation. The host also restores live controls in indexed
+  rows and checks modal candidates and preserved islands on commit.
+  These costs depend on the controls and islands in the tree.
+- `Rows.schema` uses a flat list on the wire. SSR, snapshot serialization
+  and bulk operations such as `Rows.map_indexed` can traverse the collection.
+  Recreating it from a list on each update loses structural sharing.
+
+The compiler operates on this typed layout at runtime. Existing
+`List.map` views keep their current behavior. Choose either `plan` or
+`template` for a mount. See the [complete Flick example](../../bench/web/src/Bench.fl)
+and [Chromium measurements](../../bench/web/README.md).
+
+The [Larana renderers](https://github.com/laranatech/larana-js/tree/1d14c2230c38615a2240db1e13dea6a122125902/src/ui/rendering)
+and [LaReQ queue](https://github.com/laranatech/lareq/blob/bfd3d0b88cea885b2044920cced8c14965c39470/src/queue.ts)
+inspired the separation of responsibilities. Flick keeps its synchronous
+MVU queue in [dom.mjs](js/dom.mjs). [Dependency comparison](js/dependencies.mjs)
+uses an opaque collection reader. [Layout compilation](js/view.mjs) and
+[projection validation](js/projection.mjs) run without a DOM. Only the
+[slot patcher](js/tree.mjs) applies view edits to live nodes.
 
 ## Keyboard, focus and positioning
 

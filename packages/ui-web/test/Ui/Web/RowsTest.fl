@@ -1,0 +1,48 @@
+module Ui.Web.RowsTest
+
+import Codec
+import Schema
+import Json
+import Test exposing (expect, to)
+import Ui.Web.Rows as Rows
+
+suite "persistent rows" {
+  test "empty and out-of-range operations are total" {
+    let empty = Rows.initialize (-1) (+ 1)
+    expect (Rows.length empty) |> to.equal 0
+    expect (Rows.get 0 empty) |> to.equal None
+    expect (Rows.to_list (Rows.set 0 42 Rows.empty)) |> to.equal []
+    let rows = Rows.from_list [1, 2, 3]
+    expect (Rows.get (-1) rows) |> to.equal None
+    expect (Rows.get 3 rows) |> to.equal None
+    expect (rows |> Rows.set (-1) 42 |> Rows.modify 3 (+ 1) |> Rows.to_list) |> to.equal [1, 2, 3]
+  }
+
+  test "bounded leaves, offsets and edits on either side of an odd split" {
+    let rows = Rows.initialize 33 (+ 1)
+    let root = Rows.inspect rows
+    expect root.count |> to.equal 33
+    expect root.values |> to.equal []
+    expect (List.map Rows.length root.children) |> to.equal [16, 17]
+    expect (List.map (fun child -> List.length (Rows.inspect child).values) root.children) |> to.equal [16, 0]
+    let edited = rows |> Rows.set 15 500 |> Rows.modify 16 (+ 100) |> Rows.set 32 900
+    expect (Rows.get 15 edited) |> to.equal (Some 500)
+    expect (Rows.get 16 edited) |> to.equal (Some 117)
+    expect (Rows.get 32 edited) |> to.equal (Some 900)
+    expect (Rows.to_list rows) |> to.equal (List.range 1 34)
+    let mapped = Rows.map_indexed (+) edited
+    expect (Rows.get 32 mapped) |> to.equal (Some 932)
+    expect (Rows.get 24 mapped) |> to.equal (Some 49)
+  }
+
+  test "round-trip the flat wire shape and edit hydrated rows" {
+    let codec = Codec.json (Rows.schema Schema.int)
+    let rows = Rows.initialize 17 identity
+    let json = Codec.encode_result codec rows
+    let wire = json |> Result.map Json.stringify |> Result.to_option
+    expect wire |> to.equal (Some "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]")
+    let decoded = wire |> Option.with_default "" |> Json.parse |> Result.bind (Codec.decode_result codec) |> Result.to_option
+    expect (Option.map Rows.length decoded) |> to.equal (Some 17)
+    expect (Option.map (Rows.modify 16 (+ 1)) decoded |> Option.bind (Rows.get 16)) |> to.equal (Some 17)
+  }
+}

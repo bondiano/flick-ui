@@ -10,6 +10,7 @@ import { renderRoot } from '../js/server.mjs';
 import { snapshot } from '../js/state.mjs';
 import { retained } from './retained.mjs';
 import { templates } from './template.mjs';
+import { compiled } from './compiled.mjs';
 
 function check(value, reason) {
   if (!value) throw new Error(reason);
@@ -304,6 +305,7 @@ try {
   scenarios();
   retained(check);
   templates(check);
+  compiled(check, throws);
   interactions();
   document.title = 'PASS';
 } catch (error) {
