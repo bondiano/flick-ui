@@ -1,0 +1,13 @@
+schema-version = 1
+
+[project]
+kind = "lib"
+
+[build]
+environment = "wasm/component"
+
+[target.wasm]
+world = "backend"
+
+[dependencies]
+std = "0.5.0"

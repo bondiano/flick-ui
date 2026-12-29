@@ -17,11 +17,14 @@ async function serve(root, body, request, response) {
       return;
     }
     const path = new URL(request.url, 'http://localhost').pathname;
-    if (!/^\/(runtime|dist|js|test|web)\/[a-zA-Z0-9._/-]+$/.test(path) || path.includes('..')) {
+    if (!/^\/(runtime|dist|js|test|web|web-dist)\/[a-zA-Z0-9._/-]+$/.test(path) || path.includes('..')) {
       throw new Error('Unknown asset');
     }
     let file = path.slice(1).replace(/^runtime\//, 'node_modules/@flick-lang/runtime/dist/');
-    if (file.startsWith('web/')) file = '../ui-web/js/' + file.slice(4);
+    if (file.startsWith('web/') || file.startsWith('web-dist/')) {
+      root = new URL('../', import.meta.url);
+      file = file.replace(/^web\//, 'js/').replace(/^web-dist\//, 'dist/');
+    }
     if (!/\.m?js$/.test(file)) file += '.js';
     const source = await readFile(new URL(file, root));
     response.setHeader('content-type', 'text/javascript');
