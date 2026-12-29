@@ -107,6 +107,61 @@ returns the same model by identity, the host commits its log and starts the
 commands without overwriting the user's draft or selection. Send a model
 transition to accept or reject the draft. The default keeps inputs controlled.
 
+## Infer dependencies from an ordinary view
+
+The web build compiles a supported `Web.application` directly from its
+Flick view. The same definition still renders the complete tree for SSR.
+For example, the [acceptance fixture](fixtures/auto-view/src/AutoExample.fl)
+has two independent lists and a captured prefix.
+
+```flick
+view : Model -> N.Node Msg
+let view model =
+  let names = model.rows
+  N.stack [
+    N.text "Title: ",
+    N.text model.title,
+    N.stack (List.map row names),
+    N.row (List.map (fun item -> N.text (model.prefix ++ item.label)) model.other),
+  ]
+```
+
+From the repository root, run `just build-web packages/ui-web/fixtures/auto-view`.
+Pass `debug` as a second argument for the debug profile. The equivalent
+commands for an installed application using the default output directory are
+
+```sh
+flick build --project my-app --target js --profile release --emit-ir=json
+node packages/ui-web/compiler/compile.mjs my-app/dist
+```
+
+Run this pass before bundling. Keep `program.ir.json` in the build directory.
+The browser only needs the JS modules. Use the usual
+`mount(container, app, { project, validate })`. The host finds generated
+metadata on the application and creates independent caches per root.
+Explicit `template` and `plan` options still take precedence.
+
+The [compiler](compiler/infer.mjs) reads resolved names and types from
+Flick 0.5.0 IR. It recognizes direct applications, local view functions,
+`N.stack` and `N.row` groups, model field paths and aliases, and pure
+`List.map` over a model path. It tracks captures in inline mappers.
+In the example, changing `title` skips both lists. Changing `prefix`
+invalidates the second list even if `other` is unchanged. For simple keyed
+text elements the compiler emits the text, key and optional click message
+directly. Other row builders use the regular validated projector.
+An unsupported view, such as a match over the whole layout, keeps the
+ordinary renderer. The build prints which applications it compiled.
+
+The [list adapter](compiler/lists.mjs) records indices written by `List.set`
+in the generated JS output. A point edit with a stable key reads the changed
+index and writes its DOM slot. Multiple edits compare final values once per
+index. The host checks the exact array identities before trusting a write.
+Replacement arrays or missing history fall back to a comparison. Changes
+to keys or child counts can require reconciliation. Keep inputs immutable.
+The underlying JS `List.set` still copies a flat array in O(n) time.
+The view skips the scan. Use the explicit persistent rows API below when
+model updates also need structural sharing.
+
 ## Retained DOM targets and memoized subtrees
 
 At mount or hydration the host compiles the projected tree into slots holding
@@ -116,7 +171,7 @@ fragment boundaries are reconciled locally. A reordered keyed list keeps a
 longest increasing subsequence in place, moving only the remaining siblings.
 Browsers with `moveBefore` preserve focus during those moves.
 
-Existing `project` callers get retained targets automatically and still build
+Without generated metadata the host still retains DOM targets and calls
 the view on each paint. A view with expensive pure subtrees can also opt into
 `Web.template`. Define the reference view and the browser plan together.
 
@@ -137,7 +192,7 @@ Export both `app` and `template` from the application module. SSR uses
 from the same build.
 
 ```js
-import { app, template } from './dist/Bench.js';
+import { app, template } from './dist/MyApp.js';
 import { project_cached as project } from './dist/Ui/Web.js';
 import { validate } from './dist/Ui/Html.js';
 import { mount } from './js/dom.mjs';
@@ -153,7 +208,7 @@ template has one input type. The parent still enumerates the list. An
 unchanged element skips projection and DOM patching except for live controls,
 such as a text field whose draft diverged from its model.
 
-## Compile a layout into independent updates
+## Explicit layouts with persistent rows
 
 Use `Ui.Web.View` for layouts that read independent parts of the model.
 Define the layout once. `View.render` builds the portable tree for SSR and
@@ -191,7 +246,7 @@ record ID as the key. Pass `view` to `Web.application`, export `app` and
 `plan`, and use the standard projector from the same build.
 
 ```js
-import { app, plan } from './dist/Bench.js';
+import { app, plan } from './dist/MyApp.js';
 import { project } from './dist/Ui/Web.js';
 import { validate } from './dist/Ui/Html.js';
 import { mount } from './js/dom.mjs';
@@ -217,10 +272,10 @@ mount(container, app, { project, validate, plan });
   and bulk operations such as `Rows.map_indexed` can traverse the collection.
   Recreating it from a list on each update loses structural sharing.
 
-The compiler operates on this typed layout at runtime. Existing
-`List.map` views keep their current behavior. Choose either `plan` or
-`template` for a mount. See the [complete Flick example](../../bench/web/src/Bench.fl)
-and [Chromium measurements](../../bench/web/README.md).
+The explicit compiler operates on this typed layout at runtime. Choose
+either `plan` or `template` for a mount. The [current benchmark](../../bench/web/src/Bench.fl)
+uses automatic inference. See the [Chromium measurements](../../bench/web/README.md)
+for both approaches.
 
 The [Larana renderers](https://github.com/laranatech/larana-js/tree/1d14c2230c38615a2240db1e13dea6a122125902/src/ui/rendering)
 and [LaReQ queue](https://github.com/laranatech/lareq/blob/bfd3d0b88cea885b2044920cced8c14965c39470/src/queue.ts)

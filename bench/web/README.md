@@ -26,6 +26,7 @@ benchmark tools. They stay outside the Flick packages.
 ```sh
 SOLID_TOOLS=/absolute/path/to/solid-tools sh bench/web/build.sh
 NAMES=flick,solid node bench/web/run.mjs
+NAMES=flick,solid node bench/web/run.mjs --long
 NAMES=flick,solid,elm node bench/web/run.mjs
 ```
 
@@ -47,6 +48,7 @@ warmup cycles and five measured cycles. All builds receive the
 same offsets into the frame. The report shows the median and nearest-rank
 p95 of 30 samples per operation, plus the size of each minified bundle with
 gzip level 9. Smoke mode checks the harness with one warmup and two samples.
+Long mode runs 18 rounds for 90 samples per operation and build.
 
 - `dom` measures programmatic click to the observer seeing the expected change.
 - `layout` extends that interval through a forced layout. Both include
@@ -55,7 +57,7 @@ gzip level 9. Smoke mode checks the harness with one warmup and two samples.
   trace marks. `elapsed` uses the wall clock for the same pair of marks.
 
 Keep the browser version, machine and workload fixed across revisions.
-Flick uses [a compiled layout and persistent rows](src/Bench.fl), Solid
+Flick uses [an ordinary view and List.map](src/Bench.fl), Solid
 uses per-row signals with `For`, and Elm uses keyed, lazy rows. No server
 or network calls are involved in the measurements.
 
@@ -67,7 +69,42 @@ the pauses between clicks. Start with `thread` when comparing the cost of the
 renderers. Elm can wait for an animation frame and Flick patches the DOM
 synchronously, so the click-to-layout interval depends on scheduling.
 
-## Dependency compilation and SolidJS
+## Inferred dependencies and SolidJS
+
+The [web build](../../packages/ui-web/README.md#infer-dependencies-from-an-ordinary-view)
+compiles the same source used by the plain renderer. The entry point
+passes only `project` and `validate` to `mount`. The model uses a flat list.
+Each button sends its current index, which is updated on swap, and keeps
+its original key. A toggle uses `List.set`. The underlying array copy is
+included in all timings.
+
+Five builds ran together on Apple M4 Max and Chromium 161.0.8219.4.
+These are median renderer-thread CPU times including forced layout in
+milliseconds, with 30 samples per operation per build.
+
+| Build | Create | Toggle | Update 100 | Swap | Clear | Cycle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Explicit plan and Rows, 93bcf8c | 5.35 | 0.71 | 1.41 | 1.22 | 0.94 | 9.76 |
+| Ordinary view without inference | 5.11 | 1.16 | 1.73 | 1.67 | 0.95 | 10.66 |
+| Inferred reads and List.set indices | 5.40 | 0.72 | 1.37 | 1.26 | 0.95 | 9.80 |
+| Plus direct projection of keyed text elements | 4.91 | 0.77 | 1.36 | 1.21 | 0.93 | 9.20 |
+| SolidJS 1.9.21 | 5.16 | 0.66 | 1.40 | 1.19 | 0.95 | 9.43 |
+
+The separate `--long` comparison of the last two bundles recorded 900
+operations. Flick had a lower median cycle CPU cost in 17 of 18 rounds.
+
+| Build | Create | Toggle | Update 100 | Swap | Clear | Cycle | Cycle p95 | Gzip, bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flick | 4.870 | 0.725 | 1.334 | 1.228 | 0.920 | 9.144 | 9.344 | 14,771 |
+| SolidJS | 5.140 | 0.649 | 1.422 | 1.187 | 0.959 | 9.365 | 9.692 | 6,025 |
+
+The 2.4% cycle advantage came mostly from creation. Solid was faster
+for one toggle and a swap. The wall-clock cycle medians were 9.2 and
+9.4 ms respectively. These numbers describe this workload on a shared
+machine. The [integration test](../../packages/ui-web/test/auto-view.test.mjs)
+also verifies sparse reads independently of timings in both build profiles.
+
+## Previous comparison with explicit layouts and SolidJS
 
 The following cumulative builds ran together on Apple M4 Max with Chromium
 161.0.8219.4. Each cell shows median renderer-thread CPU time in milliseconds

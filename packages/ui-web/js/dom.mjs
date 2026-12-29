@@ -176,6 +176,7 @@ export function mount(container, app, {
 
   function attach() {
     if (template && plan) throw new Error('Choose one view compiler');
+    if (!template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
     const render = projector(project, validate);
     const view = template ? bindTemplate(template) : app.view;
     present = plan ? compileView(plan, render) : model => render(view(model));

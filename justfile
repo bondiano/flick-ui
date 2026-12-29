@@ -31,6 +31,7 @@ setup:
     flick install --locked --project formal/runner
     flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
+    flick install --locked --project packages/ui-web/fixtures/auto-view
     pnpm --dir tools/devtools install --frozen-lockfile
     pnpm --dir packages/ui-kit install --frozen-lockfile
     pnpm --dir formal/runner install --frozen-lockfile
@@ -48,6 +49,7 @@ install-offline:
     flick install --locked --offline --project formal/runner
     flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
+    flick install --locked --offline --project packages/ui-web/fixtures/auto-view
 
 # Check installed toolchains for VM, JS, and Go targets.
 doctor:
@@ -81,6 +83,11 @@ check: fmt-check
 build:
     flick build --target vm --warnings-as-errors
     flick build --target js --warnings-as-errors
+
+# Infer browser dependencies from ordinary Flick views before bundling.
+build-web project profile="release":
+    flick build --project "{{project}}" --target js --profile "{{profile}}" --emit-ir=json --offline --warnings-as-errors
+    node packages/ui-web/compiler/compile.mjs "{{project}}/dist"
 
 # Run tests on all three Flick VM execution tiers.
 test-vm:

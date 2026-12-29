@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_PATH ?? '../../tools/devtools/node_modules/playwright/index.mjs');
 const smoke = process.argv.includes('--smoke');
-const rounds = smoke ? 1 : 6;
+const rounds = smoke ? 1 : process.argv.includes('--long') ? 18 : 6;
 const warmups = smoke ? 1 : 3;
 const repetitions = smoke ? 2 : 5;
 const ops = ['create', 'one', 'update', 'swap', 'clear'];

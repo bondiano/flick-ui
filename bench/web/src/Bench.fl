@@ -1,68 +1,62 @@
-module Bench exposing (app, plan)
+module Bench exposing (app)
 
 import Ui.Core as Core
 import Ui.Node as N
 import Ui.Web as Web
-import Ui.Web.Rows as Rows
-import Ui.Web.View as View
 
-type alias Row = { id : String; label : String; selected : Bool }
+type alias Row = { id : String; index : Int; label : String; selected : Bool }
   deriving Schema
 
-type alias Model = Rows.Rows Row
+type alias Model = { rows : List Row }
+  deriving Schema
+
 type Msg = Create | Update | Swap | Clear | Toggle Int
 
 fresh : Int -> Row
-let fresh i =
-  let id = show (i + 1)
-  { id; label = "Row " ++ id; selected = false }
+let fresh index =
+  let id = show (index + 1)
+  { id; index; label = "Row " ++ id; selected = false }
 
-swap : Model -> Model
+swap : List Row -> List Row
 let swap rows =
-  match (Rows.get 1 rows, Rows.get 998 rows) with
-  | (Some a, Some b) -> rows |> Rows.set 1 b |> Rows.set 998 a
+  match (List.get 1 rows, List.get 998 rows) with
+  | (Some a, Some b) -> rows |> List.set 1 { ...b; index = 1 } |> List.set 998 { ...a; index = 998 }
   | _ -> rows
 
 bump : Int -> Row -> Row
 let bump i item = if i % 10 == 0 then { ...item; label = item.label ++ " !" } else item
 
-toggle : Row -> Row
-let toggle item = { ...item; selected = not item.selected }
+toggle : Int -> List Row -> List Row
+let toggle index rows =
+  match List.get index rows with
+  | Some item -> List.set index { ...item; selected = not item.selected } rows
+  | None -> rows
 
 update : Model -> Msg -> Core.Next Model String
-let update rows = fun
-  | Create -> Core.stay (Rows.initialize 1000 fresh)
-  | Clear -> Core.stay Rows.empty
-  | Update -> Core.stay (Rows.map_indexed bump rows)
-  | Swap -> Core.stay (swap rows)
-  | Toggle i -> Core.stay (Rows.modify i toggle rows)
+let update model = fun
+  | Create -> Core.stay { rows = List.initialize 1000 fresh }
+  | Clear -> Core.stay { rows = [] }
+  | Update -> Core.stay { rows = List.map_indexed bump model.rows }
+  | Swap -> Core.stay { rows = swap model.rows }
+  | Toggle i -> Core.stay { rows = toggle i model.rows }
 
 button : Msg -> String -> N.Node Msg
 let button msg label = N.button [N.on_click msg] [N.text label]
 
-row : Int -> Row -> N.Node Msg
-let row index item =
+row : Row -> N.Node Msg
+let row item =
   let label = if item.selected then item.label ++ " *" else item.label
-  N.keyed item.id (button (Toggle index) label)
+  N.keyed item.id (button (Toggle item.index) label)
 
-layout : View.Builder Model Msg part -> part
-let layout ui =
-  ui.stack [
-    ui.fixed (fun () -> button Create "Create"),
-    ui.fixed (fun () -> button Update "Update"),
-    ui.fixed (fun () -> button Swap "Swap"),
-    ui.fixed (fun () -> button Clear "Clear"),
-    ui.each identity row,
+view : Model -> N.Node Msg
+let view model =
+  N.stack [
+    button Create "Create",
+    button Update "Update",
+    button Swap "Swap",
+    button Clear "Clear",
+    N.stack (List.map row model.rows),
   ]
 
-plan : View.Compiler Model Msg part -> part
-let plan target = layout (View.compile target)
-
 app : Web.Application Model Msg String
-let app =
-  Web.application (Rows.schema Row.schema) {
-    name = "Rows"
-    init = Rows.empty
-    view = fun model -> layout (View.render model)
-    update
-  }
+let app = Web.application Model.schema { name = "Rows"; init = { rows = [] }; view; update }

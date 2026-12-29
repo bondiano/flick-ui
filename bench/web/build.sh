@@ -7,7 +7,7 @@ export FLICK_STORE="${FLICK_STORE:-$root/.flick/store}"
 export FLICK_NO_CHECKOUT_STD=1
 
 flick install --locked
-flick build --target js --profile release --offline --warnings-as-errors
+(cd "$root" && just build-web bench/web)
 NODE_PATH="$root/packages/ui-web/node_modules${NODE_PATH:+:$NODE_PATH}" \
   esbuild main.mjs --bundle --format=iife --minify --target=es2022 --legal-comments=inline --outfile=dist/flick.js
 

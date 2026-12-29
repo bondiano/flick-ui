@@ -1,0 +1,68 @@
+module AutoExample exposing (Model, Row, Msg(..), app, view, fallback, editors)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Row = { key : String; label : String }
+  deriving Schema
+
+type alias Model = { title : String; prefix : String; rows : List Row; other : List Row }
+  deriving Schema
+
+type Msg = Select String | Rename Int String | Prefix String
+
+init : Model
+let init = {
+  title = "Team"
+  prefix = "#"
+  rows = [{ key = "a"; label = "Ada" }, { key = "b"; label = "Bo" }]
+  other = [{ key = "c"; label = "Cat" }, { key = "d"; label = "Dog" }]
+}
+
+update : Model -> Msg -> Core.Next Model String
+let update model = fun
+  | Select title -> Core.stay { ...model; title }
+  | Prefix prefix -> Core.stay { ...model; prefix }
+  | Rename i label ->
+    match List.get i model.rows with
+    | None -> Core.stay model
+    | Some item -> Core.stay { ...model; rows = List.set i { ...item; label } model.rows }
+
+button : Msg -> String -> N.Node Msg
+let button msg label = N.button [N.on_click msg] [N.text label]
+
+row : Row -> N.Node Msg
+let row item =
+  let label = item.label
+  N.keyed item.key (button (Select label) label)
+
+view : Model -> N.Node Msg
+let view model =
+  let names = model.rows
+  N.stack [
+    N.text "Title: ",
+    N.text model.title,
+    N.stack (List.map row names),
+    N.row (List.map (fun item -> N.text (model.prefix ++ item.label)) model.other),
+  ]
+
+app : Web.Application Model Msg String
+let app = Web.application Model.schema { name = "Team"; init; view; update }
+
+conditional : Model -> N.Node Msg
+let conditional model = if model.title == "" then N.text "Empty" else view model
+
+fallback : Web.Application Model Msg String
+let fallback =
+  Web.application Model.schema { name = "Conditional"; init; view = conditional; update }
+
+inputs : Model -> N.Node Msg
+let inputs model =
+  N.stack
+    (List.map
+      (fun model -> N.input model.label [N.on_input (fun text -> Select (model.label ++ text))])
+      model.rows)
+
+editors : Web.Application Model Msg String
+let editors = Web.application Model.schema { name = "Editors"; init; view = inputs; update }

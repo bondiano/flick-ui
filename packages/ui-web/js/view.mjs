@@ -1,3 +1,4 @@
+import { some } from '@flick-lang/runtime/core/values';
 import { changes, visit } from './dependencies.mjs';
 import { compatible, siblings } from './projection.mjs';
 
@@ -8,6 +9,42 @@ export function compileView(plan, render) {
     fixed(build) {
       const items = render(build());
       return () => items;
+    },
+    compute: (dependencies, build) => memo(dependencies, model => render(build(model))),
+    project: build => value => render(build(value)),
+    textElement(make, build) {
+      const [shell] = render(make([]));
+      // The compiler verifies a keyed, attribute-free element with plain
+      // text and at most one Ui.Node.on_click event. The normal projector
+      // validates the shell. Dynamic values never enter an HTML parser.
+      return build(function write(key, text, message) {
+        const attr = { name: 'data-ui-key', value: key };
+        return [{
+          tag: shell.tag, key, ui: shell.ui,
+          attrs: shell.attrs.length ? [...shell.attrs, attr] : [attr],
+          events: arguments.length === 3 ? [{ name: 'click', dispatch: () => [false, some(message)] }] : [],
+          children: text === '' ? [] : [{ text }],
+          controls: false, modal: false,
+        }];
+      });
+    },
+    list(make, select, diff, dependencies, mapper) {
+      const [shell] = render(make([]));
+      const source = {
+        size: items => items.length,
+        visit(items, emit) {
+          for (let i = 0; i < items.length; i++) emit(i, items[i]);
+        },
+        diff,
+      };
+      // Rebind captured values only when the mapper's free variables change.
+      const bind = model => {
+        const build = mapper(model);
+        return region(shell, select, source, (_, value) => build(value));
+      };
+      if (!dependencies.length) return bind();
+      const current = memo(dependencies, bind);
+      return model => current(model)(model);
     },
     read: select => build => {
       let previous;
@@ -25,9 +62,26 @@ export function compileView(plan, render) {
     },
     each: inspect => make => select => build => {
       const [shell] = render(make([]));
-      return region(shell, select, inspect, (i, value) => render(build(i)(value)));
+      return region(shell, select, {
+        size: rows => inspect(rows).count,
+        visit: (rows, emit) => visit(rows, inspect, emit),
+        diff: (before, after, emit) => changes(before, after, inspect, emit),
+      }, (i, value) => render(build(i)(value)));
     },
   });
+}
+
+function memo(dependencies, build) {
+  let values;
+  let result;
+  return model => {
+    const next = dependencies.map(read => read(model));
+    if (!values || next.some((value, i) => !Object.is(value, values[i]))) {
+      result = build(model);
+      values = next;
+    }
+    return result;
+  };
 }
 
 function group(shell, items) {
@@ -38,7 +92,7 @@ function group(shell, items) {
 // A region owns the flat projection for one list, separate from the
 // immutable model and the committed DOM slots. Retain its identity across
 // point changes. Only fragments need an explicit table of DOM offsets.
-function region(shell, select, inspect, project) {
+function region(shell, select, source, project) {
   let previous;
   let result;
   let offsets;
@@ -47,7 +101,7 @@ function region(shell, select, inspect, project) {
     const items = [];
     const controlRows = new Set();
     offsets = undefined;
-    visit(next, inspect, (i, value) => {
+    source.visit(next, (i, value) => {
       const row = project(i, value);
       if (row.length !== 1 && !offsets) offsets = Array.from({ length: i }, (_, j) => j);
       if (offsets) offsets.push(items.length);
@@ -64,11 +118,11 @@ function region(shell, select, inspect, project) {
 
   function revise(next, current) {
     const { children, controlRows } = current;
-    if (!controlRows || inspect(next).count !== (offsets ?? children).length) return rebuild(next);
+    if (!controlRows || source.size(next) !== (offsets ?? children).length) return rebuild(next);
     const edits = [];
     let indexed = true;
     let stable = true;
-    changes(previous, next, inspect, (i, value) => {
+    source.diff(previous, next, (i, value) => {
       if (!indexed) return;
       const row = project(i, value);
       const start = offsets ? offsets[i] : i;
