@@ -47,7 +47,8 @@ async function build(t, profile) {
   const load = path => import(pathToFileURL(join(dir, path)).href);
   const { project } = await load('Ui/Web.js');
   if (profile === 'release') await runBrowser(t, root, '', pathToFileURL(dir + '/'));
-  return { ...await load('AutoExample.js'), render: projector(project, validate) };
+  const { replay } = await load('Ui/Log.js');
+  return { ...await load('AutoExample.js'), replay, render: projector(project, validate) };
 }
 
 // Include dispatched messages in the comparison. A stale closure can leave
@@ -68,13 +69,63 @@ function counted(items, reads) {
   });
 }
 
+function persistentUpdates({ app, render, update, replay, Rename, Select }) {
+  const reads = [];
+  const fresh = i => ({ key: String(i), label: 'row ' + i });
+  const expected = Array.from({ length: 4097 }, (_, i) => fresh(i));
+  const initial = { ...app.init, rows: counted(expected.slice(), reads) };
+  const present = compileView(app[metadata], render);
+  present(initial);
+  let model = initial;
+  let log = app.log;
+  for (const [index, label] of [[2048, 'first'], [4096, 'last'], [0, 'start'], [2048, '<changed>']]) {
+    const message = Rename(index)(label);
+    const previous = model.rows[index];
+    reads.length = 0;
+    const [next, commands] = app.update(model)(message);
+    assert.ok(reads.length < 40, 'point update read ' + reads.length + ' source items');
+    assert.deepEqual(commands, []);
+    assert.deepEqual(model.rows[index], expected[index]);
+    assert.equal(model.rows[index], previous);
+    expected[index] = { key: String(index), label };
+    assert.deepEqual(next.rows[index], expected[index]);
+    assert.equal(next.rows[31], initial.rows[31]);
+    const button = present(next)[0].children[1].children[index];
+    assert.equal(button.children[0].text, label);
+    assert.deepEqual(button.events[0].dispatch('')[1].value, Select(label));
+    log = app.record(message)(commands)(log);
+    model = next;
+  }
+  assert.equal(Array.isArray(model.rows), true);
+  assert.equal(model.rows.length, expected.length);
+  assert.deepEqual([...model.rows], expected);
+  assert.deepEqual(initial.rows[2048], fresh(2048));
+  const buttons = render(app.view(model))[0].children[1].children;
+  assert.deepEqual(buttons.map(item => item.children[0].text), expected.map(item => item.label));
+  const [replayed, commands] = replay(update)(initial)(log);
+  assert.deepEqual(commands, []);
+  assert.deepEqual([...replayed.rows], expected);
+
+  const encoded = app.encode('large')(model).success;
+  assert.deepEqual(JSON.parse(encoded).state, { ...app.init, rows: expected });
+  const hydrated = app.decode('large')(encoded).success;
+  const [edited] = app.update(hydrated)(Rename(4096)('again'));
+  assert.equal(edited.rows[4096].label, 'again');
+  assert.equal(edited.rows[2048].label, '<changed>');
+  assert.equal(hydrated.rows[4096].label, 'last');
+}
+
 for (const profile of ['debug', 'release']) {
   test(profile + ' infers independent List.map regions and captured fields from an ordinary view', async t => {
-    const { app, fallback, editors, render, Rename, Select, Prefix } = await build(t, profile);
+    const fixture = await build(t, profile);
+    const { app, fallback, editors, dynamic, render, Rename, Select, Prefix } = fixture;
     assert.equal(typeof app[metadata], 'function');
     assert.equal(fallback[metadata], undefined);
     const [empty] = fallback.update(fallback.init)(Select(''));
     assert.deepEqual(snapshot(render(fallback.view(empty))), ['Empty']);
+    assert.equal(dynamic[metadata], undefined, 'a model-dependent class must not be frozen');
+    const [styled] = dynamic.update(dynamic.init)(Select('changed'));
+    assert.equal(render(dynamic.view(styled))[0].attrs.find(a => a.name === 'class').value, 'changed');
 
     // The row parameter shadows the model. The nested event handler still
     // needs both the captured row and its distinct input snapshot.
@@ -91,6 +142,7 @@ for (const profile of ['debug', 'release']) {
     };
     const [{ children }] = present(model);
     assert.equal(children[0].text, 'Title: Team');
+    assert.equal(children[1].attrs.find(a => a.name === 'class').value, 'fixed rows');
     assert.equal(children[2].children[0].text, '#Cat#Dog');
     const original = children[1].children[0];
     const [renamed] = app.update(model)(Rename(1)('Bea'));
@@ -116,5 +168,6 @@ for (const profile of ['debug', 'release']) {
     assert.equal(prefixed[0].children[1], titled[0].children[1]);
     assert.equal(prefixed[0].children[2].children[0].text, '!Cat!Dog');
     assert.deepEqual(snapshot(prefixed), snapshot(render(app.view(changed))));
+    await t.test('List.set preserves large snapshots, click bindings and replay', () => persistentUpdates(fixture));
   });
 }

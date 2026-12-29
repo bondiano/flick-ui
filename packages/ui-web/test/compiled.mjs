@@ -1,3 +1,4 @@
+import { listSet } from '@flick-lang/runtime/core/list';
 import * as N from '../dist/Ui/Node.js';
 import * as Rows from '../dist/Ui/Web/Rows.js';
 import { compile, render } from '../dist/Ui/Web/View.js';
@@ -5,6 +6,7 @@ import { project } from '../dist/Ui/Web.js';
 import { render as html, validate } from '../dist/Ui/Html.js';
 import { app } from '../dist/Ui/WebExample.js';
 import { mount } from '../js/dom.mjs';
+import { listChanges, trackListSet } from '../js/list-edits.mjs';
 import { projector } from '../js/projection.mjs';
 import { bindingsForRoot, patch } from '../js/tree.mjs';
 import { compileView } from '../js/view.mjs';
@@ -118,6 +120,133 @@ function sparseReads(check) {
   check(parent.firstChild.children[index].textContent === 'changed', 'only the target slot was read');
 }
 
+function singleText(check) {
+  const parent = document.createElement('section');
+  const set = trackListSet(listSet);
+  const update = rows => label => [set(0, label, rows), []];
+  const plan = ui => ui.list(N.stack, rows => rows, listChanges, [], () => ui.project(N.text));
+  const root = mount(parent, { ...app, init: ['first'], update }, { plan, project, validate });
+  const text = parent.firstChild.firstChild;
+  root.send('second');
+  check(text === parent.firstChild.firstChild && text.data === 'second', 'one text row uses the parent hole');
+  root.send('');
+  check(!parent.firstChild.firstChild, 'one empty row leaves no text');
+  root.send('third');
+  check(parent.textContent === 'third', 'a lone text row can reappear');
+  root.close();
+}
+
+function singleList(check, throws, hydrate = false) {
+  const parent = document.createElement('section');
+  const set = trackListSet(listSet);
+  const init = Array.from({ length: 64 }, (_, index) => ({ index, id: String(index), label: 'row ' + index }));
+  const update = items => ({ index, swap, empty, duplicate, redirect }) => {
+    if (swap) return [set(62, { ...items[1], index: 62 }, set(1, { ...items[62], index: 1 }, items)), []];
+    const item = items[index];
+    if (redirect !== undefined) return [set(index, { ...item, index: redirect }, items), []];
+    const label = empty ? '' : item.label + '!';
+    return [set(index, { ...item, label, id: duplicate ? '0' : item.id }, items), []];
+  };
+  let diffs = 0;
+  const diff = (...args) => {
+    diffs++;
+    listChanges(...args);
+  };
+  diff.point = listChanges.point;
+  const plan = ui => ui.group(N.stack)([
+    ui.fixed(() => N.text('A')), ui.fixed(() => N.text('B')),
+    ui.list(N.stack, items => items, diff, [], () =>
+      ui.textElement(N.button([]), write => item => write(item.id, item.label, edit(item.index)))),
+  ]);
+  if (hydrate) {
+    const buttons = init.map(item =>
+      N.keyed(item.id)(N.button([N.on_click(edit(item.index))])([N.text(item.label)])));
+    parent.innerHTML = html(N.stack([N.text('AB'), N.stack(buttons)])).success;
+  }
+  const serverRow = parent.firstChild?.lastChild.children[1];
+  const serverText = serverRow?.firstChild;
+  const root = mount(parent, { ...app, init, update }, {
+    plan, project, validate, hydrate: hydrate && 'markup', onError: ({ error }) => { throw error; },
+  });
+  const list = parent.firstChild.lastChild;
+  const left = list.children[1];
+  const right = list.children[62];
+  const text = left.firstChild;
+  if (hydrate) check(left === serverRow && text === serverText, 'adopt the server button and its text hole');
+  left.click();
+  left.click();
+  check(parent.firstChild.firstChild.data === 'AB' && left.firstChild === text && text.data === 'row 1!!',
+    'direct edits reuse the text node after merged fixed siblings');
+  check(diffs === 0, 'single writes bypass the region diff');
+  root.send({ swap: true });
+  check(list.children[62] === left && list.children[1] === right && diffs === 1,
+    'two writes exchange the original keyed nodes');
+  left.click();
+  check(left.textContent === 'row 1!!!' && right.textContent === 'row 62' && diffs === 1,
+    'moved inline handler targets the new index through the direct path');
+  root.send({ index: 62, empty: true });
+  check(!left.firstChild, 'an empty label releases the text target');
+  left.click();
+  check(left.textContent === '!' && root.log.entries.length === 6, 'the binding survives text recreation');
+  const restored = left.firstChild;
+  const before = diffs;
+  left.click();
+  check(list.children[62] === left && left.firstChild === restored && restored.data === '!!',
+    'the next edit reuses the recreated text node on the moved button');
+  check(diffs === before && root.log.entries.length === 7, 'direct edits resume after an empty label');
+  root.send({ index: 3, redirect: 4 });
+  list.children[3].click();
+  check(list.children[3].textContent === 'row 3' && list.children[4].textContent === 'row 4!',
+    'a message-only edit updates the handler without changing the label');
+  throws(() => root.send({ index: 62, duplicate: true }), 'Duplicate sibling key');
+  check(!parent.firstChild, 'a changed key falls back to sibling validation and closes the invalid root');
+}
+
+function queuedClicks(check) {
+  const parent = document.createElement('section');
+  const set = trackListSet(listSet);
+  const trace = [];
+  const init = ['a', 'b', 'c'].map((label, index) => ({ index, label }));
+  const plan = ui => ui.list(N.stack, items => items, listChanges, [], () =>
+    ui.textElement(N.button([]), write => item => write(String(item.index), item.label, edit(item.index))));
+  const update = items => ({ index }) => {
+    trace.push('update' + index);
+    return [set(index, { index, label: items[index].label.toUpperCase() }, items), [index]];
+  };
+  const record = msg => commands => log => {
+    trace.push('record' + msg.index);
+    return app.record(msg)(commands)(log);
+  };
+  let root;
+  root = mount(parent, { ...app, init, update, record }, {
+    plan, project, validate,
+    onCommit(model) {
+      if (!root) return;
+      const logged = root.log.entries.map(entry => entry.msg.index).join();
+      check(root.model === model && logged === (root.commits === 2 ? '0' : '0,1,2'),
+        'publish the model and log before notifying the commit listener');
+      trace.push(parent.textContent);
+      if (root.commits === 2) parent.firstChild.children[1].click();
+    },
+    onCommand(index, signal, source) {
+      const expected = index === 2 ? undefined : parent.firstChild.children[index];
+      check(!signal.aborted && source === expected, 'queued commands retain the originating element');
+      trace.push('command' + index);
+      if (index === 0) root.send(edit(2));
+      if (index === 2) {
+        root.send(edit(0));
+        root.close();
+      }
+    },
+  });
+  const first = parent.firstChild.firstChild;
+  first.click();
+  first.click();
+  check(!parent.firstChild && root.commits === 3 && trace.join() ===
+    'update0,record0,Abc,command0,update1,record1,update2,record2,ABC,command1,command2',
+    'nested clicks and sends share a batch, and close drops pending and late messages');
+}
+
 function modal(check) {
   const parent = document.body.appendChild(document.createElement('section'));
   const button = title => N.button([N.on_click({ title })])([N.text(title)]);
@@ -161,6 +290,10 @@ export function compiled(check, throws) {
   modal(check);
   pointEdit(check);
   sparseReads(check);
+  singleText(check);
+  singleList(check, throws);
+  singleList(check, throws, true);
+  queuedClicks(check);
   const { root, parent, original, list, program, counts } = attach(32, true);
   const expected = document.createElement('section');
   function compare() {

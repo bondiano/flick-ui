@@ -177,6 +177,7 @@ let decode codec name root text =
 application : Schema model -> Core.Program model msg (N.Node msg) cmd -> Application model msg cmd
 let application schema program =
   let codec = Codec.json (Envelope.schema schema)
+  let path = Core.root_path program.name
   {
     name = program.name
     init = program.init
@@ -185,13 +186,8 @@ let application schema program =
       let next = program.update model msg
       (Core.next_model next, Core.next_cmds next)
     log = Log.empty
-    record = fun msg cmds ->
-      Log.record {
-        path = Core.root_path program.name
-        source = Log.FromHandler
-        msg
-        commands = cmds
-      }
+    record = fun msg cmds log ->
+      Log.record { path; source = Log.FromHandler; msg; commands = cmds } log
     encode = encode codec program.name
     decode = decode (Codec.json schema) program.name
   }

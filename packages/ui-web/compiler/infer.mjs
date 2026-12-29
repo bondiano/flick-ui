@@ -157,6 +157,22 @@ function emitters(module, source, { types, lang }, values) {
     }
   }
 
+  // A class on a list container must not hide its List.map dependency.
+  // Build the shell through Ui.Node so projection still validates it.
+  function container({ name, ref, args }) {
+    if (['Ui.Node.stack', 'Ui.Node.row'].includes(name) && args.length === 1) return reference(ref);
+    if (name !== 'Ui.Node.element' || args.length !== 4) return;
+    const tag = args[0].kind.Con;
+    if (tag?.module !== 'Ui.Node' || !['Stack', 'Row'].includes(tag.name)) return;
+    const attrs = args[1].kind.List;
+    if (args[2].kind.List?.length !== 0 || attrs?.length !== 1) return;
+    const fields = Object.fromEntries(attrs[0].kind.Record ?? []);
+    const value = fields.value?.kind.Lit?.String;
+    if (fields.name?.kind.Lit?.String !== 'class') return;
+    requireShape(typeof value === 'string', 'dynamic class');
+    return reference(ref, [reference(tag), quote([{ name: 'class', value }]), '[]']);
+  }
+
   function layout(expr, env) {
     if (expr.kind.Block) {
       const [bindings, result] = expr.kind.Block;
@@ -168,12 +184,13 @@ function emitters(module, source, { types, lang }, values) {
       }
       return layout(result, scope);
     }
-    const { name, ref, args } = call(expr);
-    if (['Ui.Node.stack', 'Ui.Node.row'].includes(name) && args.length === 1) {
-      const make = reference(ref);
-      const children = args[0].kind.List;
+    const node = call(expr);
+    const make = container(node);
+    if (make) {
+      const content = node.args.at(-1);
+      const children = content.kind.List;
       if (children) return '$ui.group(' + make + ')([' + children.map(child => layout(child, env)).join(', ') + '])';
-      const map = call(args[0]);
+      const map = call(content);
       if (standardMap && map.ref?.module === standardMap.module &&
         map.ref.name === standardMap.name && map.args.length === 2) {
         const select = path(map.args[1], env);

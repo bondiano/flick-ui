@@ -144,7 +144,9 @@ Explicit `template` and `plan` options still take precedence.
 The [compiler](compiler/infer.mjs) reads resolved names and types from
 Flick 0.5.0 IR. It recognizes direct applications, local view functions,
 `N.stack` and `N.row` groups, model field paths and aliases, and pure
-`List.map` over a model path. It tracks captures in inline mappers.
+`List.map` over a model path. A stack or row constructed with `N.element`
+can have a single literal class attribute and no event bindings. The
+compiler tracks captures in inline mappers.
 In the example, changing `title` skips both lists. Changing `prefix`
 invalidates the second list even if `other` is unchanged. For simple keyed
 text elements the compiler emits the text, key and optional click message
@@ -152,15 +154,49 @@ directly. Other row builders use the regular validated projector.
 An unsupported view, such as a match over the whole layout, keeps the
 ordinary renderer. The build prints which applications it compiled.
 
-The [list adapter](compiler/lists.mjs) records indices written by `List.set`
-in the generated JS output. A point edit with a stable key reads the changed
-index and writes its DOM slot. Multiple edits compare final values once per
-index. The host checks the exact array identities before trusting a write.
-Replacement arrays or missing history fall back to a comparison. Changes
-to keys or child counts can require reconciliation. Keep inputs immutable.
-The underlying JS `List.set` still copies a flat array in O(n) time.
-The view skips the scan. Use the explicit persistent rows API below when
-model updates also need structural sharing.
+## Automatic list storage in web builds
+
+The [JS pass](compiler/lists.mjs) specializes the native `List.Core.set`
+binding in debug and release builds, including applications whose views
+use the ordinary renderer. Both direct and curried calls use that binding.
+This applies to `just build-web` and the equivalent two commands above.
+Standalone `flick build`, VM and Go keep their usual list implementations.
+
+Lists start as ordinary dense arrays. Up to 32 elements, `List.set` copies
+at most one leaf with the native runtime. Larger lists keep the original
+array as an immutable base, store the latest edit inline and share other
+edits in a [32-way tree](js/list-edits.mjs). An update copies at most one
+path of O(log₃₂ n) nodes. The base stays live while a version refers to it.
+`List.map_indexed` reads the tree directly and produces a fresh flat array.
+
+The array proxy supports indexed reads, iteration, `Array.isArray` and
+the Flick codec. Keep all input arrays immutable. For JS interop use
+`Array.from(rows)` before passing a list to `structuredClone` or
+`postMessage`. Use the codec for models with nested lists.
+
+The view checks the exact predecessor before using a recorded index.
+One keyed text change inside an otherwise static layout can write its
+slot directly. Two exchanged keys need only their endpoint slots, with
+one DOM move for adjacent rows and two otherwise. Missing history and
+replacement arrays fall back to comparison. Other key or shape changes
+go through normal validation and reconciliation.
+
+## Fixed-size rows in the browser
+
+When CSS already sets the width and height of each row, load
+[fixed-rows.css](css/fixed-rows.css) and put `flick-fixed-rows` on the
+list. A text change can then stay inside one row. The browser still lays
+out the list when rows move. No style is installed by `mount`.
+
+```flick
+N.element N.Stack [{ name = "class"; value = "flick-fixed-rows" }] [] (List.map row model.rows)
+```
+
+The rule applies `contain: size layout` to **every direct child**. Keep
+content-sized children, baseline-dependent layouts, and descendants that
+depend on an outer containing block or stacking context out of this mode.
+It does not clip overflowing content or hide off-screen rows. See
+[CSS containment](https://www.w3.org/TR/css-contain-2/#layout-containment).
 
 ## Retained DOM targets and memoized subtrees
 
@@ -300,7 +336,9 @@ background inert. Closing it restores focus to the opener when still
 attached. For a kit application, pass the projected command to
 [`hostCommand`](js/commands.mjs) from the root's command sink. Focus and
 anchor IDs resolve within that container. Positioned panels follow the
-anchor across renders, scroll and resize.
+anchor across renders, scroll and resize. The host measures anchors after
+panels leave normal flow and reads independent boxes together before
+writing coordinates. A nested anchor sees its parent's pending movement.
 
 ```js
 import { hostCommand } from './js/commands.mjs';

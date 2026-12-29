@@ -43,7 +43,9 @@ export async function compileViews(dist) {
     const output = source + marker + lines.join('\n') + '\n';
     if (output !== original) await writeFile(file, output);
   }
-  if (lists) await instrumentLists(dist);
+  // Storage specialization belongs to List.Core, even for applications
+  // where the view itself needs the ordinary renderer.
+  await instrumentLists(dist, lists);
   return report;
 }
 

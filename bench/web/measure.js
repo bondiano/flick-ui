@@ -6,18 +6,73 @@ if (controls.map(button => button.textContent).join() !== 'Create,Update,Swap,Cl
 const list = controls[3].nextElementSibling;
 if (list?.localName !== 'div') throw Error('Missing list');
 let initial;
+let selected = false;
+let swapped = false;
+let updated = false;
 
 function prepare(phase) {
   return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, phase)));
 }
 
-function action(op) {
+// Run before prepare() so the scroll settles before the usual frame offset.
+async function centerRow() {
+  const row = list.children[499];
+  row.scrollIntoView({ block: 'center', behavior: 'instant' });
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const box = row.getBoundingClientRect();
+  if (box.top + box.height / 2 !== innerHeight / 2) throw Error('Row 500 did not center');
+}
+
+// Independent expectation from the shared stylesheet, outside the timed interval.
+function verifyGeometry(op, visible, contained) {
+  const width = 120;
+  const height = 24;
+  const columns = Math.floor(document.documentElement.clientWidth / width);
+  const listHeight = op === 'clear' ? 0 : Math.ceil(1000 / columns) * height;
+  const centered = visible && op !== 'create' && op !== 'clear';
+  const offset = centered ? (1.5 + Math.floor(499 / columns)) * height - innerHeight / 2 : 0;
+  if (document.body.offsetHeight !== height + listHeight || scrollX !== 0 || scrollY !== offset) {
+    throw Error(op + ' unexpected document height or scroll position');
+  }
+  function bounds(node, x, y, w, h) {
+    const box = node.getBoundingClientRect();
+    if (box.x !== x || box.y !== y || box.width !== w || box.height !== h) {
+      throw Error(op + ' expected bounds ' + [x, y, w, h] + ', got ' + [box.x, box.y, box.width, box.height]);
+    }
+  }
+  function button(node, i, top) {
+    const x = i % columns * width;
+    const y = top + Math.floor(i / columns) * height - offset;
+    bounds(node, x, y, width, height);
+    if (y < innerHeight && y + height > 0) {
+      // Include partially visible rows at the viewport edges.
+      const mid = (Math.max(0, y) + Math.min(innerHeight, y + height)) / 2;
+      if (document.elementFromPoint(x + width / 2, mid) !== node) {
+        throw Error(op + ' obscured button ' + node.textContent);
+      }
+    }
+  }
+  bounds(list, 0, height - offset, document.documentElement.clientWidth, listHeight);
+  if (list.firstElementChild) {
+    const value = getComputedStyle(list.firstElementChild).contain;
+    if (value !== (contained ? 'size layout' : 'none')) throw Error('Unexpected containment ' + value);
+  }
+  controls.forEach((node, i) => button(node, i, 0));
+  [...list.children].forEach((node, i) => button(node, i, height));
+}
+
+function action(op, trace = false) {
+  if (op === 'create') selected = swapped = updated = false;
+  if (op === 'one') selected = !selected;
+  if (op === 'swap') swapped = !swapped;
+  if (op === 'update') updated = true;
   const button = op === 'one' ? list.children[499] : controls[['create', 'update', 'swap', 'clear'].indexOf(op)];
   const ready = {
     create: () => list.childElementCount === 1000 && list.lastElementChild.textContent === 'Row 1000',
-    one: () => list.children[499].textContent === 'Row 500 *',
+    one: () => list.children[499].textContent === (selected ? 'Row 500 *' : 'Row 500'),
     update: () => list.children[990].textContent === 'Row 991 !',
-    swap: () => list.children[998].textContent === 'Row 2' && list.children[1].textContent === 'Row 999',
+    swap: () => list.children[998].textContent === (swapped ? 'Row 2' : 'Row 999') &&
+      list.children[1].textContent === (swapped ? 'Row 999' : 'Row 2'),
     clear: () => list.childElementCount === 0,
   }[op];
   return new Promise((resolve, reject) => {
@@ -29,7 +84,7 @@ function action(op) {
     const observer = new MutationObserver(records => {
       batches.push(records);
       if (!ready()) return;
-      const dom = performance.now();
+      const dom = trace ? performance.mark('rows-dom').startTime : performance.now();
       const height = document.body.offsetHeight;
       const end = performance.mark('rows-end').startTime;
       observer.disconnect();
@@ -65,10 +120,9 @@ function verify(op) {
   if (rows.length !== 1000) throw Error(op + ' row count ' + rows.length);
   if (op === 'create') initial = rows;
   for (const [i, node] of rows.entries()) {
-    const index = op === 'swap' && (i === 1 || i === 998) ? 999 - i : i;
-    const updated = (op === 'update' || op === 'swap') && index % 10 === 0;
-    const selected = op !== 'create' && index === 499;
-    const text = 'Row ' + (index + 1) + (updated ? ' !' : '') + (selected ? ' *' : '');
+    const index = swapped && (i === 1 || i === 998) ? 999 - i : i;
+    const text = 'Row ' + (index + 1) + (updated && index % 10 === 0 ? ' !' : '') +
+      (selected && index === 499 ? ' *' : '');
     if (node.localName !== 'button' || node.textContent !== text) {
       throw Error(op + ' expected ' + text + ', got ' + node.textContent);
     }

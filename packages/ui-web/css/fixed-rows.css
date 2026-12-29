@@ -1,0 +1,5 @@
+/* Opt in on the list only when CSS gives every row a definite width
+   and height. Leave overflow, focus rings and painting to the app. */
+:where(.flick-fixed-rows > *) {
+  contain: size layout;
+}

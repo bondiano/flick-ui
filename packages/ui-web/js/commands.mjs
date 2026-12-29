@@ -5,15 +5,21 @@ function byId(container, id) {
   return id && container.querySelector('#' + CSS.escape(id));
 }
 
-function place(popup, anchor) {
+function measure(popup, anchor) {
   const view = popup.ownerDocument.defaultView;
   const box = anchor.getBoundingClientRect();
-  popup.style.position = 'fixed';
   const { width, height } = popup.getBoundingClientRect();
   const top = box.bottom + height > view.innerHeight && box.top >= height
     ? box.top - height : box.bottom;
-  popup.style.left = Math.max(0, Math.min(box.left, view.innerWidth - width)) + 'px';
-  popup.style.top = Math.max(0, Math.min(top, view.innerHeight - height)) + 'px';
+  return {
+    left: Math.max(0, Math.min(box.left, view.innerWidth - width)) + 'px',
+    top: Math.max(0, Math.min(top, view.innerHeight - height)) + 'px',
+  };
+}
+
+function place(popup, { left, top }) {
+  if (popup.style.left !== left) popup.style.left = left;
+  if (popup.style.top !== top) popup.style.top = top;
 }
 
 // Interpret operations projected by Ui.Kit.command after the patch commits.
@@ -30,17 +36,41 @@ export function hostCommand(container, { op, target, value }) {
   if (!anchor) return false;
   if (!anchors.has(container)) anchors.set(container, new Map());
   anchors.get(container).set(node, anchor);
-  place(node, anchor);
+  // Leaving normal flow can move the anchor itself.
+  node.style.position = 'fixed';
+  place(node, measure(node, anchor));
   return true;
 }
 
 function reposition(container) {
   const pairs = anchors.get(container);
   if (!pairs) return;
-  for (const [popup, anchor] of pairs) {
-    if (container.contains(popup) && container.contains(anchor)) place(popup, anchor);
-    else pairs.delete(popup);
+  const pending = new Map();
+  function flush() {
+    for (const [popup, position] of pending) place(popup, position);
+    pending.clear();
   }
+  function moving(node) {
+    for (; node && node !== container; node = node.parentElement) {
+      if (pending.has(node)) return true;
+    }
+    return false;
+  }
+  for (const [popup, anchor] of pairs) {
+    if (!container.contains(popup) || !container.contains(anchor)) {
+      pairs.delete(popup);
+      continue;
+    }
+    // Read independent boxes together. A nested anchor or popup must see
+    // earlier moves, and restoring fixed positioning can reflow siblings.
+    if (popup.style.position !== 'fixed') {
+      flush();
+      popup.style.position = 'fixed';
+    } else if (pending.size && (moving(anchor) || moving(popup))) flush();
+    pending.set(popup, measure(popup, anchor));
+  }
+  flush();
+  if (!pairs.size) anchors.delete(container);
 }
 
 const modal = '[aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
@@ -114,7 +144,8 @@ export function trapTab(container, event) {
 }
 
 export function attachCommands(container, signal) {
-  const view = container.ownerDocument.defaultView;
+  const doc = container.ownerDocument;
+  const view = doc.defaultView;
   const update = () => reposition(container);
   view.addEventListener('resize', update, { signal });
   view.addEventListener('scroll', update, { signal, capture: true });
@@ -123,6 +154,8 @@ export function attachCommands(container, signal) {
     syncDialogs(container, true);
   }, { once: true });
   return bindings => {
+    if (bindings && !bindings.dialogs.size && !bindings.islands.size &&
+        !documents.has(container.ownerDocument) && !anchors.has(container)) return;
     syncDialogs(container, false, bindings);
     update();
   };

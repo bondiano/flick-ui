@@ -1,4 +1,4 @@
-module AutoExample exposing (Model, Row, Msg(..), app, view, fallback, editors)
+module AutoExample exposing (Model, Row, Msg(..), app, view, fallback, editors, dynamic)
 
 import Ui.Core as Core
 import Ui.Node as N
@@ -43,12 +43,19 @@ let view model =
   N.stack [
     N.text "Title: ",
     N.text model.title,
-    N.stack (List.map row names),
+    N.element N.Stack [{ name = "class"; value = "fixed rows" }] [] (List.map row names),
     N.row (List.map (fun item -> N.text (model.prefix ++ item.label)) model.other),
   ]
 
 app : Web.Application Model Msg String
 let app = Web.application Model.schema { name = "Team"; init; view; update }
+
+styled : Model -> N.Node Msg
+let styled model =
+  N.element N.Row [{ name = "class"; value = model.title }] [] (List.map row model.rows)
+
+dynamic : Web.Application Model Msg String
+let dynamic = Web.application Model.schema { name = "Styled"; init; view = styled; update }
 
 conditional : Model -> N.Node Msg
 let conditional model = if model.title == "" then N.text "Empty" else view model

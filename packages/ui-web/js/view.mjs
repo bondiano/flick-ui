@@ -1,6 +1,30 @@
 import { some } from '@flick-lang/runtime/core/values';
 import { changes, visit } from './dependencies.mjs';
+import { permutation } from './order.mjs';
 import { compatible, siblings } from './projection.mjs';
+
+// Shared projection shape for keyed text. The generic projector can still
+// inspect events and attributes, but retaining a row needs no closure.
+class Inline {
+  constructor(shell, key, text, click, message) {
+    this.shell = shell;
+    this.tag = shell.tag;
+    this.ui = shell.ui;
+    this.key = key;
+    this.children = text === '' ? [] : [{ text }];
+    this.inline = true;
+    this.click = click;
+    this.message = message;
+  }
+
+  get attrs() {
+    return [...this.shell.attrs, { name: 'data-ui-key', value: this.key }];
+  }
+
+  get events() {
+    return this.click ? [{ name: 'click', dispatch: () => [false, some(this.message)] }] : [];
+  }
+}
 
 // Each invocation owns its own projections and dependencies. A model is only
 // passed to typed Flick accessors. No message names or model paths enter JS.
@@ -8,7 +32,9 @@ export function compileView(plan, render) {
   return plan({
     fixed(build) {
       const items = render(build());
-      return () => items;
+      const fixed = () => items;
+      fixed.constant = true;
+      return fixed;
     },
     compute: (dependencies, build) => memo(dependencies, model => render(build(model))),
     project: build => value => render(build(value)),
@@ -17,16 +43,13 @@ export function compileView(plan, render) {
       // The compiler verifies a keyed, attribute-free element with plain
       // text and at most one Ui.Node.on_click event. The normal projector
       // validates the shell. Dynamic values never enter an HTML parser.
-      return build(function write(key, text, message) {
-        const attr = { name: 'data-ui-key', value: key };
-        return [{
-          tag: shell.tag, key, ui: shell.ui,
-          attrs: shell.attrs.length ? [...shell.attrs, attr] : [attr],
-          events: arguments.length === 3 ? [{ name: 'click', dispatch: () => [false, some(message)] }] : [],
-          children: text === '' ? [] : [{ text }],
-          controls: false, modal: false,
-        }];
+      const renderItem = build(function write(key, text, message) {
+        return [new Inline(shell, key, text, arguments.length === 3, message)];
       });
+      // Lower the same mapper for a retained slot. Only the key and two
+      // dynamic values are needed, without rebuilding the element.
+      renderItem.point = build((key, text, message) => ({ key, text, message }));
+      return renderItem;
     },
     list(make, select, diff, dependencies, mapper) {
       const [shell] = render(make([]));
@@ -40,7 +63,7 @@ export function compileView(plan, render) {
       // Rebind captured values only when the mapper's free variables change.
       const bind = model => {
         const build = mapper(model);
-        return region(shell, select, source, (_, value) => build(value));
+        return region(shell, select, source, (_, value) => build(value), build.point);
       };
       if (!dependencies.length) return bind();
       const current = memo(dependencies, bind);
@@ -58,7 +81,22 @@ export function compileView(plan, render) {
     },
     group: make => parts => {
       const [shell] = render(make([]));
-      return model => group(shell, parts.flatMap(part => part(model)));
+      const dynamic = parts.filter(part => !part.constant);
+      if (dynamic.length !== 1 || !dynamic[0].point) {
+        return model => group(shell, parts.flatMap(part => part(model)));
+      }
+      // Only one descendant depends on the model. Resolve its DOM offset
+      // after fragment flattening and adjacent-text merging.
+      const child = dynamic[0];
+      let offset;
+      const present = model => {
+        const items = child(model);
+        const result = group(shell, parts.flatMap(part => part === child ? items : part(model)));
+        offset = result[0].children.indexOf(items[0]);
+        return result;
+      };
+      present.point = (model, slot, write) => child.point(model, slot.children[offset], write);
+      return present;
     },
     each: inspect => make => select => build => {
       const [shell] = render(make([]));
@@ -92,7 +130,7 @@ function group(shell, items) {
 // A region owns the flat projection for one list, separate from the
 // immutable model and the committed DOM slots. Retain its identity across
 // point changes. Only fragments need an explicit table of DOM offsets.
-function region(shell, select, source, project) {
+function region(shell, select, source, project, point) {
   let previous;
   let result;
   let offsets;
@@ -111,8 +149,10 @@ function region(shell, select, source, project) {
       }
     });
     const output = group(shell, items);
-    // Adjacent text merged across row boundaries shares a DOM target.
-    if (output[0].children === items) output[0].controlRows = controlRows;
+    // Merged text shares a DOM target. A lone text child belongs to its
+    // parent slot, which needs the old projection to compare the label.
+    const loneText = items.length === 1 && items[0].tag === undefined;
+    if (!loneText && output[0].children === items) output[0].controlRows = controlRows;
     return output;
   }
 
@@ -120,6 +160,7 @@ function region(shell, select, source, project) {
     const { children, controlRows } = current;
     if (!controlRows || source.size(next) !== (offsets ?? children).length) return rebuild(next);
     const edits = [];
+    const replacements = [];
     let indexed = true;
     let stable = true;
     source.diff(previous, next, (i, value) => {
@@ -140,22 +181,40 @@ function region(shell, select, source, project) {
         if (item.controls) controlRows.add(j);
         else controlRows.delete(j);
         edits.push(j);
-        children[j] = item;
+        replacements.push(item);
       }
     });
     if (!indexed) return rebuild(next);
     if (!edits.length) return result;
-    if (!stable) siblings(children);
+    const pair = stable ? undefined : permutation(children, edits, replacements);
+    for (let k = 0; k < edits.length; k++) children[edits[k]] = replacements[k];
+    if (!stable && !pair) siblings(children);
     return [{ ...shell, children, controlRows, controls: controlRows.size > 0,
-      edits: stable ? edits : undefined }];
+      edits: stable || pair ? edits : undefined, pair }];
   }
 
-  return model => {
+  function present(model) {
     const next = select(model);
     if (previous !== next) {
       result = result ? revise(next, result[0]) : rebuild(next);
       previous = next;
     }
     return result;
+  }
+  // A single List.set can reuse the committed region and every enclosing
+  // static group. Shape, key or control changes take the general path.
+  if (point && source.diff.point) present.point = (model, slot, apply) => {
+    if (offsets || slot.item !== result[0] || !result[0].controlRows) return;
+    const next = select(model);
+    const write = source.diff.point(previous, next);
+    if (!write) return;
+    const target = slot.children[write.index];
+    if (!target.text) return;
+    const value = point(write.value);
+    if (value.text === '' || value.key !== target.item.key) return;
+    previous = next;
+    apply(target, value);
+    return true;
   };
+  return present;
 }

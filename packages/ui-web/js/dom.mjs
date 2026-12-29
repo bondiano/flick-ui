@@ -2,7 +2,7 @@ import { attachCommands, trapTab } from './commands.mjs';
 import { compileView } from './view.mjs';
 import { restore } from './state.mjs';
 import { projector } from './projection.mjs';
-import { adopt, bindingsForRoot, handler as eventHandler, patch } from './tree.mjs';
+import { adopt, bindingsForRoot, handler as eventHandler, patch, updatePoint } from './tree.mjs';
 
 const live = new WeakSet();
 
@@ -97,9 +97,11 @@ export function mount(container, app, {
   }
 
   function paint(next, nextLog) {
-    const tree = present(next);
     active = false;
-    slots = patch(container, slots, tree, bindings);
+    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], updatePoint)) {
+      const tree = present(next);
+      slots = patch(container, slots, tree, bindings);
+    }
     commit(next, bindings, nextLog);
   }
 
@@ -109,35 +111,55 @@ export function mount(container, app, {
 
   // Keep the bound element with each message through reentrant dispatch.
   // It belongs to the command sink only, never the model or replay log.
-  function dispatch(messages) {
-    if (!active || !messages.length) return;
-    pending.push(...messages);
-    if (flushing) return;
+  function batch(messages) {
+    let next = model;
+    let nextLog = log;
+    const commands = [];
+    for (const [msg, source] of messages) {
+      const [updated, started] = app.update(next)(msg);
+      next = updated;
+      nextLog = app.record(msg)(started)(nextLog);
+      for (const cmd of started) commands.push([cmd, source]);
+    }
+    publish(next, nextLog, commands.length);
+    for (const [cmd, source] of commands) {
+      if (!active) break;
+      deliver(cmd, source);
+    }
+  }
+
+  function publish(next, nextLog, count) {
+    // Preserve the draft for a task-backed input until the model accepts it.
+    if (deferCommandPaint && count && Object.is(next, model)) commit(next, bindings, nextLog);
+    else paint(next, nextLog);
+  }
+
+  function deliver(cmd, source) {
+    if (!onCommand) throw new Error('No command sink for this root');
+    onCommand(cmd, scope.signal, source);
+  }
+
+  function dispatch(messages, msg, source) {
+    if (!active || messages?.length === 0) return;
+    if (flushing) {
+      if (messages) pending.push(...messages);
+      else pending.push([msg, source]);
+      return;
+    }
     flushing = true;
     try {
-      while (active && pending.length) {
-        let next = model;
-        let nextLog = log;
-        const commands = [];
-        for (const [msg, source] of pending.splice(0)) {
-          const [updated, started] = app.update(next)(msg);
-          next = updated;
-          nextLog = app.record(msg)(started)(nextLog);
-          for (const cmd of started) commands.push([cmd, source]);
-        }
-        // A task-backed input may accept its draft in a later message. Keep
-        // the live value and selection until that transition arrives.
-        if (deferCommandPaint && commands.length && Object.is(next, model)) {
-          commit(next, bindings, nextLog);
-        } else {
-          paint(next, nextLog);
-        }
-        for (const [cmd, source] of commands) {
-          if (!active) break;
-          if (!onCommand) throw new Error('No command sink for this root');
-          onCommand(cmd, scope.signal, source);
+      if (messages) batch(messages);
+      else {
+        const transition = app.update(model)(msg);
+        const commands = transition[1];
+        const nextLog = app.record(msg)(commands)(log);
+        if (!commands.length) paint(transition[0], nextLog);
+        else {
+          publish(transition[0], nextLog, commands.length);
+          for (let i = 0; active && i < commands.length; i++) deliver(commands[i], source);
         }
       }
+      while (active && pending.length) batch(pending.splice(0));
     } catch (error) {
       close();
       report(error);
@@ -145,6 +167,14 @@ export function mount(container, app, {
     } finally {
       flushing = false;
     }
+  }
+
+  function click(event) {
+    if (!active) return;
+    const target = event.target;
+    const item = bindings.events.get(target)?.item;
+    if (item?.inline && !event.relatedTarget) dispatch(null, item.message, target);
+    else handle(event);
   }
 
   function handle(event) {
@@ -163,12 +193,12 @@ export function mount(container, app, {
     if (key) value = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
     for (const node of event.composedPath()) {
       if (node === container) break;
-      const handler = eventHandler(bindings.events.get(node), event.type);
+      const handler = eventHandler(bindings.events.get(node)?.item, event.type);
       if (!handler) continue;
       if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
       const [prevent, msg] = handler(value);
       if (prevent) event.preventDefault();
-      if (msg._tag === 'Some') dispatch([[msg.value, node]]);
+      if (msg._tag === 'Some') dispatch(null, msg.value, node);
       break;
     }
     if (key) trapTab(container, event);
@@ -207,7 +237,7 @@ export function mount(container, app, {
     }
     for (const name of ['click', 'input', 'submit', 'keydown', 'focusin', 'focusout',
       'pointerover', 'pointerout', 'mousedown']) {
-      container.addEventListener(name, handle, { signal: scope.signal });
+      container.addEventListener(name, name === 'click' ? click : handle, { signal: scope.signal });
     }
     commit(model, listeners);
     if (hydrate && !matched) onRestart?.();

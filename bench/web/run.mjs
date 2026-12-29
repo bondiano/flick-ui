@@ -7,10 +7,18 @@ import { gzipSync } from 'node:zlib';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_PATH ?? '../../tools/devtools/node_modules/playwright/index.mjs');
 const smoke = process.argv.includes('--smoke');
+const edits = process.argv.includes('--edits');
+const phases = process.argv.includes('--phases');
+const geometry = process.argv.includes('--geometry');
+const visible = process.argv.includes('--visible');
+const contained = process.argv.includes('--contained');
+const rowStyle = contained
+  ? readFileSync(join(import.meta.dirname, '../../packages/ui-web/css/fixed-rows.css'), 'utf8')
+  : '';
 const rounds = smoke ? 1 : process.argv.includes('--long') ? 18 : 6;
-const warmups = smoke ? 1 : 3;
-const repetitions = smoke ? 2 : 5;
-const ops = ['create', 'one', 'update', 'swap', 'clear'];
+const warmups = smoke ? 1 : edits ? 12 : 3;
+const repetitions = smoke ? 2 : edits ? 24 : 5;
+const ops = edits ? ['one', 'swap'] : ['create', 'one', 'update', 'swap', 'clear'];
 const viewport = { width: 1280, height: 800 };
 const out = process.env.BUNDLES || join(import.meta.dirname, 'dist');
 const results = process.env.RESULTS || join(out, smoke ? 'smoke.json' : 'results.json');
@@ -33,14 +41,23 @@ for (const name of names) {
 // Use the same two marks for both clocks so animation frame waits stay visible.
 function addTiming(rows, marks) {
   marks.sort((a, b) => a.ts - b.ts);
-  assert.equal(marks.length, 2 * rows.length, 'missing trace marks');
+  const stride = phases ? 3 : 2;
+  assert.equal(marks.length, stride * rows.length, 'missing trace marks');
   for (const [i, row] of rows.entries()) {
-    const start = marks[2 * i];
-    const end = marks[2 * i + 1];
+    const start = marks[stride * i];
+    const end = marks[stride * i + stride - 1];
     assert.equal(start.name, 'rows-start');
     assert.equal(end.name, 'rows-end');
     assert.equal(start.tid, end.tid);
     assert.ok(end.tts >= start.tts, 'Chromium thread timestamps unavailable');
+    if (phases) {
+      const dom = marks[stride * i + 1];
+      assert.equal(dom.name, 'rows-dom');
+      assert.equal(dom.tid, start.tid);
+      assert.ok(start.tts <= dom.tts && dom.tts <= end.tts);
+      row.threadDom = (dom.tts - start.tts) / 1000;
+      row.threadLayout = (end.tts - dom.tts) / 1000;
+    }
     row.thread = (end.tts - start.tts) / 1000;
     row.elapsed = (end.ts - start.ts) / 1000;
     assert.ok(Math.abs(row.elapsed - row.layout) < 2, 'trace interval mismatch');
@@ -51,15 +68,25 @@ async function measure(page, name, round) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setContent(`<!doctype html><meta charset="utf-8">
-    <style>body{margin:0}button{width:120px;height:24px;padding:0;vertical-align:top}</style>
+    <style>body{margin:0}button{width:120px;height:24px;padding:0;vertical-align:top}${rowStyle}</style>
     <div id="app"></div>`);
   await page.addScriptTag({ content: scripts.get(name) });
   await page.waitForFunction(() => document.querySelectorAll('#app button').length === 4);
   await page.addScriptTag({ path: join(import.meta.dirname, 'measure.js') });
+  if (contained) await page.evaluate(() => list.classList.add('flick-fixed-rows'));
+  if (edits) {
+    // Keep a single list alive across both warmup and measurement. Every
+    // edit after the first reads a previous version, never a fresh array.
+    await page.evaluate(async () => {
+      await action('create');
+      verify('create');
+    });
+    if (geometry) await page.evaluate(fixed => verifyGeometry('create', false, fixed), contained);
+  }
   const session = await page.context().newCDPSession(page);
   const marks = [];
   session.on('Tracing.dataCollected', ({ value }) => {
-    marks.push(...value.filter(x => x.name === 'rows-start' || x.name === 'rows-end'));
+    marks.push(...value.filter(x => x.name === 'rows-start' || x.name === 'rows-end' || x.name === 'rows-dom'));
   });
   const rows = [];
   await session.send('Tracing.start', { categories: 'blink.user_timing' });
@@ -67,9 +94,12 @@ async function measure(page, name, round) {
     for (const [index, op] of ops.entries()) {
       // Send matching clicks at different offsets into the frame for every app.
       const offset = ((trial + warmups + round * repetitions) * 7 + index * 3) % 16;
+      if (visible && (op === 'one' || op === 'swap')) await page.evaluate(() => centerRow());
       await page.evaluate(ms => prepare(ms), offset);
-      const observation = await page.evaluate(key => action(key), op);
+      const observation = await page.evaluate(([key, trace]) => action(key, trace), [op, phases]);
       await page.evaluate(key => verify(key), op);
+      if (geometry) await page.evaluate(([key, centered, fixed]) =>
+        verifyGeometry(key, centered, fixed), [op, visible, contained]);
       assert.deepEqual(errors, []);
       rows.push({ name, round, trial, op, ...observation });
     }
@@ -114,6 +144,10 @@ function summarize(samples) {
       assert.equal(rows.length, rounds * repetitions);
       const metrics = {};
       for (const key of ['layout', 'thread', 'dom', 'mutations', 'moved']) metrics[key] = stats(rows, key);
+      if (phases) {
+        metrics.threadDom = stats(rows, 'threadDom');
+        metrics.threadLayout = stats(rows, 'threadLayout');
+      }
       summary.push({ name, op, ...metrics });
     }
   }
@@ -127,7 +161,8 @@ try {
   const samples = [];
   const metadata = {
     date: new Date().toISOString(), os: [platform(), release(), arch()].join(' '),
-    cpu: cpus()[0]?.model, node: process.version, chromium: browser.version(), viewport, rounds, warmups, repetitions, ops, assets,
+    cpu: cpus()[0]?.model, node: process.version, chromium: browser.version(), viewport,
+    rounds, warmups, repetitions, ops, phases, geometry, visible, contained, rowStyle, assets,
   };
   for (let round = 0; round < rounds; round++) {
     // Reverse each pair of rounds to balance early and late slots. Rotate
@@ -147,6 +182,7 @@ try {
   console.log(metadata.cpu, 'Chromium', metadata.chromium, 'median/p95, ms');
   console.table(summary.map(row => ({
     name: row.name, op: row.op, layout: pair(row.layout), cpu: pair(row.thread), dom: pair(row.dom),
+    ...(phases ? { cpuToDom: pair(row.threadDom), cpuLayout: pair(row.threadLayout) } : {}),
     mutations: row.mutations.median, moved: row.op === 'swap' ? row.moved.median : '-',
   })));
   for (const { name, layout, thread } of totals) {

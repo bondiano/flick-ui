@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bindingsForRoot, patch } from '../js/tree.mjs';
+import { applyPermutation, permutation } from '../js/order.mjs';
 
-function check(before, after, moves, atomic = false) {
+function check(before, after, moves, atomic = false, edits) {
   const children = [];
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
       id,
+      get nextSibling() { return children[children.indexOf(this) + 1] ?? null; },
       remove() {
         const index = children.indexOf(this);
         assert.notEqual(index, -1);
@@ -56,10 +58,25 @@ function check(before, after, moves, atomic = false) {
   // Keyed text fixtures isolate matching and ordering from HTML creation.
   const item = node => ({ key: node.id, text: node.id });
   const slots = old.map(node => ({ node, item: item(node), children: [] }));
-  const result = patch(parent, slots, next.map(item), bindingsForRoot());
+  let result;
+  if (edits) {
+    const guard = {
+      get(values, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) {
+          assert.ok(edits.includes(Number(key)), 'unexpected sibling read at ' + key);
+        }
+        return values[key];
+      },
+    };
+    const pair = permutation(new Proxy(old.map(item), guard), edits, edits.map(i => item(next[i])));
+    assert.deepEqual(pair, edits);
+    applyPermutation(parent, new Proxy(slots, guard), pair);
+    result = slots;
+  } else result = patch(parent, slots, next.map(item), bindingsForRoot());
   assert.deepEqual(result.map(slot => slot.node), next);
   assert.deepEqual(children.map(item => item.id), Array.from(after));
-  assert.deepEqual(new Set(inserted), new Set(next.filter(item => !old.includes(item))));
+  const existing = new Set(old);
+  assert.deepEqual(new Set(inserted), new Set(next.filter(item => !existing.has(item))));
   assert.equal(inserted.length, new Set(inserted).size);
   assert.equal(moved.length, moves, 'minimal moves for ' + after);
 }
@@ -107,4 +124,26 @@ test('new and deleted siblings do not count as moves', () => {
     check('abcdef', 'axebycf', 1, atomic);
     check('abcdef', 'xfdcyba', 4, atomic);
   }
+});
+
+test('sparse swaps touch only the edited slots and move the minimum number of nodes', () => {
+  for (const atomic of [false, true]) {
+    const ids = Array.from({ length: 10_000 }, (_, i) => i);
+    for (const [i, j] of [[1, 9998], [0, 9999], [0, 1], [9998, 9999]]) {
+      check(ids, ids.with(i, j).with(j, i), i + 1 === j ? 1 : 2, atomic, [i, j]);
+    }
+  }
+});
+
+test('sparse swaps require an exact compatible transposition of two distinct keys', () => {
+  const a = { key: 'a', tag: 'button' };
+  const b = { key: 'b', tag: 'div', ui: 'stack' };
+  const c = { key: 'c', tag: 'div' };
+  assert.deepEqual(permutation([a, b], [0, 1], [{ ...b }, { ...a }]), [0, 1]);
+  assert.equal(permutation([a, b], [0, 1], [b, b]), undefined);
+  assert.equal(permutation([a, b], [0, 1], [c, a]), undefined);
+  assert.equal(permutation([a, b], [0, 1], [{ ...b, ui: 'row' }, a]), undefined);
+  assert.equal(permutation([a, b], [0, 1], [b, { ...a, tag: 'div' }]), undefined);
+  assert.equal(permutation([a, {}], [0, 1], [{}, a]), undefined);
+  assert.equal(permutation([a, b, c], [0, 1, 2], [b, c, a]), undefined);
 });
