@@ -176,10 +176,17 @@ the Flick codec. Keep all input arrays immutable. For JS interop use
 
 The view checks the exact predecessor before using a recorded index.
 One keyed text change inside an otherwise static layout can write its
-slot directly. Two exchanged keys need only their endpoint slots, with
-one DOM move for adjacent rows and two otherwise. Missing history and
+slot directly. When two successive writes exchange keys, the host
+checks both text targets and both new keys before moving either node.
+It updates each label and click message in place, with one DOM move
+for adjacent rows and two otherwise. Missing history and
 replacement arrays fall back to comparison. Other key or shape changes
 go through normal validation and reconciliation.
+
+The root listens for clicks, keyboard navigation and combobox mouse
+handling from mount. Other delegated listeners are installed once,
+when a committed view first needs that event type. Removing a binding
+revokes the handler immediately. Closing the root releases the listeners.
 
 ## Fixed-size rows in the browser
 

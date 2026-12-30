@@ -112,6 +112,21 @@ listChanges.point = (before, after) => {
   if (write && predecessor(write) === before) return write;
 };
 
+// Two distinct writes can be read straight from their records. Require
+// both links: sharing a base array alone does not prove a common history.
+function pair(before, last, parent) {
+  const first = writes.get(parent);
+  if (!first || first.index === last.index || predecessor(first) !== before) return;
+  const a = { index: first.index, value: first.value };
+  const b = { index: last.index, value: last.value };
+  return a.index < b.index ? [a, b] : [b, a];
+}
+
+listChanges.pair = (before, after) => {
+  const last = writes.get(after);
+  if (last) return pair(before, last, predecessor(last));
+};
+
 function compare(before, after, index, emit) {
   const value = after[index];
   if (!Object.is(before[index], value)) emit(index, value);
@@ -123,11 +138,17 @@ function compare(before, after, index, emit) {
 export function listChanges(before, after, emit) {
   if (before === after) return;
   let write = writes.get(after);
-  if (write && predecessor(write) === before) {
-    if (!Object.is(before[write.index], write.value)) emit(write.index, write.value);
-    return;
-  }
   if (write) {
+    const parent = predecessor(write);
+    if (parent === before) {
+      if (!Object.is(before[write.index], write.value)) emit(write.index, write.value);
+      return;
+    }
+    const ordered = pair(before, write, parent);
+    if (ordered) {
+      for (const { index, value } of ordered) if (!Object.is(before[index], value)) emit(index, value);
+      return;
+    }
     const indices = new Set();
     for (let steps = 0; write && steps < after.length; steps++) {
       indices.add(write.index);

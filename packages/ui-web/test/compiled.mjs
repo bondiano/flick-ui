@@ -140,8 +140,9 @@ function singleList(check, throws, hydrate = false) {
   const parent = document.createElement('section');
   const set = trackListSet(listSet);
   const init = Array.from({ length: 64 }, (_, index) => ({ index, id: String(index), label: 'row ' + index }));
-  const update = items => ({ index, swap, empty, duplicate, redirect }) => {
+  const update = items => ({ index, swap, empty, duplicate, redirect, two }) => {
     if (swap) return [set(62, { ...items[1], index: 62 }, set(1, { ...items[62], index: 1 }, items)), []];
+    if (two) return [set(1, { ...items[1], label: 'a' }, set(62, { ...items[62], label: 'b' }, items)), []];
     const item = items[index];
     if (redirect !== undefined) return [set(index, { ...item, index: redirect }, items), []];
     const label = empty ? '' : item.label + '!';
@@ -153,6 +154,7 @@ function singleList(check, throws, hydrate = false) {
     listChanges(...args);
   };
   diff.point = listChanges.point;
+  diff.pair = listChanges.pair;
   const plan = ui => ui.group(N.stack)([
     ui.fixed(() => N.text('A')), ui.fixed(() => N.text('B')),
     ui.list(N.stack, items => items, diff, [], () =>
@@ -179,10 +181,10 @@ function singleList(check, throws, hydrate = false) {
     'direct edits reuse the text node after merged fixed siblings');
   check(diffs === 0, 'single writes bypass the region diff');
   root.send({ swap: true });
-  check(list.children[62] === left && list.children[1] === right && diffs === 1,
-    'two writes exchange the original keyed nodes');
+  check(list.children[62] === left && list.children[1] === right && diffs === 0,
+    'two writes exchange the original keyed nodes without a region diff');
   left.click();
-  check(left.textContent === 'row 1!!!' && right.textContent === 'row 62' && diffs === 1,
+  check(left.textContent === 'row 1!!!' && right.textContent === 'row 62' && diffs === 0,
     'moved inline handler targets the new index through the direct path');
   root.send({ index: 62, empty: true });
   check(!left.firstChild, 'an empty label releases the text target');
@@ -198,6 +200,13 @@ function singleList(check, throws, hydrate = false) {
   list.children[3].click();
   check(list.children[3].textContent === 'row 3' && list.children[4].textContent === 'row 4!',
     'a message-only edit updates the handler without changing the label');
+  const prior = diffs;
+  root.send({ two: true });
+  check(diffs === prior + 1 && list.children[1] === right && right.textContent === 'a' &&
+    list.children[62] === left && left.textContent === 'b', 'two label edits are not a permutation');
+  root.send({ swap: true });
+  check(diffs === prior + 1 && list.children[1] === left && left.textContent === 'b' &&
+    list.children[62] === right && right.textContent === 'a', 'direct exchange resumes after ordinary diff');
   throws(() => root.send({ index: 62, duplicate: true }), 'Duplicate sibling key');
   check(!parent.firstChild, 'a changed key falls back to sibling validation and closes the invalid root');
 }
@@ -247,6 +256,51 @@ function queuedClicks(check) {
     'nested clicks and sends share a batch, and close drops pending and late messages');
 }
 
+function changingEvents(check) {
+  const parent = document.body.appendChild(document.createElement('section'));
+  const update = mode => msg => [msg === 'next' ? (mode + 1) % 3 : mode, []];
+  const view = mode => {
+    const actions = [N.on_click('next')];
+    if (mode) actions.push(N.on_enter('enter' + mode));
+    const field = mode ? [
+      N.on_focus('focus' + mode), N.on_input(value => value + mode), N.on_blur('blur' + mode),
+    ] : [];
+    return N.stack([
+      N.button(actions)([N.element(N.Html('span'))([])([])([N.text('Next')])]),
+      N.input('')(field),
+    ]);
+  };
+  const plan = ui => ui.read(mode => mode)(view);
+  const root = mount(parent, { ...app, init: 0, update, view }, { plan, project, validate });
+  const label = parent.querySelector('span');
+  const input = parent.querySelector('input');
+  function exercise() {
+    label.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    input.focus();
+    input.value = 'draft';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    input.blur();
+  }
+  const messages = () => root.log.entries.map(entry => entry.msg).join();
+  exercise();
+  check(root.commits === 1, 'initial click-only view ignores other events');
+  label.click();
+  exercise();
+  check(messages() === 'next,enter1,focus1,draft1,blur1',
+    'a nested click enables new event types on retained elements');
+  label.click();
+  exercise();
+  check(messages() === 'next,enter1,focus1,draft1,blur1,next,enter2,focus2,draft2,blur2',
+    'each event uses the latest binding exactly once');
+  label.click();
+  const commits = root.commits;
+  exercise();
+  check(root.model === 0 && root.commits === commits && parent.contains(label) && parent.contains(input),
+    'removing handlers keeps the same elements and revokes their old actions');
+  root.close();
+  parent.remove();
+}
+
 function modal(check) {
   const parent = document.body.appendChild(document.createElement('section'));
   const button = title => N.button([N.on_click({ title })])([N.text(title)]);
@@ -294,6 +348,7 @@ export function compiled(check, throws) {
   singleList(check, throws);
   singleList(check, throws, true);
   queuedClicks(check);
+  changingEvents(check);
   const { root, parent, original, list, program, counts } = attach(32, true);
   const expected = document.createElement('section');
   function compare() {

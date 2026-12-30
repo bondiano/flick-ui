@@ -11,6 +11,7 @@ function attribute(item, name) {
 }
 
 export function handler(item, name) {
+  if (item?.inline && name !== 'click') return;
   return item?.events.find(event => event.name === name)?.dispatch;
 }
 
@@ -21,7 +22,9 @@ function island(item) {
 // Track the small set of possible dialogs while slots are attached. A
 // preserved island may also contain dialogs managed by another host.
 export function bindingsForRoot() {
-  return { events: new WeakMap(), dialogs: new Set(), islands: new Set() };
+  // Even an otherwise empty root can trap Tab or host combobox options.
+  return { events: new WeakMap(), types: new Set(['click', 'keydown', 'mousedown']),
+    dialogs: new Set(), islands: new Set() };
 }
 
 function hasEvents(item) {
@@ -33,6 +36,7 @@ function track(slot, item, bindings, old) {
   // An existing binding follows the slot across moves and message changes.
   if (hasEvents(item)) {
     if (!hasEvents(old)) bindings.events.set(node, slot);
+    if (!item.inline) for (const event of item.events) bindings.types.add(event.name);
   } else if (hasEvents(old)) bindings.events.delete(node);
   if (item.modal) bindings.dialogs.add(node);
   else if (old?.modal) bindings.dialogs.delete(node);
@@ -192,7 +196,7 @@ function restoreControls(slot) {
 // The projection is private to this root and shared with its retained
 // slot. Only the text and click payload are dynamic. Keep both current
 // even when a new message has exactly the same visible label.
-export function updatePoint(slot, value) {
+function updatePoint(slot, value) {
   const item = slot.item;
   item.message = value.message;
   if (item.children[0].text !== value.text) {
@@ -200,6 +204,20 @@ export function updatePoint(slot, value) {
     slot.text.nodeValue = value.text;
   }
 }
+
+// A direct exchange keeps the committed projections and DOM slots in
+// the same order. Their click payloads may depend on the new positions.
+export const edits = {
+  write: updatePoint,
+  exchange(slot, i, j, first, second) {
+    applyPermutation(slot.node, slot.children, [i, j]);
+    const children = slot.item.children;
+    children[i] = slot.children[i].item;
+    children[j] = slot.children[j].item;
+    updatePoint(slot.children[i], first);
+    updatePoint(slot.children[j], second);
+  },
+};
 
 function update(slot, item, bindings) {
   if (slot.item === item) {

@@ -46,10 +46,44 @@ test('a point edit visits only its target and can be consumed by independent reg
   assert.deepEqual(edits(before, after), [[5000, -1]]);
   assert.deepEqual(edits(before, after), [[5000, -1]]);
   assert.deepEqual(reads, [5000, 5000]);
+  assert.deepEqual(listChanges.pair(before, next), [{ index: 42, value: -2 }, { index: 5000, value: -1 }]);
+  assert.deepEqual(reads, [5000, 5000], 'pair recognition needs no reads from the base');
   assert.deepEqual(edits(before, next), [[42, -2], [5000, -1]]);
   assert.deepEqual(reads, [5000, 5000, 42, 5000]);
   assert.equal(set(-1, 0, after), after);
   assert.deepEqual(edits(after, after), []);
+});
+
+test('only two distinct writes from the exact snapshot qualify as a pair', () => {
+  for (const size of [2, 32, 33, 1000]) {
+    const base = Array.from({ length: size }, (_, i) => i);
+    const before = set(0, -1, base);
+    const first = set(0, -0, before);
+    const after = set(size - 1, NaN, first);
+    const pair = [{ index: 0, value: -0 }, { index: size - 1, value: NaN }];
+    assert.deepEqual(listChanges.pair(before, after), pair);
+    assert.deepEqual(listChanges.pair(before, set(0, -0, set(size - 1, NaN, before))), pair);
+    assert.equal(listChanges.pair(base, after), undefined, 'three writes');
+    assert.equal(listChanges.pair(first, after), undefined, 'one write');
+    assert.equal(listChanges.pair(set(0, -1, base), after), undefined, 'sibling version');
+    assert.equal(listChanges.pair(before, Array.from(after)), undefined, 'foreign array');
+    const repeated = set(0, -2, first);
+    assert.equal(listChanges.pair(before, repeated), undefined);
+    assert.deepEqual(edits(before, repeated), [[0, -2]]);
+    assert.deepEqual(edits(after, set(0, 0, set(size - 1, NaN, after))), [[0, 0]]);
+  }
+});
+
+test('a missing intermediate prevents a pair but leaves both values readable', t => {
+  for (const size of [32, 33]) {
+    const before = Array.from({ length: size }, (_, i) => i);
+    const middle = set(5, 65, before);
+    const after = set(1, 21, middle);
+    const last = listChanges.point(middle, after);
+    t.mock.method(last.parent, 'deref', () => undefined);
+    assert.equal(listChanges.pair(before, after), undefined);
+    assert.deepEqual(edits(before, after), [[1, 21], [5, 65]]);
+  }
 });
 
 test('only single-leaf lists use native set, including at radix boundaries', () => {

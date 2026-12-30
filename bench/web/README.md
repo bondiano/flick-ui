@@ -92,6 +92,52 @@ Flick uses [an ordinary view and List.map](src/Bench.fl), Solid
 uses per-row signals with `For`, and Elm uses keyed, lazy rows. No server
 or network calls are involved in the measurements.
 
+## Input to displayed frame
+
+Use the [headed runner](frames.mjs) with the same release bundles. Keep
+the benchmark window visible and focused. Set `FRAME_CHROME` to an
+absolute path to a full Chromium executable to override Playwright's
+default. The headless shell used for layout tests cannot run this test.
+
+```sh
+node --test bench/web/presentation.test.mjs
+NAMES=flick,solid RESULTS=bench/web/dist/frames-smoke.json node bench/web/frames.mjs --smoke
+NAMES=flick,solid TRACES=.flick/frames/a RESULTS=.flick/frames/a.json node bench/web/frames.mjs --long
+NAMES=solid,flick TRACES=.flick/frames/b RESULTS=.flick/frames/b.json node bench/web/frames.mjs --long
+```
+
+Each build gets a fresh document in the same window and an identical
+1,000-row list. The runner alternates build and operation order by round.
+It centers row 500 for edits. For an exchange the Swap control and row 2
+are visible at the top, while row 999 is below the viewport. It checks
+hit targets before each block. Scrolling and positioning the mouse are
+outside the interval. Use `--contained` for the same fixed-row CSS in
+both builds. A normal run uses six rounds of 12 samples per action, a
+long run uses 18 rounds of 24. Each block starts with four warmups.
+
+Playwright sends mouse press and release via Chromium's input pipeline
+at varying offsets from an animation frame. The page checks the trusted
+input sequence, button identity, every label and all keyed DOM nodes.
+The [trace reader](presentation.mjs) measures milliseconds from
+`pointerdown` to the presentation of the frame for the matching `click`.
+It uses the trace payload of [Chromium EventTiming](https://chromium.googlesource.com/chromium/src/+/c701061e45c73c8b3669811f8ae8087301ae34a3/third_party/blink/renderer/core/timing/performance_event_timing.cc#350).
+It requires a DOM mutation followed by Paint, matching renderer and
+display presentation timestamps, and no overlap with the next press.
+Unexpected input or missing feedback invalidates the run. There is no
+forced layout in the timed path. The endpoint is Chromium's display
+feedback. Measuring switch hardware or pixel illumination requires
+external equipment.
+
+The console shows median/p95 pairs for `inputToFrame`, `clickToFrame`,
+`inputToDom`, `clickDispatch`, `inputDelay` and `paintDuration`.
+The last three are the click processing duration, the time from the
+release timestamp to the start of click processing and the first Paint
+slice after mutation. They are diagnostic and do not sum to total latency.
+The results include all measured samples and bundle hashes. Set `TRACES`
+to a unique directory per run to keep relevant trace events and warmups.
+For a reproducible lead, compare both overall medians and the number of
+paired rounds with a lower median on each operation in both run orders.
+
 ## Reading the results
 
 The final lines report the whole workload. Each trial sums the five timed

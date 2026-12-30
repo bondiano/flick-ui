@@ -201,19 +201,36 @@ function region(shell, select, source, project, point) {
     }
     return result;
   }
-  // A single List.set can reuse the committed region and every enclosing
-  // static group. Shape, key or control changes take the general path.
+  // Validate both endpoints before moving either one. Two unrelated
+  // changes or an empty text hole still use normal reconciliation.
+  function exchange(next, slot, apply) {
+    const pair = source.diff.pair?.(previous, next);
+    if (!pair) return;
+    const [a, b] = pair;
+    const left = slot.children[a.index];
+    const right = slot.children[b.index];
+    if (!left.text || !right.text) return;
+    const first = point(a.value);
+    const second = point(b.value);
+    if (first.key !== right.item.key || second.key !== left.item.key ||
+        first.text === '' || second.text === '') return;
+    previous = next;
+    apply.exchange(slot, a.index, b.index, first, second);
+    return true;
+  }
+
+  // One edit or an exchange can reuse every enclosing static group.
   if (point && source.diff.point) present.point = (model, slot, apply) => {
     if (offsets || slot.item !== result[0] || !result[0].controlRows) return;
     const next = select(model);
     const write = source.diff.point(previous, next);
-    if (!write) return;
+    if (!write) return exchange(next, slot, apply);
     const target = slot.children[write.index];
     if (!target.text) return;
     const value = point(write.value);
     if (value.text === '' || value.key !== target.item.key) return;
     previous = next;
-    apply(target, value);
+    apply.write(target, value);
     return true;
   };
   return present;

@@ -2,7 +2,7 @@ import { attachCommands, trapTab } from './commands.mjs';
 import { compileView } from './view.mjs';
 import { restore } from './state.mjs';
 import { projector } from './projection.mjs';
-import { adopt, bindingsForRoot, handler as eventHandler, patch, updatePoint } from './tree.mjs';
+import { adopt, bindingsForRoot, handler as eventHandler, patch, edits } from './tree.mjs';
 
 const live = new WeakSet();
 
@@ -71,6 +71,7 @@ export function mount(container, app, {
   let flushing = false;
   let streaming = false;
   let commits = 0;
+  const listening = new Set();
 
   function report(error) { onError({ root: id, error }); }
 
@@ -90,6 +91,15 @@ export function mount(container, app, {
     log = nextLog;
     model = next;
     bindings = listeners;
+    // Install each delegated listener once, only when its first binding
+    // commits. Slots still revoke individual handlers on every patch.
+    if (listening.size !== bindings.types.size) {
+      for (const name of bindings.types) {
+        if (listening.has(name)) continue;
+        container.addEventListener(name, name === 'click' ? click : handle, { signal: scope.signal });
+        listening.add(name);
+      }
+    }
     syncCommands(plan ? bindings : undefined);
     active = true;
     commits++;
@@ -98,7 +108,7 @@ export function mount(container, app, {
 
   function paint(next, nextLog) {
     active = false;
-    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], updatePoint)) {
+    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], edits)) {
       const tree = present(next);
       slots = patch(container, slots, tree, bindings);
     }
@@ -173,18 +183,24 @@ export function mount(container, app, {
     if (!active) return;
     const target = event.target;
     const item = bindings.events.get(target)?.item;
-    if (item?.inline && !event.relatedTarget) dispatch(null, item.message, target);
-    else handle(event);
+    if (!item || event.relatedTarget) return handle(event);
+    if (item.inline) return dispatch(null, item.message, target);
+    const handler = eventHandler(item, 'click');
+    if (!handler) return handle(event);
+    const [prevent, msg] = handler('');
+    if (prevent) event.preventDefault();
+    if (msg._tag === 'Some') dispatch(null, msg.value, target);
   }
 
   function handle(event) {
     if (!active) return;
     if (event.type === 'mousedown') {
       // Keep the text cursor on a combobox while clicking one of its options.
+      if (event.button !== 0) return;
       const owner = container.ownerDocument.activeElement;
+      if (owner?.getAttribute('role') !== 'combobox') return;
       const list = event.target.closest('[role="option"]')?.closest('[role="listbox"]');
-      if (event.button === 0 && list?.id && owner?.getAttribute('role') === 'combobox' &&
-          owner.getAttribute('aria-controls') === list.id) event.preventDefault();
+      if (list?.id && owner.getAttribute('aria-controls') === list.id) event.preventDefault();
       return;
     }
     const key = event.type === 'keydown';
@@ -234,10 +250,6 @@ export function mount(container, app, {
       const fragment = container.ownerDocument.createDocumentFragment();
       slots = patch(fragment, [], tree, listeners);
       container.replaceChildren(fragment);
-    }
-    for (const name of ['click', 'input', 'submit', 'keydown', 'focusin', 'focusout',
-      'pointerover', 'pointerout', 'mousedown']) {
-      container.addEventListener(name, name === 'click' ? click : handle, { signal: scope.signal });
     }
     commit(model, listeners);
     if (hydrate && !matched) onRestart?.();
