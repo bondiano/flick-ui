@@ -70,6 +70,8 @@ view model = ui {
 | [`packages/ui-test/`](./packages/ui-test/README.md) | Browser-free Story, Scene, Play and Replay tests |
 | [`packages/ui-kit/`](./packages/ui-kit/README.md) | Headless programs, focus and keyboard interaction · [Русский](./packages/ui-kit/README.ru.md) |
 | [`tools/devtools/`](./tools/devtools/README.md) | Development inspector, time travel, MCP and gallery · [Русский](./tools/devtools/README.ru.md) |
+| [`packages/ui-syntax/`](./packages/ui-syntax/flick.toml) | Flick compiler plugin for client and server components, typed ports, commands and page placement |
+| [`tools/components/`](./tools/components/README.md) | Plugin source, examples, compiler tests and rebuild instructions |
 | [`formal/`](./docs/formal/README.md) | Lean proofs, executable model and differential checks |
 | [`packages/ui-web/`](./packages/ui-web/) | DOM, server HTML and per-root hydration |
 | [`packages/ui-router/`](./packages/ui-router/) | Typed URLs, route loads, browser history and form updates |
@@ -81,9 +83,22 @@ view model = ui {
 
 ## Quick start
 
+The [orders page](packages/ui-web/examples/orders/src/Orders/LivePage.fl)
+places a client search field and summary next to a live server table.
+Try it inside [Void](packages/ui-web/examples/orders/void/README.md) or
+use the standalone host's `/live.html`. Ship an order in a second tab to see
+the table update while the first tab keeps its local draft. The standalone
+host also serves a [request-based HTTP example](packages/ui-web/examples/orders/README.md)
+at `/`.
+
 ```sh
 just setup     # install Flick std and JS runtime dependencies
 just dev       # counter inspector at / and kit gallery at /kit on 127.0.0.1:4174
+just orders    # run the orders demo on the printed loopback address
+just orders-void # run the live page with Void sessions and middleware
+just orders-void-test # check real upgrades, session revocation and Chromium
+just orders-expand # inspect components, commands and page placement
+just orders-test # run the example tests on VM, JS, Go and in Chromium
 just check     # format check + strict type/lint check (--warnings-as-errors)
 just test      # run tests on VM (Engine native, --native off, Reference), JS (rt) and Go
 just test-web  # build and run the compiled view in Chrome or Chromium

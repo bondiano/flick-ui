@@ -1,0 +1,91 @@
+/// The same page layout drives a browser root and a browser-free story.
+module Orders.LivePage exposing (
+  orders_page,
+  Model,
+  Msg(..),
+  Cmd,
+  program,
+  app,
+  command,
+  event_name,
+)
+
+import Orders.Filters as Filters
+import Orders.Summary as Summary
+import Orders.Table as OrdersTable
+import Orders.Wire as Wire
+import Ui.Component exposing (Action(..))
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Page
+import Ui.Syntax exposing (plugin ui)
+import Ui.Web as Web
+
+type alias Cmd = Action Filters.Cmd OrdersTable.Input
+
+orders_page : Ui.Page.Page OrdersTable.Config OrdersTable.Props Filters.Model Filters.Msg Cmd
+let orders_page = ui {
+  let orders = server (OrdersTable { key = "main"; page_size = 25 })
+
+  stack { gap = 16 }
+    heading "Заказы"
+    client (Filters {
+      on_apply = orders.search
+      disabled = orders.props.locked
+    })
+    client (Summary { counts = orders.props.counts })
+    orders
+}
+
+type alias Model = {
+  filters : Filters.Model
+  props : OrdersTable.Props
+  revision : Int
+  online : Bool
+} deriving Schema
+
+type Msg = Filter Filters.Msg | Projected Int OrdersTable.Props | Disconnected
+  deriving Eq, Show
+
+event_name : Msg -> String
+let event_name = fun
+  | Filter Filters.Search -> "Search"
+  | Filter Filters.Reset -> "Reset"
+  | Filter (Filters.DraftChanged _) -> "DraftChanged"
+  | Projected _ _ -> "Projected"
+  | Disconnected -> "Disconnected"
+
+update : Model -> Msg -> Core.Next Model Cmd
+let update model = fun
+  | Filter msg ->
+    let layout = orders_page.layout model.props
+    let next = layout.update model.filters msg
+    Core.with_cmds { ...model; filters = Core.next_model next } (Core.next_cmds next)
+  | Projected revision props ->
+    if model.online && revision <= model.revision then
+      Core.stay model
+    else
+      Core.stay { ...model; props; revision; online = true }
+  | Disconnected ->
+    Core.stay { ...model; online = false; props = { ...model.props; locked = true } }
+
+view : Model -> N.Node Msg
+let view model =
+  let layout = orders_page.layout model.props
+  N.fragment (N.map_nodes Filter [layout.view model.filters])
+
+program : Core.Program Model Msg (N.Node Msg) Cmd
+let program = {
+  name = "OrdersPage"
+  init = { filters = Filters.init; props = OrdersTable.initial; revision = -1; online = false }
+  update
+  view
+}
+
+app : Web.Application Model Msg Cmd
+let app = Web.application Model.schema program
+
+command : Cmd -> { op : String; value : String }
+let command = fun
+  | Run (Filters.Focus target) -> { op = "focus"; value = target }
+  | Emit event -> { op = "send"; value = Wire.event event }

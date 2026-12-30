@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Заказы · Flick UI</title>
+  <link rel="stylesheet" href="/style.css">
+  <!-- imports -->
+  <!-- source lines -->
+  <script type="module" src="/client.mjs"></script>
+</head>
+<body>
+  <header>
+    <strong>Flick UI</strong>
+    <span>Клиент и сервер</span>
+  </header>
+  <main>
+    <section aria-labelledby="title">
+      <h1 id="title">Заказы</h1>
+      <p>Пока вы печатаете, текст хранится в браузере. Нажмите «Найти», чтобы сервер обновил таблицу.</p>
+      <div data-ui-root="filters"></div>
+      <div id="orders"></div>
+      <p id="notice" role="status"></p>
+    </section>
+    <aside aria-labelledby="journal">
+      <h2 id="journal">Журнал событий</h2>
+      <p>Раскройте событие, чтобы увидеть состояние клиента на этом шаге. Новые события сверху.</p>
+      <div class="network">
+        <label><input id="offline" type="checkbox"> Без сети</label>
+        <button id="retry" type="button">Синхронизировать</button>
+        <label><input id="lose" type="checkbox"> Потерять ответ на следующую отправку</label>
+      </div>
+      <ol id="trace" aria-label="Последние события" tabindex="0"></ol>
+    </aside>
+  </main>
+</body>
+</html>

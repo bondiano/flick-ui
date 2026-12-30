@@ -1,0 +1,140 @@
+/// Anonymous, revocable sessions for this loopback example. The identity
+/// supplied to the page is an opaque subject, never a cookie value.
+module VoidOrders.Sessions exposing (Sessions, create, authorize, bootstrap, logout)
+
+import App
+import Clock
+import Crypto
+import Host
+import Http.Cookies as Cookies
+import Http.Headers as Headers
+import Http.Method as Method
+import Http.ServerRequest as Request exposing (ServerRequest)
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Ref
+import Void.Auth.Session as Session exposing (SessionKey, StoredSession)
+import Void.Security exposing (RequestMethod(..), SecurityDecision(..))
+import Void.Security.Origin as Origin
+
+type alias Sessions = {
+  strategy : Session.StoredStrategy String {State, Crypto.Crypto}
+  next : Ref Float
+}
+
+create : Unit ->{Alloc; AppError} Sessions
+let create () =
+  let rows : Ref (List (SessionKey, StoredSession String)) = Ref.make []
+  let insert key row = Ref.update rows (fun items -> List.take 128 ([(key, row)] ++ items))
+  let find key =
+    match List.find (fun (stored, _) -> stored == key) (Ref.get rows) with
+    | Some (_, row) -> Some row
+    | None -> None
+  let revoke key = Ref.update rows (List.filter (fun (stored, _) -> stored != key) _)
+  let ttl =
+    match Session.ttl_seconds 1800.0 with
+    | Ok value -> value
+    | Err _ -> App.fail "Invalid session lifetime"
+  let strategy =
+    Session.stored {
+      store = { insert; find; revoke }
+      ttl
+      random_bytes = Session.system_random_bytes
+    }
+  { strategy; next = Ref.make 0 }
+
+cookie : String
+let cookie = "orders_void"
+
+attributes : Cookies.Attributes
+let attributes = {
+  ...Cookies.attributes
+  httpOnly = true
+  sameSite = Some Cookies.Strict
+  path = Some "/"
+}
+
+handle : ServerRequest -> Option Session.SessionHandle
+let handle request =
+  match List.find (fun (key, _) -> key == cookie) (Request.cookies request) with
+  | Some (_, raw) -> Result.to_option (Session.parse_session_handle raw)
+  | None -> None
+
+now : Unit ->{Host.Clock} Float
+let now () = Clock.current_time_millis () / 1000.0
+
+lookup : Sessions -> ServerRequest ->{Async, IO, State, Host.Clock} Option String
+let lookup sessions request =
+  match handle request with
+  | None -> None
+  | Some token -> provide Crypto.system {
+    Result.to_option (sessions.strategy.verify_handle (now ()) token)
+  }
+
+/// A WebSocket upgrade is a GET but exposes write actions. Force the
+/// Origin/Host check for it as well, even with no Fetch Metadata.
+same_origin : ServerRequest -> Bool
+let same_origin request =
+  let headers = Request.headers request
+  let host = Headers.get "host" headers
+  let policy = Origin.with_expected_scheme (Some Origin.Http) Origin.strict_policy
+  let input = {
+    method = Post
+    sec_fetch_site = None
+    origin = Headers.get "origin" headers
+    host
+  }
+  String.starts_with "127.0.0.1:" (Option.with_default "" host)
+    && Origin.evaluate_origin policy input == Allowed
+
+failure : Int -> ServerResponse
+let failure status = Response.empty { ...Response.defaults; status = Some status }
+
+authorize : Sessions -> ServerRequest ->{Async, IO, State, Host.Clock} Result ServerResponse String
+let authorize sessions request =
+  if not (same_origin request) then
+    Err (failure 403)
+  else
+    match lookup sessions request with
+    | Some owner -> Ok owner
+    | None -> Err (failure 401)
+
+issue : Sessions -> ServerResponse ->{Async, IO, State, Host.Clock} ServerResponse
+let issue sessions response =
+  let owner = "viewer-" ++ show (Ref.increment_and_get sessions.next)
+  let result = provide Crypto.system { sessions.strategy.issue (now ()) owner }
+  match result with
+  | Err _ -> failure 503
+  | Ok token ->
+    try Response.set_cookie cookie (Session.session_handle_redacted token) attributes response with
+    | Cookies.CookiesError _ -> failure 500
+
+bootstrap :
+  Sessions ->
+  (ServerRequest ->{Async, IO, State, Host.Clock; e} ServerResponse) ->
+  ServerRequest ->{Async, IO, State, Host.Clock; e}
+  ServerResponse
+let bootstrap sessions handler request =
+  let response = handler request
+  let path = List.head (String.split "?" (Request.original_url request))
+  if Request.method request == Method.GET
+    && path == Some "/live.html"
+    && Response.status response == 200 then
+    let page = Response.set_header "cache-control" "private, no-store" response
+    if Option.is_some (lookup sessions request) then page else issue sessions page
+  else
+    response
+
+logout : Sessions -> ServerRequest ->{Async, IO, State, Host.Clock} ServerResponse
+let logout sessions request =
+  match authorize sessions request with
+  | Err rejected -> rejected
+  | Ok _ ->
+    match handle request with
+    | None -> failure 401
+    | Some token ->
+      match provide Crypto.system { sessions.strategy.revoke token } with
+      | Ok () ->
+        let response = Response.empty { ...Response.defaults; status = Some 204 }
+        try Response.expire_cookie cookie attributes response with
+        | Cookies.CookiesError _ -> failure 500
+      | Err _ -> failure 503

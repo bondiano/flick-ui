@@ -1,0 +1,122 @@
+/// The server owns the full order list. Only rendered rows cross the network.
+module Orders.Server exposing (
+  Status(..),
+  Order,
+  Model,
+  Msg(..),
+  matches,
+  transition,
+  program,
+  render,
+)
+
+import Ui.Core as Core
+import Ui.Html as Html
+import Ui.Node as N
+
+type Status = Ready | Pending | Shipped
+  deriving Eq, Show
+
+type alias Order = { id : String; customer : String; amount : String; status : Status }
+type alias Model = { query : String; orders : List Order }
+
+type Msg = Search String | Ship String
+  deriving Eq, Show
+
+initial : Model
+let initial = {
+  query = ""
+  orders = [
+    { id = "1042"; customer = "Анна Волкова"; amount = "12 480 ₽"; status = Ready },
+    { id = "1041"; customer = "Илья Соколов"; amount = "3 690 ₽"; status = Pending },
+    { id = "1040"; customer = "Мария Орлова"; amount = "8 200 ₽"; status = Shipped },
+    { id = "1039"; customer = "Никита Лебедев"; amount = "5 490 ₽"; status = Ready },
+    { id = "1038"; customer = "София Морозова"; amount = "18 900 ₽"; status = Pending },
+    { id = "1037"; customer = "Артём Смирнов"; amount = "2 150 ₽"; status = Ready },
+  ]
+}
+
+matches : String -> Order -> Bool
+let matches query order =
+  String.contains query ("#" ++ order.id) || String.contains query (String.to_lower order.customer)
+
+/// Recheck the current filter and status even when a client reuses an old button.
+transition : Model -> Msg -> Model
+let transition model = fun
+  | Search query -> { ...model; query = String.to_lower (String.trim query) }
+  | Ship id ->
+    let ship = fun order ->
+      if order.id == id && order.status == Ready && matches model.query order then
+        { ...order; status = Shipped }
+      else
+        order
+    { ...model; orders = List.map ship model.orders }
+
+tag : String -> List (N.Node Msg) -> N.Node Msg
+let tag name = N.element (N.Html name) [] []
+
+badge : Status -> N.Node Msg
+let badge status =
+  let (style, label) =
+    match status with
+    | Ready -> ("ready", "К отправке")
+    | Pending -> ("pending", "Ожидает оплаты")
+    | Shipped -> ("shipped", "Отправлен")
+  N.element (N.Html "span") [{ name = "class"; value = "badge " ++ style }] [] [N.text label]
+
+action : Order -> N.Node Msg
+let action order =
+  if order.status == Ready then
+    N.element
+      N.Button
+      [
+        { name = "type"; value = "button" },
+        { name = "data-ship"; value = order.id },
+        { name = "aria-label"; value = "Отправить заказ " ++ order.id },
+      ]
+      [N.on_click (Ship order.id)]
+      [N.text "Отправить"]
+  else
+    N.empty
+
+row : Order -> N.Node Msg
+let row order =
+  N.keyed
+    order.id
+    (tag "tr" [
+      tag "td" [N.text ("#" ++ order.id)],
+      tag "td" [N.text order.customer],
+      tag "td" [N.text order.amount],
+      tag "td" [badge order.status],
+      tag "td" [action order],
+    ])
+
+view : Model -> N.Node Msg
+let view model =
+  let heading = fun label ->
+    N.element (N.Html "th") [{ name = "scope"; value = "col" }] [] [N.text label]
+  let headers = List.map heading ["Заказ", "Клиент", "Сумма", "Статус", "Действие"]
+  let orders = List.filter (matches model.query) model.orders
+  let table =
+    tag "table" [
+      tag "thead" [tag "tr" headers],
+      tag "tbody" (List.map row orders),
+    ]
+  if List.is_empty orders then
+    N.fragment [
+      table,
+      N.element (N.Html "p") [{ name = "role"; value = "status" }] [] [N.text "Заказы не найдены"],
+    ]
+  else
+    table
+
+program : Core.Program Model Msg (N.Node Msg) Unit
+let program = {
+  name = "Orders"
+  init = initial
+  update = fun model msg -> Core.stay (transition model msg)
+  view
+}
+
+render : Model -> Result String String
+let render model = Html.render (view model)

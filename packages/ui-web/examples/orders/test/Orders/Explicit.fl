@@ -1,0 +1,47 @@
+module Orders.Explicit exposing (
+  Props,
+  Model,
+  Msg(..),
+  Output(..),
+  Cmd(..),
+  init,
+  update,
+  view,
+  program,
+  client,
+)
+
+import Ui.Component exposing (Action(..))
+import Ui.Core as Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component Filters {
+  props { disabled : Bool }
+  state { draft = "" }
+  output Apply String
+
+  type Msg = Search | Reset
+  let update props model = fun
+    | Search ->
+      if props.disabled then Core.stay model
+      else Core.with_cmd model (Emit (Apply model.draft))
+    | Reset ->
+      if props.disabled then Core.stay model
+      else Core.with_cmds { ...model; draft = "" } [Emit (Apply ""), Run (Focus "SearchField")]
+
+  view = ui {
+    form { on_submit = Search }
+      row
+        input {
+          ref = SearchField
+          bind = draft
+          label = "Поиск заказов"
+          placeholder = "Поиск по номеру или клиенту"
+          maxlength = "100"
+        }
+        button { type = Submit; disabled = props.disabled } (text "Найти")
+        button { type = Button; on_click = Reset; disabled = props.disabled }
+          text "Сбросить"
+  }
+}

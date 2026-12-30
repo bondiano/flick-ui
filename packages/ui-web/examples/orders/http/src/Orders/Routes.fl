@@ -1,0 +1,34 @@
+/// Mount these routes alongside an application's existing routes. Its handler
+/// owns authorization and persistence. The demo header is not authentication.
+module Orders.Routes exposing (routes)
+
+import ByteSize
+import Http.Headers
+import Http.Method
+import Http.Router as Router
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest as Request exposing (ServerRequest)
+import Http.ServerResponse as Response
+import Orders.Contract as Contract
+import Orders.Server as Orders
+
+routes :
+  (ServerRequest -> Contract.Request ->{r; e} Result Response.ServerResponse Orders.Model) ->
+  List (Router.Route {Async | r} {HttpServerError | e})
+let routes load =
+  let handle = fun request ->
+    if Http.Headers.get "x-orders-demo" (Request.headers request) != Some "1" then
+      Response.empty { ...Response.defaults; status = Some 403 }
+    else
+      let limit = Option.with_default ByteSize.zero (ByteSize.kibibytes 4)
+      let query = Request.with_max_body_size limit (task { Request.text request })
+      match load request { query; order = Router.param "id" } with
+      | Err response -> response
+      | Ok model ->
+        match Orders.render model with
+        | Ok html -> Response.html html
+        | Err _ -> Response.empty { ...Response.defaults; status = Some 500 }
+  [
+    Router.route (Some Http.Method.POST) "/orders/search" handle,
+    Router.route (Some Http.Method.POST) "/orders/:id/ship" handle,
+  ]

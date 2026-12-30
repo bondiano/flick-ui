@@ -1,0 +1,186 @@
+/// A WebSocket adapter mounted by the application. The same authorization
+/// callback guards the upgrade, each public input and every outgoing frame.
+module Orders.LiveRoutes exposing (Service, create, maintain)
+
+import BigInt
+import Clock
+import Duration
+import Effect
+import Host
+import Http.Router as Router
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest exposing (ServerRequest)
+import Http.ServerResponse exposing (ServerResponse)
+import Http.WebSocket as WS exposing (WebSocket, WebSocketError)
+import Orders.LivePage exposing (orders_page)
+import Orders.LiveServer as Server
+import Orders.Table as Table
+import Orders.Upgrade as Upgrade
+import Orders.Wire as Wire
+import Ref
+import Ui.Core as Core
+import Ui.Live as Live
+
+type alias Session = { owner : String; request : ServerRequest }
+type alias Peer = { session : Session; socket : WebSocket; port : Live.Port }
+type alias Store = { server : Server.StateOf; peers : List Peer }
+type alias Hub r = {
+  authorize : ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String
+  start : BigInt
+  store : Ref Store
+}
+
+ticks : Hub r ->{Host.Clock} Int
+let ticks hub =
+  Int.truncate (BigInt.to_number (Clock.monotonic_time_nanos () - hub.start) / 1000000.0)
+
+access : Hub r -> Session ->{Host.Clock} Live.Access
+let access hub session = { owner = session.owner; allowed = true; now = ticks hub }
+
+allowed : Hub r -> Session ->{Async, State, Host.Clock | r} Bool
+let allowed hub session =
+  match hub.authorize session.request with
+  | Ok owner -> owner == session.owner
+  | Err _ -> false
+
+frame_text : Server.Frame -> String
+let frame_text frame =
+  Wire.encode {
+    epoch = frame.port.epoch
+    generation = frame.port.generation
+    revision = frame.revision
+    props = frame.props
+    html = frame.html
+  }
+
+/// Detach the socket before ending its handler. A failed initial send must
+/// release the reservation since the browser never received a resume port.
+release : Hub r -> Peer -> Bool ->{State, Host.Clock} Unit
+let release hub peer failed =
+  let auth = access hub peer.session
+  Ref.update hub.store (fun store ->
+    let peers = List.filter (_.port != peer.port) store.peers
+    let finish = if failed then Server.close else Server.detach
+    { peers; server = finish auth peer.port store.server }
+  )
+
+publish : Hub r -> List Peer -> Server.Frame ->{Async, State, Host.Clock | r} Unit
+let publish hub peers frame =
+  match List.find (_.port == frame.port) peers with
+  | None -> ()
+  | Some peer ->
+    if allowed hub peer.session then
+      try WS.send_text peer.socket (frame_text frame) with
+      | WS.WebSocketError _ -> WS.close peer.socket
+    else
+      WS.close peer.socket
+
+/// Each domain transition and the set of connections it targets share one
+/// linearization point. No socket IO occurs while updating the registry.
+dispatch : Hub r -> Peer -> Table.Input ->{Async, State, Host.Clock | r} Bool
+let dispatch hub peer event =
+  let auth = access hub peer.session
+  let (result, peers) =
+    Ref.modify hub.store (fun store ->
+      let (frames, server) = Server.send auth peer.port event store.server
+      ((frames, store.peers), { ...store; server })
+    )
+  match result with
+  | Err _ -> false
+  | Ok frames ->
+    let _ = List.map (publish hub peers) frames
+    true
+
+read_text : WebSocket ->{Async; WebSocketError} Option String
+let read_text socket =
+  match WS.receive socket with
+  | Some (WS.Text text) when String.length text <= 4096 -> Some text
+  | _ -> None
+
+listen : Hub r -> Peer ->{Async, State, Host.Clock | r; WebSocketError} Unit
+let rec listen hub peer =
+  match Option.bind Wire.input (read_text peer.socket) with
+  | None -> ()
+  | Some event -> if allowed hub peer.session && dispatch hub peer event then listen hub peer
+
+register :
+  Hub r ->
+  Session ->
+  WebSocket ->
+  Wire.Hello ->{State, Host.Clock}
+  Result Live.Error (Peer, Server.Frame)
+let register hub session socket hello =
+  let root = Core.root_path hello.tab
+  let path = Core.child_path root "OrdersTable" (Some hello.key)
+  let previous =
+    if hello.generation == 0 then
+      None
+    else
+      Some { path; epoch = hello.epoch; generation = hello.generation }
+  let auth = access hub session
+  Ref.modify hub.store (fun store ->
+    let (result, server) = Server.attach auth path previous store.server
+    match result with
+    | Err reason -> (Err reason, { ...store; server })
+    | Ok frame ->
+      let peer = { session; socket; port = frame.port }
+      (Ok (peer, frame), { server; peers = [peer] ++ store.peers })
+  )
+
+serve : Hub r -> Peer -> Server.Frame ->{Async, State, Host.Clock | r; WebSocketError} Unit
+let serve hub peer frame =
+  let sent = Ref.make false
+  Effect.ensuring
+    (task { release hub peer (not (Ref.get sent)) })
+    (task {
+      WS.send_text peer.socket (frame_text frame)
+      Ref.set sent true
+      listen hub peer
+    })
+
+handshake : Hub r -> Session -> WebSocket ->{Async, State, Host.Clock | r; WebSocketError} Unit
+let handshake hub session socket =
+  match Option.bind Wire.read_hello (read_text socket) with
+  | Some hello when hello.key == orders_page.key && String.length hello.tab == 36 ->
+    if allowed hub session then
+      match register hub session socket hello with
+      | Ok (peer, frame) -> serve hub peer frame
+      | Err Live.Stale -> WS.send_text socket "remount"
+      | Err _ -> ()
+  | _ -> ()
+
+attach : Hub r -> Session -> WebSocket ->{Async, State, Host.Clock | r} Unit
+let attach hub session socket =
+  try handshake hub session socket with
+  | WS.WebSocketError _ -> ()
+  WS.close socket
+
+/// The application owns the sweep's lifetime. A disconnected handler holds
+/// no socket, credential or timer while its private instance can be resumed.
+type alias Service r = {
+  routes : List (Router.Route {Async, State, Host.Clock | r} {HttpServerError})
+  expire : Unit ->{State, Host.Clock} Unit
+}
+
+maintain : Service r ->{Async, State, Host.Clock} Unit
+let maintain live =
+  let period = Result.with_default Duration.zero (Duration.millis 1000.0)
+  Effect.forever
+    (task {
+      Effect.sleep period
+      live.expire ()
+    })
+
+create :
+  (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->{State, Host.Clock}
+  Service r
+let create authorize =
+  let epoch = BigInt.to_string (Clock.current_time_nanos ())
+  let server = Server.empty epoch orders_page.config.page_size
+  let store = Ref.make { server; peers = [] }
+  let hub = { store; start = Clock.monotonic_time_nanos (); authorize }
+  let accept = fun request -> Result.map (fun owner -> { owner; request }) (authorize request)
+  let expire = fun () ->
+    let now = ticks hub
+    Ref.update store (fun current -> { ...current; server = Server.expire now current.server })
+  { routes = [Upgrade.route accept (attach hub)]; expire }

@@ -32,6 +32,11 @@ setup:
     flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
     flick install --locked --project packages/ui-web/fixtures/auto-view
+    flick install --locked --project tools/components
+    flick install --locked --project packages/ui-syntax
+    flick install --locked --project {{orders_dir}}
+    flick install --locked --project {{orders_dir}}/http
+    flick install --locked --project {{orders_dir}}/host
     pnpm --dir tools/devtools install --frozen-lockfile
     pnpm --dir packages/ui-kit install --frozen-lockfile
     pnpm --dir formal/runner install --frozen-lockfile
@@ -50,6 +55,11 @@ install-offline:
     flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
     flick install --locked --offline --project packages/ui-web/fixtures/auto-view
+    flick install --locked --offline --project tools/components
+    flick install --locked --offline --project packages/ui-syntax
+    flick install --locked --offline --project {{orders_dir}}
+    flick install --locked --offline --project {{orders_dir}}/http
+    flick install --locked --offline --project {{orders_dir}}/host
 
 # Check installed toolchains for VM, JS, and Go targets.
 doctor:
@@ -60,6 +70,10 @@ doctor:
 # Format all Flick sources in place.
 fix:
     flick fmt
+    flick fmt --project tools/components
+    flick fmt --project packages/ui-syntax
+    flick fmt --project {{orders_dir}}
+    flick fmt {{orders_dir}}/http/src {{orders_dir}}/host/src
     flick fmt --project targets/demo
     flick fmt targets/demo/checks/test
     flick fmt targets/generator/src
@@ -68,14 +82,18 @@ fix:
 # Verify formatting without modifying files.
 fmt-check:
     flick fmt --check
+    flick fmt --check --project tools/components
+    flick fmt --check --project packages/ui-syntax
     flick fmt --check --project targets/demo
     flick fmt --check targets/demo/checks/test
     flick fmt --check targets/generator/src
     flick fmt --check packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src
 
 # Format check and strict type/lint check across the workspace.
-check: fmt-check
+check: fmt-check orders-check
     flick check --warnings-as-errors
+    flick check --project tools/components --warnings-as-errors
+    flick check --project packages/ui-syntax --warnings-as-errors
     flick check --project targets/demo --warnings-as-errors
     flick check --project tools/devtools --warnings-as-errors
 
@@ -117,6 +135,7 @@ clean:
 # Verify SSR and hydration against a compiled Flick view in Chromium.
 test-web: build test-go
     flick build --project tools/devtools --target js --warnings-as-errors
+    node --test packages/ui-web/test/driver.test.mjs tools/components/*.test.mjs
     node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
@@ -125,6 +144,56 @@ test-web: build test-go
 dev *args:
     flick build -p ui-kit --target js --warnings-as-errors
     flick dev --project tools/devtools -- {{args}}
+
+orders_dir := "packages/ui-web/examples/orders"
+
+# Maintainers only. Package the freestanding guest and refresh consumer locks.
+syntax-build:
+    flick install --locked --project tools/components
+    flick build --project tools/components --offline --warnings-as-errors
+    cp tools/components/dist/component.wasm packages/ui-syntax/plugin/component.wasm
+    flick install --offline --project {{orders_dir}}
+    flick install --offline --project {{orders_dir}}/http
+    flick install --offline --project {{orders_dir}}/host
+
+# Inspect compiler expansion without creating any source files.
+orders-expand:
+    flick expand --project {{orders_dir}} {{orders_dir}}/src/Orders/Filters.fl {{orders_dir}}/src/Orders/Requests.fl {{orders_dir}}/src/Orders/LivePage.fl {{orders_dir}}/src/Orders/Table.fl {{orders_dir}}/src/Orders/LiveServer.fl
+
+# Two independent builds. Only the client files go into the static directory.
+orders-build:
+    flick build --project {{orders_dir}} --profile release --target js --warnings-as-errors
+    node {{orders_dir}}/stage.mjs
+    flick build --project {{orders_dir}}/host --target go --warnings-as-errors
+
+# Local Go demo. An existing HTTP application can mount Orders.Routes directly.
+orders: orders-build
+    ./{{orders_dir}}/host/dist/flick-main
+
+# Embed the same live route in Void with session and origin checks.
+orders-void-build: orders-build
+    bash {{orders_dir}}/void/build.sh
+
+orders-void: orders-void-build
+    ./{{orders_dir}}/void/dist/flick-main
+
+orders-void-test: orders-void-build
+    node --test {{orders_dir}}/void/void.test.mjs
+
+# Check the authored modules with the compiler plugin, without building any hosts.
+orders-check:
+    flick fmt --check --project {{orders_dir}}
+    flick fmt --check {{orders_dir}}/http/src {{orders_dir}}/host/src
+    flick check --project {{orders_dir}} --warnings-as-errors
+    flick check --project {{orders_dir}}/http --warnings-as-errors
+    flick check --project {{orders_dir}}/host --warnings-as-errors
+
+# Exercise the pure components, the HTTP adapter and the browser together.
+orders-test: orders-check orders-build
+    flick test --project {{orders_dir}} --target vm --forbid-only --warnings-as-errors
+    flick test --project {{orders_dir}} --target js --forbid-only --warnings-as-errors
+    flick test --project {{orders_dir}} --target go --forbid-only --warnings-as-errors
+    node --test {{orders_dir}}/orders.test.mjs
 
 # Verify mount diagnostics and the counter's optimized metadata.
 contracts:
@@ -146,9 +215,10 @@ bundle-size: build
     flick build -p ui-kit --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-kit"
     flick build -p ui-web --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-web"
     node scripts/bundle-size.mjs
+    node tools/components/size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web native-demo
+ci: check build test contracts test-web orders-test native-demo
 
 # Independent portable expectations, also executed by the mobile hosts.
 native-demo:

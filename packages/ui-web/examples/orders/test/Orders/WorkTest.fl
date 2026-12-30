@@ -1,0 +1,119 @@
+module Orders.WorkTest
+
+import Orders.Work as Work exposing (
+  Cmd(..),
+  Msg(..),
+  OrdersRepo,
+  Outcome(..),
+  Phase(..),
+  Status(..),
+)
+import Ref
+import Test exposing (expect, to)
+import Ui.Core as Ui
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Test.Play as Play
+import Ui.Test.Replay as Replay
+import Ui.Test.Story as Story
+
+op : Work.Shipment
+let op = { id = "1042"; version = 7; operation = "op-42" }
+
+page : Work.Page
+let page = {
+  rows = [{ id = "1042"; customer = "Анна"; amount = "12 480 ₽"; status = Ready op }]
+  pages = 2
+  total = 26
+  shipped = 0
+}
+
+program : Ui.Program Work.Model Msg (N.Node Msg) Cmd
+let program = {
+  name = "OrdersTable"
+  init = Work.initial 25
+  update = Work.update
+  view = (N.text _.notice)
+}
+
+/// Commit to a test repository, then lose the result before the caller sees it.
+/// A separate query can observe the receipt. Replay must never call this code.
+write : Ref (List Work.Shipment) -> Work.Shipment ->{State} Outcome
+let write writes shipment =
+  if shipment != op then
+    Rejected
+  else
+    Ref.update writes (List.append _ [shipment])
+    Uncertain
+
+delayed : Ref (List Cmd) -> Ref (List Work.Shipment) -> Cmd -> Play.Command Msg
+let delayed calls writes cmd =
+  let (name, policy) = Work.policy cmd
+  let execute = fun () ->
+    Ref.update calls (List.append _ [cmd])
+    let sent = List.any (== op) (Ref.get writes)
+    let rows = List.map (fun row -> { ...row; status = Shipped }) page.rows
+    let current = if sent then { ...page; rows; shipped = 1 } else page
+    let repo = {
+      list = fun filter -> if filter.query == "Анна" then Some current else None
+      ship_once = write writes
+      lookup = fun shipment -> if sent && shipment == op then Committed else Uncertain
+    }
+    provide OrdersRepo repo { Work.perform cmd }
+  { name; policy; delay_ms = 10; execute }
+
+suite "orders effects" {
+  test "only the latest read runs and a closed screen drops its pending read" {
+    let calls = Ref.make []
+    let writes = Ref.make []
+    let root = Host.mount program
+    let player = Play.attach root program.name (delayed calls writes)
+    Story.send root (Search "Илья")
+    Story.send root (Search "Анна")
+    expect (Host.resolve root 0 (Loaded None)) |> to.equal false
+    Play.advance player 10
+    expect (Ref.get calls) |> to.equal [Load { query = "Анна"; page = 1; size = 25 }]
+    expect (Host.model root).phase |> to.equal Idle
+    Story.send root (GoTo 3)
+    expect (Host.model root).filter.page |> to.equal 1
+    Story.send root (GoTo 2)
+    expect (Host.model root).filter.page |> to.equal 2
+    Host.close root
+    Play.advance player 20
+    expect (List.length (Ref.get calls)) |> to.equal 1
+    expect (Ref.get writes) |> to.equal []
+  }
+
+  test "a lost write result can only trigger receipt lookup, then a read" {
+    let calls = Ref.make []
+    let writes = Ref.make []
+    let root = Host.mount program
+    let player = Play.attach root program.name (delayed calls writes)
+    let query = Load { query = "Анна"; page = 1; size = 25 }
+    Story.send root (Search "Анна")
+    Play.advance player 10
+    Story.send root (Ship "invalid")
+    Story.send root (Ship "1042")
+    Story.send root (Ship "1042")
+    Play.advance player 10
+    expect (Host.model root).phase |> to.equal (Unknown op)
+    expect (Ref.get writes) |> to.equal [op]
+    Story.send root (Search "Илья")
+    Story.send root (Ship "1042")
+    Story.send root Refresh
+    Story.send root Sync
+    Story.send root Sync
+    expect (Host.model root).phase |> to.equal (Checking op)
+    Play.advance player 20
+    let expected = [query, ShipOrder op, Receipt op, query]
+    expect (Ref.get calls) |> to.equal expected
+    expect (Host.model root).notice |> to.equal "Заказ отправлен"
+    expect (Option.map .shipped (Host.model root).result) |> to.equal (Some 1)
+    let recorded = Replay.record root
+    Host.close root
+    let frames = Replay.managed program Work.policy recorded
+    expect (List.flat_map .commands frames) |> to.equal expected
+    expect (Ref.get calls) |> to.equal expected
+    expect (Ref.get writes) |> to.equal [op]
+  }
+}

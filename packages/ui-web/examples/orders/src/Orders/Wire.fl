@@ -1,0 +1,46 @@
+/// A closed public protocol. Server messages, command identities, owner and
+/// subscription handles never participate in these codecs.
+module Orders.Wire exposing (Hello, Frame, hello, read_hello, encode, read, event, input)
+
+import Codec
+import Json
+import Orders.Table as Table
+
+type alias Hello = { key : String; tab : String; epoch : String; generation : Int }
+  deriving Schema
+
+type alias Frame = {
+  epoch : String
+  generation : Int
+  revision : Int
+  props : Table.Props
+  html : String
+} deriving Schema
+
+write : Schema a -> a -> String
+let write schema value =
+  Codec.encode_result (Codec.json schema) value
+  |> Result.map Json.stringify
+  |> Result.with_default ""
+
+decode : Schema a -> String -> Option a
+let decode schema text =
+  Json.parse text |> Result.bind (Codec.decode_result (Codec.json schema)) |> Result.to_option
+
+hello : Hello -> String
+let hello = write Hello.schema
+
+read_hello : String -> Option Hello
+let read_hello = decode Hello.schema
+
+encode : Frame -> String
+let encode = write Frame.schema
+
+read : String -> Option Frame
+let read = decode Frame.schema
+
+event : Table.Input -> String
+let event = write Table.Input.schema
+
+input : String -> Option Table.Input
+let input = decode Table.Input.schema

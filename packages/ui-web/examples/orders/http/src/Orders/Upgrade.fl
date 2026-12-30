@@ -1,0 +1,22 @@
+/// Optional live route for an existing Http.Router. The caller must validate
+/// Origin, session and access before upgrade and recheck each protected action.
+/// The application supplies the protocol adapter and owns the listener.
+module Orders.Upgrade exposing (route)
+
+import Http.Method
+import Http.Router as Router
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest exposing (ServerRequest)
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Http.WebSocket exposing (WebSocket)
+
+route :
+  (ServerRequest ->{r; e} Result ServerResponse session) ->
+  (session -> WebSocket ->{Async | r; e} Unit) ->
+  Router.Route {Async | r} {HttpServerError | e}
+let route authorize attach =
+  Router.route (Some Http.Method.GET) "/orders/live" (fun request ->
+    match authorize request with
+    | Err response -> response
+    | Ok session -> Response.websocket (attach session)
+  )

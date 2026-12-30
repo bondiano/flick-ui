@@ -9,7 +9,9 @@ See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)
 - **`bondiano/flick-lang`** owns generic plugin APIs and checking. The pinned Flick 0.5.0 release loads `ui` and `component` syntax from a package. The [MVU switch](https://github.com/bondiano/flick-lang/pull/2754) keeps the `ui` markup plugin and expresses components as Flick functions.
 - **`bondiano/flick-ui`** owns DOM, SSR, hydration, Go HTML, terminal rendering and the MVU architecture, including components, stores, commands, subscriptions, message logging, Story/Scene/Play/Replay testing, formal model and Lean proofs, headless `ui-kit`, router and forms, devtools/MCP, desktop VM host and Flick Desk, 120 fps VM frame budgets, and native SwiftUI/Compose codegen and bridges.
 
-`flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`. Current views use `Ui.Node` constructors. The in-memory host declares `Alloc` when mounting a root and `State` when reading or changing it. The program's `update`, `view`, event handlers and replay fold stay pure.
+`flick-ui` owns the `Ui.*` module namespace directly and does not import React, atoms, or `flick-lang`'s legacy `packages/ui`. Views use `Ui.Node` constructors. The optional [Ui.Syntax compiler plugin](../tools/components/README.md) is written in Flick and expands `component`, `ports`, `commands` and `ui` page expressions inside `.fl` modules to the same portable APIs. Flick loads the package's Wasm component during compilation. Applications only ship the compiled program.
+
+The in-memory host declares `Alloc` when mounting a root and `State` when reading or changing it. The program's `update`, `view`, event handlers and replay fold stay pure.
 
 ## Core architectural contracts
 
@@ -30,6 +32,8 @@ See [bondiano/flick-lang#385](https://github.com/bondiano/flick-lang/issues/385)
 | [#19](https://github.com/bondiano/flick-ui/issues/19) | Terminal renderer | Pseudo-terminal input, resize, release |
 
 The browser host receives a portable view from Flick. `Ui.Web` projects elements and event handlers. `Ui.Html` writes escaped HTML and supplies the attribute checks used by both hosts. Server HTTP routing, identity and API handlers stay with Void. Each request owns its snapshot. A server must project only public data into it.
+
+For [live pages](../packages/ui-web/examples/orders/src/Orders/LivePage.fl), `Ui.Page` describes a keyed server slot and its client views. [Ui.Live](../packages/ui-core/README.md#server-lifetimes) owns private instances across requests. A server port identifies an epoch, path and generation. Each public frame pairs the HTML and props of one committed revision. The application authenticates actions, provides the clock and schedules expiry. The [Void example](../packages/ui-web/examples/orders/void/README.md) mounts the WebSocket along with ordinary API and static routes on one listener.
 
 ## Roadmap
 

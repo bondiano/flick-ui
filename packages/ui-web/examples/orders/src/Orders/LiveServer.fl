@@ -1,0 +1,224 @@
+/// Pure server adapter. The application owns the listener, authenticated owner,
+/// clock and serialization. Only a Frame's revision, props and HTML are public.
+module Orders.LiveServer exposing (
+  StateOf,
+  Frame,
+  empty,
+  attach,
+  send,
+  detach,
+  expire,
+  close,
+  ports,
+)
+
+import Orders.Server as Server
+import Orders.Table as Table exposing (Input(..), Props)
+import Ui.Core as Core
+import Ui.Live as Live
+import Ui.Syntax exposing (plugin component)
+
+type alias Frame = {
+  port : Live.Port
+  revision : Int
+  props : Props
+  html : String
+}
+
+type Msg = Filter String | Select Int | Shipped String
+type alias Model = {
+  table : Server.Model
+  matching : List Server.Order
+  page : Int
+  size : Int
+}
+type alias View = { ready : List String; html : Result String String }
+type alias Projection = { props : Props; view : View }
+type alias Registry = Live.Registry Model Msg Unit
+
+/// This demo uses one shared repository. Only the server keeps the operation
+/// keys and records them atomically with the corresponding status changes.
+type alias Store = {
+  registry : Registry
+  table : Server.Model
+  size : Int
+  receipts : List String
+}
+
+type StateOf = StateOf Store
+
+operation : String -> String
+let operation = ("orders-private-operation:" ++)
+
+empty : String -> Int -> StateOf
+let empty epoch page_size =
+  let table = Server.program.init
+  let shipped = List.filter (_.status == Server.Shipped) table.orders
+  StateOf {
+    registry = Live.empty { epoch; grace = 30000; per_owner = 8 }
+    table
+    size = Int.max 1 page_size
+    receipts = List.map (operation _.id) shipped
+  }
+
+/// The repository already authorized this domain event. Apply it even to
+/// sessions whose current filter hides the row, preserving each local query.
+shipped : Server.Model -> String -> Server.Model
+let shipped table id =
+  let changed = Server.transition { ...table; query = "" } (Server.Ship id)
+  { ...changed; query = table.query }
+
+/// The summary and the rows share the same selection, including after a push.
+select : Server.Model -> Int -> Int -> Model
+let select table size page =
+  let matching =
+    if table.query == "" then
+      table.orders
+    else
+      List.filter (Server.matches table.query) table.orders
+  { table; matching; page; size }
+
+pages : Model -> Int
+let pages model =
+  let total = List.length model.matching
+  if total == 0 then 1 else 1 + (total - 1) / model.size
+
+component OrdersTable {
+  props { page_size : Int }
+  input Search String
+  input GoTo Int
+  input Ship String
+
+  let init props = select Server.program.init props.page_size 1
+
+  let receive = fun
+    | Search value -> Filter value
+    | GoTo page -> Select page
+    | Ship id -> Shipped id
+
+  let update model = fun
+    | Filter value ->
+      let table = Server.transition model.table (Server.Search value)
+      Core.stay (select table model.size 1)
+    | Select page -> Core.stay { ...model; page }
+    | Shipped id -> Core.stay (select (shipped model.table id) model.size model.page)
+
+  let expose model = {
+    locked = false
+    counts = {
+      total = List.length model.matching
+      shipped = List.length (List.filter (_.status == Server.Shipped) model.matching)
+    }
+    page = model.page
+    pages = pages model
+  }
+
+  let view model =
+    if model.page < 1 || model.page > pages model then
+      { ready = []; html = Err "invalid page" }
+    else
+      let rows = List.take model.size (List.drop ((model.page - 1) * model.size) model.matching)
+      {
+        ready = List.map .id (List.filter (_.status == Server.Ready) rows)
+        html = Server.render { query = ""; orders = rows }
+      }
+}
+
+/// Seed a new lifetime with the current repository, including past shipments.
+current : Store -> Live.Spec Model Msg Unit Input Projection
+let current data =
+  let base = spec { page_size = data.size }
+  let start = select data.table base.program.init.size 1
+  { ...base; program = { ...base.program; init = start } }
+
+frame : Live.Commit Projection Unit -> Result Live.Error Frame
+let frame commit =
+  match commit.projection.view.html with
+  | Err _ -> Err Live.Stale
+  | Ok html ->
+    Ok {
+      port = commit.port
+      revision = commit.revision
+      props = commit.projection.props
+      html
+    }
+
+/// Never install a speculative page whose projection failed to render.
+finish : Store -> Live.Transaction Model Msg Unit Projection -> (Result Live.Error Frame, StateOf)
+let finish data transaction =
+  let (result, registry) = transaction
+  match result with
+  | Err reason -> (Err reason, StateOf { ...data; registry })
+  | Ok commit ->
+    match frame commit with
+    | Err reason -> (Err reason, StateOf data)
+    | Ok item -> (Ok item, StateOf { ...data; registry })
+
+attach :
+  Live.Access ->
+  Core.InstancePath ->
+  Option Live.Port ->
+  StateOf ->
+  (Result Live.Error Frame, StateOf)
+let attach access path port = fun
+  | StateOf data ->
+    match port with
+    | Some previous when previous.path != path -> (Err Live.Stale, StateOf data)
+    | Some previous -> finish data (Live.resume (current data) access previous data.registry)
+    | None -> finish data (Live.mount (current data) access path data.registry)
+
+/// A valid write is one atomic transition, even with multiple attached
+/// clients. Detached sessions receive the domain event but no wire frame.
+commit_ship : Int -> String -> Store -> (Result Live.Error (List Frame), StateOf)
+let commit_ship now id data =
+  let live = current data
+  let (changes, registry) = Live.broadcast live now [live.receive (Ship id)] data.registry
+  let attached = List.filter .attached changes
+  let frames = List.filter_map (fun item -> Result.to_option (frame item)) attached
+  if List.length frames != List.length attached then
+    (Err Live.Stale, StateOf data)
+  else
+    let table = shipped data.table id
+    let receipts = List.append [operation id] data.receipts
+    (Ok frames, StateOf { ...data; table; receipts; registry })
+
+ship : Live.Access -> Live.Port -> String -> Store -> (Result Live.Error (List Frame), StateOf)
+let ship access port id data =
+  let (result, registry) = Live.snapshot (current data) access port data.registry
+  let latest = { ...data; registry }
+  match result with
+  | Err reason -> (Err reason, StateOf latest)
+  | Ok commit ->
+    let eligible = List.any (== id) commit.projection.view.ready
+    if not eligible || List.any (== operation id) data.receipts then
+      (Err Live.Forbidden, StateOf latest)
+    else
+      commit_ship access.now id latest
+
+send : Live.Access -> Live.Port -> Input -> StateOf -> (Result Live.Error (List Frame), StateOf)
+let send access port input = fun
+  | StateOf data ->
+    let navigate = fun action ->
+      let (result, state) =
+        finish data (Live.send (current data) access (port, [action]) data.registry)
+      (Result.map ([_]) result, state)
+    match input with
+    | Search _ -> navigate input
+    | GoTo _ -> navigate input
+    | Ship id -> ship access port id data
+
+detach : Live.Access -> Live.Port -> StateOf -> StateOf
+let detach access port = fun
+  | StateOf data -> StateOf { ...data; registry = Live.detach access port data.registry }
+
+expire : Int -> StateOf -> StateOf
+let expire now = fun
+  | StateOf data -> StateOf { ...data; registry = Live.expire now data.registry }
+
+close : Live.Access -> Live.Port -> StateOf -> StateOf
+let close access port = fun
+  | StateOf data -> StateOf { ...data; registry = Live.close access port data.registry }
+
+ports : StateOf -> List Live.Port
+let ports = fun
+  | StateOf data -> Live.ports data.registry

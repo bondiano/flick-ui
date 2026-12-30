@@ -15,6 +15,8 @@ Commands run from the repository root. `just` exports `FLICK_NO_CHECKOUT_STD=1` 
 
 | Changed behavior | Required checks |
 | - | - |
+| Component, port, page and command syntax (`packages/ui-syntax`, `tools/components`) | After changing the Flick plugin, run `just syntax-build` and include the Wasm and updated consumer locks. `just ci` checks expansion, diagnostics at authored spans, the orders example and browser behavior. `just bundle-size` compares the two handler forms. |
+| Live placement and transport (`Ui.Page`, `Ui.Live`, orders) | `just ci` checks typed ports, isolation, replay, generations, grace periods, public assets and browser push. Run `just model` for lifecycle changes and `just orders-void-test` for the pinned Void integration, including origin checks and revocation. |
 | `packages/ui-core` MVU core (`Ui.Core`, `Ui.Log`, `Ui.Node`) | `just check`, `just build`, `just test` (VM Engine native, Engine `--native off`, Reference, JS `rt`, Go). Verify pure `update`, exhaustive constructors, and deterministic log replay. |
 | `packages/ui-core` host operations & lifecycle (`Ui.Host`) | `just check`, `just test`. Cover mount without messages, minimal hole/text mutations, unknown/revoked binding rejection (`AllowDefault`), idempotent close, and zero leaked nodes/bindings. Verify keyed moves preserve node and binding IDs, changed handlers take effect, and removed rows receive fresh IDs on reinsertion. |
 | Child programs and instance scopes (`Ui.Component`, `Ui.Host`) | `just ci`. Verify independent Models, structured paths, moves and prop changes, fresh lifetimes after removal, exactly-once cleanup, revoked events, mapped outputs in one commit, and replay of child and parent commands. |

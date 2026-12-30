@@ -1,0 +1,24 @@
+module Orders.Requests exposing (
+  Cmd(..),
+  Msg(..),
+  Handlers,
+  policy,
+  perform,
+  load_orders,
+  complete_load_orders,
+  ship_order,
+  complete_ship_order,
+  ui_sources,
+)
+
+import Orders.Contract exposing (Filter, Page, Shipment)
+import Ui.Core
+import Ui.Syntax exposing (plugin commands)
+
+commands {
+  command LoadOrders Filter -> Page using Latest
+  command ShipOrder Shipment -> Page using Exhaust
+
+  let load_orders filter = run (LoadOrders filter) Loaded
+  let ship_order shipment = run (ShipOrder shipment) Shipped
+}

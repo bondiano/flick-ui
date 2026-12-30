@@ -1,0 +1,62 @@
+/// Composition follows Void's Conduit.Server.App. The application owns the
+/// listener, session policy and API. Live UI is one group in its router.
+module Main exposing (main)
+
+import App
+import Host
+import Http.Method as Method
+import Http.Middleware as Middleware
+import Http.Router as Router
+import Http.Server as Server
+import Http.ServerError
+import Http.ServerResponse as Response
+import Http.StaticServer as Static
+import Orders.LiveRoutes as LiveRoutes
+import Platform
+import PlatformError
+import Void.Security.Headers as SecurityHeaders
+import Void.Security.Middleware as Security
+import Void.Security.Origin as Origin
+import VoidOrders.Sessions as Sessions
+
+/// Flick 0.5.0 Go discards the upgrade callback when set_headers copies a
+/// response. Keep 101 intact and apply Void's policy to every HTTP response.
+security_headers : Middleware.Handler r e -> Middleware.Handler r e
+let security_headers =
+  Middleware.with_pre_response_handler (fun _ response ->
+    if Response.status response == 101 then
+      response
+    else
+      Security.apply_security_headers SecurityHeaders.default_policy response
+  )
+
+main : Unit ->{IO, State, Host.Console, Host.Clock, Async; AppError} Unit
+let main () =
+  let sessions = Sessions.create ()
+  let live = LiveRoutes.create (Sessions.authorize sessions)
+  try
+    scope {
+      let files =
+        Static.route (Static.static_options "packages/ui-web/examples/orders/dist/public") ""
+      let api = [
+        Router.route (Some Method.GET) "/" (fun _ ->
+          Response.redirect "/live.html" Response.defaults
+        ),
+        Router.route (Some Method.GET) "/api/health" (fun _ ->
+          Response.text "void" Response.defaults
+        ),
+        Router.route (Some Method.POST) "/api/logout" (Sessions.logout sessions),
+      ]
+      let handler =
+        Router.router Router.config (api ++ live.routes ++ [files])
+        |> Sessions.bootstrap sessions
+        |> Security.protect_origin Security.AllRequests Origin.strict_policy
+        |> security_headers
+      let options = { host = "127.0.0.1"; port = 0; gracefulShutdownTimeout = None }
+      let server = Server.serve options handler
+      Platform.stdout_line (Server.format_address (Server.address server))
+      LiveRoutes.maintain live
+    }
+  with
+  | Http.ServerError.ServeError message -> App.fail message
+  | PlatformError.PlatformError reason -> App.fail (show reason)

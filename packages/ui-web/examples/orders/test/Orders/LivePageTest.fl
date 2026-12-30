@@ -1,0 +1,134 @@
+module Orders.LivePageTest
+
+import Orders.Filters as Filters
+import Orders.LivePage as Page exposing (Msg(..))
+import Orders.LiveServer as Server
+import Orders.Table as Table exposing (Input(..))
+import Orders.Wire as Wire
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Component exposing (Action(..))
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+input : Scene.Selector
+let input = Scene.Label "Поиск заказов"
+
+ready : Table.Props
+let ready = { ...Table.initial; locked = false; counts = { shipped = 1; total = 6 } }
+
+form : Host.MountedRoot Page.Model Page.Msg Page.Cmd ->{State; AssertionFailed} Host.BindingId
+let form root =
+  let events = List.flat_map .events (Host.elements root)
+  match List.filter (fun (event, _) -> event == N.Submit) events with
+  | [(_, binding)] -> binding
+  | _ -> Fail.fail (Test.AssertionFailed "expected one form submit binding")
+
+suite "orders page placement" {
+  test "only an explicit submit delivers a search, even if the draft and props are unchanged" {
+    let root = Story.given Page.program Page.program.init
+    let path = Core.root_path Page.program.name
+    let submit = form root
+    Scene.expect_attr root (Scene.Text "Найти") "disabled" (Some "")
+    Scene.expect_attr root input "disabled" None
+    let _ = Scene.type_text root input "Анна"
+    expect (Story.commands root path) |> to.equal []
+    expect (Host.dispatch root submit N.SubmitEvent) |> to.equal N.PreventDefault
+    expect (Story.commands root path) |> to.equal []
+    Story.send root (Projected 1 ready)
+    Scene.expect_attr root (Scene.Text "Найти") "disabled" None
+    expect (Host.dispatch root submit N.SubmitEvent) |> to.equal N.PreventDefault
+    expect (Story.commands root path) |> to.equal [Emit (Search "Анна")]
+    Story.send root (Projected 2 ready)
+    expect (Story.commands root path) |> to.equal []
+    expect (Host.dispatch root submit N.SubmitEvent) |> to.equal N.PreventDefault
+    expect (Story.commands root path) |> to.equal [Emit (Search "Анна")]
+    let frames = Replay.run Page.program (Host.log root)
+    expect (List.flat_map .commands frames) |> to.equal [Emit (Search "Анна"), Emit (Search "Анна")]
+    expect (List.map .model.revision frames) |> to.equal [-1, -1, 1, 1, 2, 2]
+    Host.close root
+    Host.close root
+    expect (Host.dispatch root submit N.SubmitEvent) |> to.equal N.AllowDefault
+    expect (Host.stats root).live_nodes |> to.equal 0
+    expect (Host.stats root).live_bindings |> to.equal 0
+  }
+
+  test "a newer projection retains the editor and a stale frame cannot unlock it" {
+    let root = Host.mount Page.program
+    let path = Core.root_path Page.program.name
+    Story.send root (Projected 4 ready)
+    let _ = Scene.type_text root input "Анна"
+    let _ = Host.dispatch root (form root) N.SubmitEvent
+    Scene.focus root input
+    let _ = Scene.type_text root input "Илья"
+    let pending = { ...ready; locked = true; counts = { shipped = 0; total = 1 } }
+    Story.send root (Projected 6 pending)
+    Story.send root (Projected 5 ready)
+    Story.send root (Projected 6 ready)
+    expect (Host.model root).revision |> to.equal 6
+    Scene.expect_text root ["Заказы", "Найти", "Сбросить", "Отправлено: 0 из 1"]
+    Scene.expect_attr root input "value" (Some "Илья")
+    Scene.expect_focus root input
+    Scene.expect_attr root (Scene.Text "Найти") "disabled" (Some "")
+    let _ = Host.dispatch root (form root) N.SubmitEvent
+    expect (Story.commands root path) |> to.equal []
+    Story.send root (Projected 7 ready)
+    Story.send root Disconnected
+    Scene.expect_attr root (Scene.Text "Сбросить") "disabled" (Some "")
+    let _ = Scene.type_text root input "1042"
+    let _ = Host.dispatch root (form root) N.SubmitEvent
+    expect (Story.commands root path) |> to.equal []
+    Story.send root (Projected 7 ready)
+    Scene.expect_attr root input "value" (Some "1042")
+    Scene.expect_focus root input
+    Scene.blur root input
+    let _ = Scene.click root (Scene.Text "Сбросить")
+    Scene.expect_attr root input "value" (Some "")
+    let commands = Story.commands root path
+    expect commands |> to.equal [Emit (Search ""), Run (Filters.Focus "SearchField")]
+    match List.last commands with
+    | None -> Test.mismatch "expected focus after reset"
+    | Some cmd ->
+      let focus = Page.command cmd
+      Scene.command root { op = focus.op; target = focus.value; value = "" }
+    Scene.expect_focus root input
+    Host.close root
+  }
+
+  test "the public input schema rejects private completion tags" {
+    let search = Wire.event (Search "Анна")
+    expect (Wire.input search) |> to.equal (Some (Search "Анна"))
+    expect (Wire.input (Wire.event (GoTo 2))) |> to.equal (Some (GoTo 2))
+    expect (Wire.input (Wire.event (Ship "1042"))) |> to.equal (Some (Ship "1042"))
+    expect (Wire.input (String.replace_all "Search" "Loaded" search)) |> to.equal None
+    expect (Wire.input (String.replace_all "Search" "Resolved" search)) |> to.equal None
+  }
+
+  test "an attached table publishes only its public projection and rendered rows" {
+    let config = Page.orders_page.config
+    let access = { owner = "private-session-owner"; allowed = true; now = 0 }
+    let empty = Server.empty "test-epoch" config.page_size
+    let path = Core.child_path (Core.root_path Page.program.name) "OrdersTable" (Some config.key)
+    let (result, _) = Server.attach access path None empty
+    match result with
+    | Err _ -> Test.mismatch "could not mount the table"
+    | Ok committed ->
+      let frame = {
+        epoch = committed.port.epoch
+        generation = committed.port.generation
+        revision = committed.revision
+        props = committed.props
+        html = committed.html
+      }
+      let encoded = Wire.encode frame
+      expect (Wire.read encoded) |> to.equal (Some frame)
+      expect (Wire.input encoded) |> to.equal None
+      expect frame.props |> to.equal ready
+      expect (String.contains "Анна Волкова" frame.html) |> to.equal true
+      expect (String.contains "orders-private-operation:" encoded) |> to.equal false
+      expect (String.contains access.owner encoded) |> to.equal false
+  }
+}
