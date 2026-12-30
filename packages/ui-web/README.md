@@ -107,11 +107,226 @@ returns the same model by identity, the host commits its log and starts the
 commands without overwriting the user's draft or selection. Send a model
 transition to accept or reject the draft. The default keeps inputs controlled.
 
-This implementation projects a full view per batch and patches retained
-nodes. Compiled read paths, per-component/store/query snapshots, client-only
-components, partial updates to nested streams and load measurements remain in
-[#17](https://github.com/bondiano/flick-ui/issues/17) and
-[#18](https://github.com/bondiano/flick-ui/issues/18).
+## Infer dependencies from an ordinary view
+
+The web build compiles a supported `Web.application` directly from its
+Flick view. The same definition still renders the complete tree for SSR.
+For example, the [acceptance fixture](fixtures/auto-view/src/AutoExample.fl)
+has two independent lists and a captured prefix.
+
+```flick
+view : Model -> N.Node Msg
+let view model =
+  let names = model.rows
+  N.stack [
+    N.text "Title: ",
+    N.text model.title,
+    N.stack (List.map row names),
+    N.row (List.map (fun item -> N.text (model.prefix ++ item.label)) model.other),
+  ]
+```
+
+From the repository root, run `just build-web packages/ui-web/fixtures/auto-view`.
+Pass `debug` as a second argument for the debug profile. The equivalent
+commands for an installed application using the default output directory are
+
+```sh
+flick build --project my-app --target js --profile release --emit-ir=json
+node packages/ui-web/compiler/compile.mjs my-app/dist
+```
+
+Run this pass before bundling. Keep `program.ir.json` in the build directory.
+The browser only needs the JS modules. Use the usual
+`mount(container, app, { project, validate })`. The host finds generated
+metadata on the application and creates independent caches per root.
+Explicit `template` and `plan` options still take precedence.
+
+The [compiler](compiler/infer.mjs) reads resolved names and types from
+Flick 0.5.0 IR. It recognizes direct applications, local view functions,
+`N.stack` and `N.row` groups, model field paths and aliases, and pure
+`List.map` over a model path. A stack or row constructed with `N.element`
+can have a single literal class attribute and no event bindings. The
+compiler tracks captures in inline mappers.
+In the example, changing `title` skips both lists. Changing `prefix`
+invalidates the second list even if `other` is unchanged. For simple keyed
+text elements the compiler emits the text, key and optional click message
+directly. Other row builders use the regular validated projector.
+An unsupported view, such as a match over the whole layout, keeps the
+ordinary renderer. The build prints which applications it compiled.
+
+## Automatic list storage in web builds
+
+The [JS pass](compiler/lists.mjs) specializes the native `List.Core.set`
+binding in debug and release builds, including applications whose views
+use the ordinary renderer. Both direct and curried calls use that binding.
+This applies to `just build-web` and the equivalent two commands above.
+Standalone `flick build`, VM and Go keep their usual list implementations.
+
+Lists start as ordinary dense arrays. Up to 32 elements, `List.set` copies
+at most one leaf with the native runtime. Larger lists keep the original
+array as an immutable base, store the latest edit inline and share other
+edits in a [32-way tree](js/list-edits.mjs). An update copies at most one
+path of O(log₃₂ n) nodes. The base stays live while a version refers to it.
+`List.map_indexed` reads the tree directly and produces a fresh flat array.
+
+The array proxy supports indexed reads, iteration, `Array.isArray` and
+the Flick codec. Keep all input arrays immutable. For JS interop use
+`Array.from(rows)` before passing a list to `structuredClone` or
+`postMessage`. Use the codec for models with nested lists.
+
+The view checks the exact predecessor before using a recorded index.
+One keyed text change inside an otherwise static layout can write its
+slot directly. When two successive writes exchange keys, the host
+checks both text targets and both new keys before moving either node.
+It updates each label and click message in place, with one DOM move
+for adjacent rows and two otherwise. Missing history and
+replacement arrays fall back to comparison. Other key or shape changes
+go through normal validation and reconciliation.
+
+The root listens for clicks, keyboard navigation and combobox mouse
+handling from mount. Other delegated listeners are installed once,
+when a committed view first needs that event type. Removing a binding
+revokes the handler immediately. Closing the root releases the listeners.
+
+## Fixed-size rows in the browser
+
+When CSS already sets the width and height of each row, load
+[fixed-rows.css](css/fixed-rows.css) and put `flick-fixed-rows` on the
+list. A text change can then stay inside one row. The browser still lays
+out the list when rows move. No style is installed by `mount`.
+
+```flick
+N.element N.Stack [{ name = "class"; value = "flick-fixed-rows" }] [] (List.map row model.rows)
+```
+
+The rule applies `contain: size layout` to **every direct child**. Keep
+content-sized children, baseline-dependent layouts, and descendants that
+depend on an outer containing block or stacking context out of this mode.
+It does not clip overflowing content or hide off-screen rows. See
+[CSS containment](https://www.w3.org/TR/css-contain-2/#layout-containment).
+
+## Retained DOM targets and memoized subtrees
+
+At mount or hydration the host compiles the projected tree into slots holding
+the DOM nodes that own text, attributes, events and child lists. A compatible
+patch writes through those references. Changed element kinds, keys and
+fragment boundaries are reconciled locally. A reordered keyed list keeps a
+longest increasing subsequence in place, moving only the remaining siblings.
+Browsers with `moveBefore` preserve focus during those moves.
+
+Without generated metadata the host still retains DOM targets and calls
+the view on each paint. A view with expensive pure subtrees can also opt into
+`Web.template`. Define the reference view and the browser plan together.
+
+```flick
+view : Web.Memo Row Msg -> Model -> N.Node Msg
+let view memo model = N.stack (List.map (memo row) model.rows)
+
+template : Web.Template Model Row Msg
+let template = Web.template view
+
+app : Web.Application Model Msg String
+let app =
+  Web.application Model.schema { name = "Rows"; init = { rows = [] }; view = template.view; update }
+```
+
+Export both `app` and `template` from the application module. SSR uses
+`app.view`. In the browser pass the matching template and the cached projector
+from the same build.
+
+```js
+import { app, template } from './dist/MyApp.js';
+import { project_cached as project } from './dist/Ui/Web.js';
+import { validate } from './dist/Ui/Html.js';
+import { mount } from './js/dom.mjs';
+
+mount(container, app, { project, validate, template });
+```
+
+Use a stable builder and immutable inputs. Include every dependency in the
+input, including values read by event handlers. A new closure or a new record
+rebuilds the subtree even when its DOM key is unchanged. Reuse depends on
+builder and input identity within a root across consecutive renders. A
+template has one input type. The parent still enumerates the list. An
+unchanged element skips projection and DOM patching except for live controls,
+such as a text field whose draft diverged from its model.
+
+## Explicit layouts with persistent rows
+
+Use `Ui.Web.View` for layouts that read independent parts of the model.
+Define the layout once. `View.render` builds the portable tree for SSR and
+tests. At mount, `View.compile` connects the typed reads to the browser
+compiler. Each root owns its own caches. No message names, dirty flags or
+model field names cross the host boundary.
+
+```flick
+import Ui.Node as N
+import Ui.Web.Rows as Rows
+import Ui.Web.View as View
+
+type alias Model = { title : String; names : Rows.Rows String }
+type Msg = Select Int
+
+layout : View.Builder Model Msg part -> part
+let layout ui =
+  ui.stack [
+    ui.fixed (fun () -> N.text "Team "),
+    ui.read .title N.text,
+    ui.each .names (fun i name ->
+      N.keyed name (N.button [N.on_click (Select i)] [N.text name])
+    ),
+  ]
+
+view : Model -> N.Node Msg
+let view model = layout (View.render model)
+
+plan : View.Compiler Model Msg part -> part
+let plan target = layout (View.compile target)
+```
+
+In this example names must be unique. For editable labels, use a stable
+record ID as the key. Pass `view` to `Web.application`, export `app` and
+`plan`, and use the standard projector from the same build.
+
+```js
+import { app, plan } from './dist/MyApp.js';
+import { project } from './dist/Ui/Web.js';
+import { validate } from './dist/Ui/Html.js';
+import { mount } from './js/dom.mjs';
+
+mount(container, app, { project, validate, plan });
+```
+
+- `fixed` builds once. `read` runs the selector on each paint and only
+  rebuilds if its result changes by `Object.is`. Keep inputs immutable.
+  An allocating selector that returns a fresh record always invalidates.
+- `each` renders its own stack. `Rows.modify index change rows` and
+  `Rows.set index value rows` copy the path to one block of at most 16
+  values. The host skips shared branches and builds each changed row once
+  for the final model of a batch. Reading that path costs O(log n + 16).
+  Direct writes require stable keys and compatible nodes. Empty and
+  multi-node rows use offsets into the flattened children.
+- Resizing, changing a row's width in DOM nodes, or merging adjacent text
+  across rows can rebuild a region. Key changes need sibling validation
+  and reconciliation. The host also restores live controls in indexed
+  rows and checks modal candidates and preserved islands on commit.
+  These costs depend on the controls and islands in the tree.
+- `Rows.schema` uses a flat list on the wire. SSR, snapshot serialization
+  and bulk operations such as `Rows.map_indexed` can traverse the collection.
+  Recreating it from a list on each update loses structural sharing.
+
+The explicit compiler operates on this typed layout at runtime. Choose
+either `plan` or `template` for a mount. The [current benchmark](../../bench/web/src/Bench.fl)
+uses automatic inference. See the [Chromium measurements](../../bench/web/README.md)
+for both approaches.
+
+The [Larana renderers](https://github.com/laranatech/larana-js/tree/1d14c2230c38615a2240db1e13dea6a122125902/src/ui/rendering)
+and [LaReQ queue](https://github.com/laranatech/lareq/blob/bfd3d0b88cea885b2044920cced8c14965c39470/src/queue.ts)
+inspired the separation of responsibilities. Flick keeps its synchronous
+MVU queue in [dom.mjs](js/dom.mjs). [Dependency comparison](js/dependencies.mjs)
+uses an opaque collection reader. [Layout compilation](js/view.mjs) and
+[projection validation](js/projection.mjs) run without a DOM. Only the
+[slot patcher](js/tree.mjs) applies view edits to live nodes.
 
 ## Keyboard, focus and positioning
 
@@ -128,7 +343,9 @@ background inert. Closing it restores focus to the opener when still
 attached. For a kit application, pass the projected command to
 [`hostCommand`](js/commands.mjs) from the root's command sink. Focus and
 anchor IDs resolve within that container. Positioned panels follow the
-anchor across renders, scroll and resize.
+anchor across renders, scroll and resize. The host measures anchors after
+panels leave normal flow and reads independent boxes together before
+writing coordinates. A nested anchor sees its parent's pending movement.
 
 ```js
 import { hostCommand } from './js/commands.mjs';

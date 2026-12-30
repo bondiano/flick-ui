@@ -1,8 +1,46 @@
 import { attachCommands, trapTab } from './commands.mjs';
+import { compileView } from './view.mjs';
 import { restore } from './state.mjs';
-import { adopt, patch, projector } from './tree.mjs';
+import { projector } from './projection.mjs';
+import { adopt, bindingsForRoot, handler as eventHandler, patch, edits } from './tree.mjs';
 
 const live = new WeakSet();
+
+// Only the preceding render can contribute entries to the next one. This
+// bounds retention even for primitive inputs and discarded function closures.
+function bindTemplate(template) {
+  let frame = 0;
+  let previous = new Map();
+  let current = new Map();
+  const negativeZero = Symbol();
+  const view = template.bind(build => input => {
+    let cache = current.get(build);
+    if (!cache) {
+      cache = { objects: previous.get(build)?.objects ?? new WeakMap(), values: new Map() };
+      current.set(build, cache);
+    }
+    if (input !== null && typeof input === 'object') {
+      let entry = cache.objects.get(input);
+      if (!entry || entry.frame < frame - 1) {
+        entry = { frame, node: build(input) };
+        cache.objects.set(input, entry);
+      }
+      entry.frame = frame;
+      return entry.node;
+    }
+    const key = Object.is(input, -0) ? negativeZero : input;
+    const node = cache.values.get(key) ?? previous.get(build)?.values.get(key) ?? build(input);
+    cache.values.set(key, node);
+    return node;
+  });
+  return model => {
+    frame++;
+    current = new Map();
+    const tree = view(model);
+    previous = current;
+    return tree;
+  };
+}
 
 function readSnapshot(container, app, id) {
   const script = container.previousElementSibling;
@@ -16,22 +54,24 @@ function readSnapshot(container, app, id) {
 // One container owns one attachment, one delegated listener per event kind,
 // and an abort signal for any work started by its command sink.
 export function mount(container, app, {
-  project, validate, hydrate = false, onError = console.error,
+  project, validate, template, plan, hydrate = false, onError = console.error,
   onCommand, onCommit, onRestart, deferCommandPaint = false,
 }) {
   if (live.has(container)) throw new Error('Root already mounted');
   const id = container.getAttribute('data-ui-root');
-  const render = projector(project, validate);
+  let present;
   const scope = new container.ownerDocument.defaultView.AbortController();
   const pending = [];
   const syncCommands = attachCommands(container, scope.signal);
   let model = app.init;
   let log = app.log;
-  let bindings = new WeakMap();
+  let bindings = bindingsForRoot();
+  let slots = [];
   let active = false;
   let flushing = false;
   let streaming = false;
   let commits = 0;
+  const listening = new Set();
 
   function report(error) { onError({ root: id, error }); }
 
@@ -39,7 +79,9 @@ export function mount(container, app, {
     if (scope.signal.aborted) return;
     active = streaming = false;
     pending.length = 0;
-    bindings = new WeakMap();
+    bindings = bindingsForRoot();
+    slots = [];
+    present = null;
     scope.abort();
     container.replaceChildren();
     live.delete(container);
@@ -49,18 +91,28 @@ export function mount(container, app, {
     log = nextLog;
     model = next;
     bindings = listeners;
-    syncCommands();
+    // Install each delegated listener once, only when its first binding
+    // commits. Slots still revoke individual handlers on every patch.
+    if (listening.size !== bindings.types.size) {
+      for (const name of bindings.types) {
+        if (listening.has(name)) continue;
+        container.addEventListener(name, name === 'click' ? click : handle, { signal: scope.signal });
+        listening.add(name);
+      }
+    }
+    syncCommands(plan ? bindings : undefined);
     active = true;
     commits++;
     onCommit?.(model);
   }
 
   function paint(next, nextLog) {
-    const tree = render(app.view(next));
-    const listeners = new WeakMap();
     active = false;
-    patch(container, tree, listeners);
-    commit(next, listeners, nextLog);
+    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], edits)) {
+      const tree = present(next);
+      slots = patch(container, slots, tree, bindings);
+    }
+    commit(next, bindings, nextLog);
   }
 
   function send(...messages) {
@@ -69,35 +121,55 @@ export function mount(container, app, {
 
   // Keep the bound element with each message through reentrant dispatch.
   // It belongs to the command sink only, never the model or replay log.
-  function dispatch(messages) {
-    if (!active || !messages.length) return;
-    pending.push(...messages);
-    if (flushing) return;
+  function batch(messages) {
+    let next = model;
+    let nextLog = log;
+    const commands = [];
+    for (const [msg, source] of messages) {
+      const [updated, started] = app.update(next)(msg);
+      next = updated;
+      nextLog = app.record(msg)(started)(nextLog);
+      for (const cmd of started) commands.push([cmd, source]);
+    }
+    publish(next, nextLog, commands.length);
+    for (const [cmd, source] of commands) {
+      if (!active) break;
+      deliver(cmd, source);
+    }
+  }
+
+  function publish(next, nextLog, count) {
+    // Preserve the draft for a task-backed input until the model accepts it.
+    if (deferCommandPaint && count && Object.is(next, model)) commit(next, bindings, nextLog);
+    else paint(next, nextLog);
+  }
+
+  function deliver(cmd, source) {
+    if (!onCommand) throw new Error('No command sink for this root');
+    onCommand(cmd, scope.signal, source);
+  }
+
+  function dispatch(messages, msg, source) {
+    if (!active || messages?.length === 0) return;
+    if (flushing) {
+      if (messages) pending.push(...messages);
+      else pending.push([msg, source]);
+      return;
+    }
     flushing = true;
     try {
-      while (active && pending.length) {
-        let next = model;
-        let nextLog = log;
-        const commands = [];
-        for (const [msg, source] of pending.splice(0)) {
-          const [updated, started] = app.update(next)(msg);
-          next = updated;
-          nextLog = app.record(msg)(started)(nextLog);
-          for (const cmd of started) commands.push([cmd, source]);
-        }
-        // A task-backed input may accept its draft in a later message. Keep
-        // the live value and selection until that transition arrives.
-        if (deferCommandPaint && commands.length && Object.is(next, model)) {
-          commit(next, bindings, nextLog);
-        } else {
-          paint(next, nextLog);
-        }
-        for (const [cmd, source] of commands) {
-          if (!active) break;
-          if (!onCommand) throw new Error('No command sink for this root');
-          onCommand(cmd, scope.signal, source);
+      if (messages) batch(messages);
+      else {
+        const transition = app.update(model)(msg);
+        const commands = transition[1];
+        const nextLog = app.record(msg)(commands)(log);
+        if (!commands.length) paint(transition[0], nextLog);
+        else {
+          publish(transition[0], nextLog, commands.length);
+          for (let i = 0; active && i < commands.length; i++) deliver(commands[i], source);
         }
       }
+      while (active && pending.length) batch(pending.splice(0));
     } catch (error) {
       close();
       report(error);
@@ -107,14 +179,28 @@ export function mount(container, app, {
     }
   }
 
+  function click(event) {
+    if (!active) return;
+    const target = event.target;
+    const item = bindings.events.get(target)?.item;
+    if (!item || event.relatedTarget) return handle(event);
+    if (item.inline) return dispatch(null, item.message, target);
+    const handler = eventHandler(item, 'click');
+    if (!handler) return handle(event);
+    const [prevent, msg] = handler('');
+    if (prevent) event.preventDefault();
+    if (msg._tag === 'Some') dispatch(null, msg.value, target);
+  }
+
   function handle(event) {
     if (!active) return;
     if (event.type === 'mousedown') {
       // Keep the text cursor on a combobox while clicking one of its options.
+      if (event.button !== 0) return;
       const owner = container.ownerDocument.activeElement;
+      if (owner?.getAttribute('role') !== 'combobox') return;
       const list = event.target.closest('[role="option"]')?.closest('[role="listbox"]');
-      if (event.button === 0 && list?.id && owner?.getAttribute('role') === 'combobox' &&
-          owner.getAttribute('aria-controls') === list.id) event.preventDefault();
+      if (list?.id && owner.getAttribute('aria-controls') === list.id) event.preventDefault();
       return;
     }
     const key = event.type === 'keydown';
@@ -123,18 +209,23 @@ export function mount(container, app, {
     if (key) value = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key;
     for (const node of event.composedPath()) {
       if (node === container) break;
-      const handler = bindings.get(node)?.get(event.type);
+      const handler = eventHandler(bindings.events.get(node)?.item, event.type);
       if (!handler) continue;
       if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
       const [prevent, msg] = handler(value);
       if (prevent) event.preventDefault();
-      if (msg._tag === 'Some') dispatch([[msg.value, node]]);
+      if (msg._tag === 'Some') dispatch(null, msg.value, node);
       break;
     }
     if (key) trapTab(container, event);
   }
 
   function attach() {
+    if (template && plan) throw new Error('Choose one view compiler');
+    if (!template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
+    const render = projector(project, validate);
+    const view = template ? bindTemplate(template) : app.view;
+    present = plan ? compileView(plan, render) : model => render(view(model));
     if (hydrate && hydrate !== 'markup') {
       try {
         model = readSnapshot(container, app, id);
@@ -143,25 +234,22 @@ export function mount(container, app, {
         report(error);
       }
     }
-    const tree = render(app.view(model));
+    const tree = present(model);
     const inputs = [];
-    let listeners = new WeakMap();
+    let listeners = bindingsForRoot();
     const adopting = streaming || hydrate === 'markup';
     const matched = adopting && adopt(container, tree, listeners, inputs);
+    if (matched) slots = matched;
     if (adopting && !matched) {
       streaming = false;
-      listeners = new WeakMap();
+      listeners = bindingsForRoot();
       inputs.length = 0;
       report(new Error('Server markup mismatch'));
     }
     if (!matched) {
       const fragment = container.ownerDocument.createDocumentFragment();
-      patch(fragment, tree, listeners);
+      slots = patch(fragment, [], tree, listeners);
       container.replaceChildren(fragment);
-    }
-    for (const name of ['click', 'input', 'submit', 'keydown', 'focusin', 'focusout',
-      'pointerover', 'pointerout', 'mousedown']) {
-      container.addEventListener(name, handle, { signal: scope.signal });
     }
     commit(model, listeners);
     if (hydrate && !matched) onRestart?.();

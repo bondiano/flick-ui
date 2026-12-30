@@ -1,0 +1,62 @@
+module Bench exposing (app)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Row = { id : String; index : Int; label : String; selected : Bool }
+  deriving Schema
+
+type alias Model = { rows : List Row }
+  deriving Schema
+
+type Msg = Create | Update | Swap | Clear | Toggle Int
+
+fresh : Int -> Row
+let fresh index =
+  let id = show (index + 1)
+  { id; index; label = "Row " ++ id; selected = false }
+
+swap : List Row -> List Row
+let swap rows =
+  match (List.get 1 rows, List.get 998 rows) with
+  | (Some a, Some b) -> rows |> List.set 1 { ...b; index = 1 } |> List.set 998 { ...a; index = 998 }
+  | _ -> rows
+
+bump : Int -> Row -> Row
+let bump i item = if i % 10 == 0 then { ...item; label = item.label ++ " !" } else item
+
+toggle : Int -> List Row -> List Row
+let toggle index rows =
+  match List.get index rows with
+  | Some item -> List.set index { ...item; selected = not item.selected } rows
+  | None -> rows
+
+update : Model -> Msg -> Core.Next Model String
+let update model = fun
+  | Create -> Core.stay { rows = List.initialize 1000 fresh }
+  | Clear -> Core.stay { rows = [] }
+  | Update -> Core.stay { rows = List.map_indexed bump model.rows }
+  | Swap -> Core.stay { rows = swap model.rows }
+  | Toggle i -> Core.stay { rows = toggle i model.rows }
+
+button : Msg -> String -> N.Node Msg
+let button msg label = N.button [N.on_click msg] [N.text label]
+
+row : Row -> N.Node Msg
+let row item =
+  let label = if item.selected then item.label ++ " *" else item.label
+  N.keyed item.id (button (Toggle item.index) label)
+
+view : Model -> N.Node Msg
+let view model =
+  N.stack [
+    button Create "Create",
+    button Update "Update",
+    button Swap "Swap",
+    button Clear "Clear",
+    N.stack (List.map row model.rows),
+  ]
+
+app : Web.Application Model Msg String
+let app = Web.application Model.schema { name = "Rows"; init = { rows = [] }; view; update }

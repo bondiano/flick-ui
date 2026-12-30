@@ -1,0 +1,103 @@
+/// Persistent, indexed input to a view. Only the path to a changed leaf is copied.
+module Ui.Web.Rows exposing (
+  Rows,
+  empty,
+  initialize,
+  from_list,
+  to_list,
+  length,
+  get,
+  set,
+  modify,
+  map_indexed,
+  inspect,
+  schema,
+)
+
+import Codec
+import Schema
+
+/// Branches split a range in half. Its length determines the shape, independent
+/// of whether it came from initialization, a snapshot or a previous edit.
+type Rows a = Leaf (List a) | Branch Int (Rows a) (Rows a)
+
+empty : Rows a
+let empty = Leaf []
+
+length : Rows a -> Int
+let length = fun
+  | Leaf values -> List.length values
+  | Branch count _ _ -> count
+
+/// Project one level for a host without exposing constructors or flattening.
+inspect : Rows a -> { count : Int; values : List a; children : List (Rows a) }
+let inspect = fun
+  | Leaf values -> { count = List.length values; values; children = [] }
+  | Branch count left right -> { count; values = []; children = [left, right] }
+
+build : forall a. Int -> Int -> (Int -> Int -> List a) -> Rows a
+let rec build start count block =
+  if count <= 16 then
+    Leaf (block start count)
+  else
+    let half = count / 2
+    Branch count (build start half block) (build (start + half) (count - half) block)
+
+initialize : Int -> (Int -> a) -> Rows a
+let initialize count f =
+  build 0 (Int.max 0 count) (fun start size -> List.initialize size (fun i -> f (start + i)))
+
+from_list : List a -> Rows a
+let from_list values =
+  build 0 (List.length values) (fun start size -> List.slice start (start + size) values)
+
+to_list : forall a. Rows a -> List a
+let rec to_list = fun
+  | Leaf values -> values
+  | Branch _ left right -> List.append (to_list left) (to_list right)
+
+/// Snapshots have the same flat JSON representation as a List of the item.
+schema : Schema a -> Schema (Rows a)
+let schema item =
+  Codec.json (Schema.list item) |> Codec.transform from_list to_list |> Codec.to_schema
+
+get : forall a. Int -> Rows a -> Option a
+let rec get index rows =
+  if index < 0 || index >= length rows then
+    None
+  else
+    match rows with
+    | Leaf values -> List.get index values
+    | Branch count left right ->
+      let half = count / 2
+      if index < half then get index left else get (index - half) right
+
+/// Out-of-range edits preserve the original collection.
+modify : forall a. Int -> (a -> a) -> Rows a -> Rows a
+let rec modify index f rows =
+  if index < 0 || index >= length rows then
+    rows
+  else
+    match rows with
+    | Leaf values ->
+      match List.get index values with
+      | None -> rows
+      | Some value -> Leaf (List.set index (f value) values)
+    | Branch count left right ->
+      let half = count / 2
+      if index < half then
+        Branch count (modify index f left) right
+      else
+        Branch count left (modify (index - half) f right)
+
+set : Int -> a -> Rows a -> Rows a
+let set index value = modify index (fun _ -> value)
+
+map_from : forall a b. Int -> (Int -> a -> b) -> Rows a -> Rows b
+let rec map_from start f = fun
+  | Leaf values -> Leaf (List.map_indexed (fun i -> f (start + i)) values)
+  | Branch count left right ->
+    Branch count (map_from start f left) (map_from (start + count / 2) f right)
+
+map_indexed : (Int -> a -> b) -> Rows a -> Rows b
+let map_indexed = map_from 0

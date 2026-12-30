@@ -1,0 +1,30 @@
+module Ui.Web.ViewTest
+
+import Test exposing (expect, to)
+import Ui.Html as Html
+import Ui.Node as N
+import Ui.Web.Rows as Rows
+import Ui.Web.View as View
+
+type alias Model = { title : String; names : Rows.Rows String; scores : Rows.Rows Int }
+
+layout : View.Builder Model String part -> part
+let layout ui =
+  ui.stack [
+    ui.fixed (fun () -> N.text "Team "),
+    ui.read .title N.text,
+    ui.each .names (fun i name ->
+      N.keyed name (N.button [N.on_click name] [N.text (show i ++ name)])
+    ),
+    ui.row [ui.each .scores (fun _ n -> N.text (show n))],
+  ]
+
+suite "compiled view reference" {
+  test "independent typed sources produce one portable SSR tree" {
+    let model = { title = "<A>"; names = Rows.from_list ["a"]; scores = Rows.from_list [4, 5] }
+    let html = layout (View.render model) |> Html.render
+    let expected =
+      "<div data-ui=\"stack\">Team &lt;A&gt;<div data-ui=\"stack\"><button data-ui-key=\"a\">0a</button></div><div data-ui=\"row\"><div data-ui=\"stack\">45</div></div></div>"
+    expect html |> to.equal (Ok expected)
+  }
+}

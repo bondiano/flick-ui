@@ -1,6 +1,6 @@
 import { none, some } from '@flick-lang/runtime/core/values';
 import * as N from '../dist/Ui/Node.js';
-import { hostCommand } from '../js/commands.mjs';
+import { attachCommands, hostCommand } from '../js/commands.mjs';
 import * as Root from '../dist/Ui/Web/Root.js';
 import { project } from '../dist/Ui/Web.js';
 import { validate, render } from '../dist/Ui/Html.js';
@@ -8,6 +8,9 @@ import { app, Increment, Edit, Select, SetRows } from '../dist/Ui/WebExample.js'
 import { mount } from '../js/dom.mjs';
 import { renderRoot } from '../js/server.mjs';
 import { snapshot } from '../js/state.mjs';
+import { retained } from './retained.mjs';
+import { templates } from './template.mjs';
+import { compiled } from './compiled.mjs';
 
 function check(value, reason) {
   if (!value) throw new Error(reason);
@@ -298,9 +301,58 @@ function interactions() {
   check(!document.querySelector('[inert]') && !command('focus', 'open'), 'closing releases modal');
 }
 
+function positioning() {
+  const parent = document.createElement('section');
+  parent.style.cssText = 'position:fixed;left:12px;top:12px;width:100px';
+  parent.innerHTML = `
+    <div id="first" style="width:60px;height:20px"><div id="inside" style="height:8px"></div></div>
+    <div id="a" style="height:10px"></div><div id="b" style="height:10px"></div>
+    <div id="second" style="width:20px;height:20px"></div>
+    <div id="nested" style="width:20px;height:20px"></div>`;
+  document.body.append(parent);
+  const scope = new AbortController();
+  const sync = attachCommands(parent, scope.signal);
+  const [first, a, b, second, nested] = parent.children;
+  const position = (target, value) => hostCommand(parent, { op: 'position', target, value });
+  position('first', 'a');
+  check(first.getBoundingClientRect().top === a.getBoundingClientRect().bottom,
+    'first placement measures the anchor after removing the popup from flow');
+  position('second', 'b');
+  position('nested', 'inside');
+
+  const previous = first.style.left;
+  const read = b.getBoundingClientRect.bind(b);
+  let batched = false;
+  b.getBoundingClientRect = () => {
+    batched = first.style.left === previous;
+    return read();
+  };
+  parent.style.left = '40px';
+  sync();
+  check(batched && first.style.left === '40px' && second.style.left === '40px',
+    'independent anchors are measured before either popup moves');
+  check(nested.style.left === '40px' && nested.style.top === first.firstElementChild.getBoundingClientRect().bottom + 'px',
+    'nested anchor sees the preceding popup move synchronously');
+
+  first.style.position = 'static';
+  sync();
+  check(first.style.position === 'fixed' && first.getBoundingClientRect().top === a.getBoundingClientRect().bottom,
+    'reposition measures after restoring fixed positioning');
+  b.remove();
+  parent.style.left = '60px';
+  sync();
+  check(second.style.left === '40px' && first.style.left === '60px', 'detached anchors stop tracking');
+  scope.abort();
+  parent.remove();
+}
+
 try {
   scenarios();
+  retained(check);
+  templates(check);
+  compiled(check, throws);
   interactions();
+  positioning();
   document.title = 'PASS';
 } catch (error) {
   document.body.textContent = error.stack;

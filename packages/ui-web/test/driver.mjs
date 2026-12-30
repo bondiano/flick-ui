@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-async function serve(root, body, request, response) {
+async function serve(root, body, request, response, fixture) {
   try {
     if (request.url === '/') {
       response.setHeader('content-type', 'text/html; charset=utf-8');
       response.end(`<!doctype html>
         <script type="importmap">{"imports":{"@flick-lang/runtime/":"/runtime/"}}</script>
         <body>${body}
-        <script type="module" src="/test/browser.mjs"></script>`);
+        <script type="module" src="/test/${fixture ? 'auto-browser' : 'browser'}.mjs"></script>`);
       return;
     }
     const path = new URL(request.url, 'http://localhost').pathname;
@@ -21,6 +21,10 @@ async function serve(root, body, request, response) {
       throw new Error('Unknown asset');
     }
     let file = path.slice(1).replace(/^runtime\//, 'node_modules/@flick-lang/runtime/dist/');
+    if (fixture && file.startsWith('dist/')) {
+      root = fixture;
+      file = file.slice('dist/'.length);
+    }
     if (file.startsWith('web/') || file.startsWith('web-dist/')) {
       root = new URL('../', import.meta.url);
       file = file.replace(/^web\//, 'js/').replace(/^web-dist\//, 'dist/');
@@ -35,8 +39,8 @@ async function serve(root, body, request, response) {
   }
 }
 
-export async function runBrowser(t, root, body) {
-  const server = createServer((request, response) => serve(root, body, request, response));
+export async function runBrowser(t, root, body, fixture) {
+  const server = createServer((request, response) => serve(root, body, request, response, fixture));
   t.after(() => server.close());
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/`;
