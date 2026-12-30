@@ -1,0 +1,60 @@
+/// Pure placement. The host opens the server lifetime only after committing
+/// its keyed slot. A new projection changes props, never the local Model.
+module Ui.Page exposing (Server, Page, compose, stack, content, heading, slot)
+
+import Ui.Component exposing (Client)
+import Ui.Core as Core
+import Ui.Node as N
+
+type alias Server config projection ports = {
+  key : String
+  config : config
+  connect : projection -> ports
+}
+
+type alias Page config projection model msg cmd = {
+  key : String
+  config : config
+  layout : projection -> Client model msg cmd
+}
+
+compose :
+  Server config projection ports ->
+  (ports -> Client model msg cmd) ->
+  Page config projection model msg cmd
+let compose server assemble = {
+  key = server.key
+  config = server.config
+  layout = fun props -> assemble (server.connect props)
+}
+
+content : (model -> N.Node msg) -> Client model msg cmd
+let content view = { view; update = fun model _ -> Core.stay model }
+
+heading : String -> Client model msg cmd
+let heading title = content (fun _ -> N.element (N.Html "h1") [] [] [N.text title])
+
+/// The host owns the inside of this slot. Local commits must leave it intact.
+slot : String -> Client model msg cmd
+let slot key =
+  let attrs = [
+    { name = "data-server"; value = key },
+    { name = "data-flick-preserve"; value = "" },
+  ]
+  content (fun _ -> N.keyed key (N.element (N.Html "div") attrs [] []))
+
+apply_client : msg -> Core.Next model cmd -> Client model msg cmd -> Core.Next model cmd
+let apply_client msg previous client =
+  let next = client.update (Core.next_model previous) msg
+  Core.with_cmds
+    (Core.next_model next)
+    (List.append (Core.next_cmds previous) (Core.next_cmds next))
+
+/// Clients share the page's message type. Inert children never emit commands.
+stack : Int -> List (Client model msg cmd) -> Client model msg cmd
+let stack gap clients =
+  let view = fun model ->
+    let attrs = [{ name = "data-gap"; value = show gap }]
+    N.element N.Stack attrs [] (List.map (_.view model) clients)
+  let update = fun model msg -> List.fold_left (apply_client msg) (Core.stay model) clients
+  { view; update }
