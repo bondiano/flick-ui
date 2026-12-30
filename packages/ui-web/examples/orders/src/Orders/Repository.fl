@@ -1,0 +1,77 @@
+/// The demo has one authoritative order book. Each table loads its own
+/// filtered page and keeps only that snapshot until the next invalidation.
+module Orders.Repository exposing (Repo, initial, load, render, ship, receive_order)
+
+import Orders.Server as Server
+import Orders.Work as Work
+
+opaque type Repo = Repo Server.Model (List String)
+
+shipment : String -> Work.Shipment
+let shipment id = { id; version = 1; operation = "orders-private-operation:" ++ id }
+
+initial : Repo
+let initial =
+  let table = Server.program.init
+  let shipped = List.filter (_.status == Server.Shipped) table.orders
+  Repo table (List.map (fun order -> (shipment order.id).operation) shipped)
+
+row : Server.Order -> Work.Row
+let row order =
+  let status =
+    match order.status with
+    | Server.Ready -> Work.Ready (shipment order.id)
+    | Server.Shipped -> Work.Shipped
+    | Server.Pending -> Work.AwaitingPayment
+  { id = order.id; customer = order.customer; amount = order.amount; status }
+
+load : Repo -> Work.Filter -> Work.Page
+let load (Repo table _) filter =
+  let selected = Server.transition table (Server.Search filter.query)
+  let matching = List.filter (Server.matches selected.query) selected.orders
+  let size = Int.max 1 filter.size
+  let total = List.length matching
+  let shipped = List.length (List.filter (_.status == Server.Shipped) matching)
+  let pages = if total == 0 then 1 else 1 + (total - 1) / size
+  let rows =
+    if filter.page < 1 || filter.page > pages then
+      []
+    else
+      List.drop ((filter.page - 1) * size) matching |> List.take size |> List.map row
+  { rows; pages; shipped; total }
+
+/// Convert only display fields and status. A Work.Ready operation belongs
+/// to the server even when its row has an active button in the browser.
+display : Work.Row -> Server.Order
+let display item =
+  let status =
+    match item.status with
+    | Work.Ready _ -> Server.Ready
+    | Work.Shipped -> Server.Shipped
+    | Work.AwaitingPayment -> Server.Pending
+  { id = item.id; customer = item.customer; amount = item.amount; status }
+
+render : Work.Page -> Result String String
+let render page = Server.render { query = ""; orders = List.map display page.rows }
+
+/// Recheck the original action against the current row. A successful
+/// transition persists the receipt and changed status in one value.
+ship : Repo -> Work.Shipment -> Option Repo
+let ship (Repo table receipts) op =
+  let eligible =
+    List.any (fun order -> order.id == op.id && order.status == Server.Ready) table.orders
+  if not eligible || op != shipment op.id || List.contains op.operation receipts then
+    None
+  else
+    let changed = Server.transition table (Server.Ship op.id)
+    Some (Repo changed ([op.operation] ++ receipts))
+
+/// The demo's external source may redeliver the same order. Only its first
+/// delivery changes the repository and calls for a new projection.
+receive_order : Repo -> Option Repo
+let receive_order (Repo table receipts) =
+  let order = { id = "1043"; customer = "Елена Зайцева"; amount = "7 260 ₽"; status = Server.Ready }
+  if List.any (_.id == order.id) table.orders then
+    None
+  else
+    Some (Repo { ...table; orders = [order] ++ table.orders } receipts)

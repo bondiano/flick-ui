@@ -43,6 +43,11 @@ test('Void owns the API, headers, session issuance and revocation', { timeout: 1
   assert.equal((await handshake({ origin: url })).status, 401);
   assert.equal((await handshake({ cookie })).status, 403);
   assert.equal((await handshake({ origin: 'https://other.invalid', cookie })).status, 403);
+  const receive = headers => fetch(url + '/api/orders/received', { method: 'POST', headers });
+  assert.equal((await receive({ origin: url })).status, 401);
+  assert.equal((await receive({ origin: 'https://other.invalid', cookie })).status, 403);
+  assert.equal((await receive({ origin: url, cookie })).status, 204);
+  assert.equal((await receive({ origin: url, cookie })).status, 204);
   const logout = headers => fetch(url + '/api/logout', { method: 'POST', headers });
   const rejected = await logout({ origin: 'https://other.invalid', cookie });
   assert.equal(rejected.status, 403);
@@ -53,6 +58,7 @@ test('Void owns the API, headers, session issuance and revocation', { timeout: 1
   assert.match(revoked.headers.get('set-cookie'), /^orders_void=;/);
   assert.equal((await logout({ origin: url, cookie })).status, 401);
   assert.equal((await handshake({ origin: url, cookie })).status, 401);
+  assert.equal((await receive({ origin: url, cookie })).status, 401);
 });
 
 test('Void receives ordered events and resumes the same table with the same session', { timeout: 15000 }, async t => {

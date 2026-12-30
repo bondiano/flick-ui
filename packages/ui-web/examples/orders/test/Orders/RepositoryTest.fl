@@ -1,0 +1,52 @@
+module Orders.RepositoryTest
+
+import Orders.Repository as Repo
+import Orders.Work as Work
+import Test exposing (expect, to)
+
+first : Work.Filter
+let first = { query = ""; page = 1; size = 2 }
+
+op : Work.Shipment
+let op = { id = "1042"; version = 1; operation = "orders-private-operation:1042" }
+
+suite "orders repository" {
+  test "counts describe all matches while rendering only the requested page" {
+    let page = Repo.load Repo.initial { ...first; page = 2 }
+    expect (page.total, page.shipped, page.pages) |> to.equal (6, 1, 3)
+    expect (List.map .id page.rows) |> to.equal ["1040", "1039"]
+    let selected = Repo.load Repo.initial { ...first; query = "  вОЛКОВА  " }
+    expect (selected.total, selected.shipped, selected.pages) |> to.equal (1, 0, 1)
+    expect (List.map .status selected.rows) |> to.equal [Work.Ready op]
+    let html = Repo.render selected
+    expect (Result.map (String.contains "data-ship=\"1042\"") html) |> to.equal (Ok true)
+    expect (Result.map (String.contains "orders-private-operation:") html) |> to.equal (Ok false)
+    expect (Result.map (String.contains "#1041") html) |> to.equal (Ok false)
+  }
+
+  test "a versioned operation commits once and cannot authorize a different row" {
+    let invalid = [
+      { ...op; version = 2 },
+      { ...op; operation = "forged" },
+      { ...op; id = "1039" },
+      { ...op; id = "1041"; operation = "orders-private-operation:1041" },
+    ]
+    expect (List.all (fun value -> Option.is_none (Repo.ship Repo.initial value)) invalid) |> to.equal true
+    let changed = Repo.ship Repo.initial op
+    let page = Option.map (Repo.load _ first) changed
+    expect (Option.map .shipped page) |> to.equal (Some 2)
+    expect (Option.map (List.map .status _.rows) page) |> to.equal (Some [Work.Shipped, Work.AwaitingPayment])
+    expect (Option.is_none (Option.bind (Repo.ship _ op) changed)) |> to.equal true
+  }
+
+  test "redelivery of an external order leaves one row and preserves earlier shipments" {
+    let received = Repo.ship Repo.initial op |> Option.bind Repo.receive_order
+    let page = Option.map (Repo.load _ first) received
+    expect (Option.map .pages page) |> to.equal (Some 4)
+    expect (Option.map .total page) |> to.equal (Some 7)
+    expect (Option.map .shipped page) |> to.equal (Some 2)
+    expect (Option.map (List.map .id _.rows) page) |> to.equal (Some ["1043", "1042"])
+    expect (Option.is_none (Option.bind Repo.receive_order received)) |> to.equal true
+    expect (Option.is_none (Option.bind (Repo.ship _ op) received)) |> to.equal true
+  }
+}

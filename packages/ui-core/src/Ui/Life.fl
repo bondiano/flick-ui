@@ -1,0 +1,39 @@
+/// Pure descriptions for a server lifetime. The application owns the
+/// source and decides which registries may receive its notifications.
+module Ui.Life exposing (Source, Subscription, source, mounted, on, initial, message)
+
+opaque type Source = Source String
+
+type Subscription msg = Mounted msg | Listen Source msg
+
+/// Use a stable, application-scoped name for the same source across updates.
+source : String -> Source
+let source = Source
+
+/// Evaluated only on a newly admitted mount, never on a resumed connection.
+mounted : msg -> Subscription msg
+let mounted = Mounted
+
+/// A notification has no client payload. Its message comes from the current
+/// model's subscription, which can change or disappear after a commit.
+on : Source -> msg -> Subscription msg
+let on = Listen
+
+initial : List (Subscription msg) -> List msg
+let initial subscriptions =
+  List.filter_map
+    (fun
+      | Mounted msg -> Some msg
+      | Listen _ _ -> None
+    )
+    subscriptions
+
+/// A source has one binding per instance. The first declaration wins.
+message : Source -> List (Subscription msg) -> Option msg
+let message (Source name) subscriptions =
+  let matches = fun
+    | Mounted _ -> false
+    | Listen (Source key) _ -> key == name
+  match List.find matches subscriptions with
+  | Some (Listen _ msg) -> Some msg
+  | Some (Mounted _) | None -> None

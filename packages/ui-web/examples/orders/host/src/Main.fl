@@ -3,6 +3,7 @@ module Main exposing (main)
 import App
 import Host
 import Http.Headers as Headers
+import Http.Method as Method
 import Http.Router
 import Http.Server as Server
 import Http.ServerError
@@ -52,7 +53,8 @@ let main () =
       let files =
         Static.route (Static.static_options "packages/ui-web/examples/orders/dist/public") ""
       let live = LiveRoutes.create authorize
-      let routes = Routes.routes (demo store) ++ live.routes ++ [files]
+      let received = Http.Router.route (Some Method.POST) "/api/orders/received" live.receive_order
+      let routes = Routes.routes (demo store) ++ live.routes ++ [received, files]
       let handler = Http.Router.router Http.Router.config routes
       let options = { host = "127.0.0.1"; port = 0; gracefulShutdownTimeout = None }
       let server = Server.serve options handler

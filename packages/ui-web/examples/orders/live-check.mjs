@@ -8,6 +8,7 @@ const at = (page, revision) => page.locator('[data-server="main"][data-revision=
 export async function exerciseLive(t, url) {
   const page = await open(t, url + '/live.html');
   await at(page, 0);
+  assert.match(await page.locator('#trace').innerText(), /Life\.mounted/);
   assert.equal(await page.locator('tbody tr').count(), 6);
   assert.equal(await page.locator('[data-summary]').innerText(), 'Отправлено: 1 из 6');
   const second = await open(t, url + '/live.html');
@@ -43,6 +44,7 @@ export async function exerciseLive(t, url) {
   ]), [true, 'Илья', 1, 3]);
 
   await page.getByRole('button', { name: 'Отключиться' }).click();
+  assert.equal(await page.locator('#receive-order').isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Найти' }).isDisabled(), true);
   await input.fill('1041');
   const frames = [];
@@ -51,6 +53,7 @@ export async function exerciseLive(t, url) {
   });
   await page.getByRole('button', { name: 'Подключиться' }).click();
   await page.locator('strong', { hasText: 'Resumed' }).waitFor();
+  assert.equal(await page.locator('#trace strong', { hasText: 'Mounted' }).count(), 1);
   assert.equal(await input.inputValue(), '1041');
   assert.match(await page.locator('tbody').innerText(), /Анна Волкова/);
   await input.press('Enter');
@@ -65,5 +68,27 @@ export async function exerciseLive(t, url) {
   await at(page, 5);
   assert.equal(await input.inputValue(), '');
   assert.equal(await original.evaluate(node => node === document.activeElement), true);
+
+  // A warehouse event is independent of the public table inputs. Only the
+  // committed filter is applied, even when the browser has a different draft.
+  await input.fill('Зайцева');
+  await input.press('Enter');
+  await at(page, 6);
+  assert.equal(await page.locator('tbody tr').count(), 0);
+  await input.fill('Илья');
+  await input.evaluate(node => node.setSelectionRange(1, 3));
+  await second.getByRole('button', { name: 'Добавить заказ №1043' }).click();
+  await at(page, 7);
+  await at(second, 2);
+  await second.locator('#trace strong', { hasText: 'OrdersFeed' }).waitFor();
+  assert.equal(await second.locator('#receive-order').isDisabled(), true);
+  assert.equal(await second.locator('tbody tr').count(), 7);
+  assert.equal(await second.locator('[data-summary]').innerText(), 'Отправлено: 2 из 7');
+  assert.equal(await page.locator('tbody tr').count(), 1);
+  assert.match(await page.locator('tbody').innerText(), /1043[\s\S]*Елена Зайцева/);
+  assert.equal(await page.locator('[data-summary]').innerText(), 'Отправлено: 0 из 1');
+  assert.deepEqual(await original.evaluate(node => [
+    node === document.activeElement, node.value, node.selectionStart, node.selectionEnd,
+  ]), [true, 'Илья', 1, 3]);
   return page;
 }

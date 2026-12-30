@@ -1,0 +1,11 @@
+/// An application-owned signal, shared by viewers of this one repository.
+/// No rows or user input travel with a notification.
+module Orders.Feed exposing (changes, invalidated)
+
+import Ui.Life as Life
+
+changes : Life.Source
+let changes = Life.source "orders.invalidated"
+
+invalidated : msg -> Life.Subscription msg
+let invalidated = Life.on changes

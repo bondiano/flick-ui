@@ -5,6 +5,7 @@ import Test exposing (expect, to)
 import Ui.Command as Cmd
 import Ui.Core as C
 import Ui.Host as Host
+import Ui.Life as Life
 import Ui.Live as Live
 import Ui.Node as N
 
@@ -63,6 +64,7 @@ let spec = {
     | Search value -> Apply value
     | GoTo page -> Page page
   mounted = [Mounted]
+  subscriptions = fun _ -> []
   policy = fun
     | Load _ -> ("load", C.Latest)
     | Audit _ -> ("audit", C.Queue 1)
@@ -105,6 +107,92 @@ let jobs = List.map (.request.value)
 
 started : Commit -> List Job
 let started commit = jobs (Cmd.starts commit.events)
+
+feed : Life.Source
+let feed = Life.source "orders.invalidated"
+
+listening : Live.Spec Model Msg Job Input Public
+let listening = {
+  ...spec
+  mounted = []
+  subscriptions = fun model ->
+    let initial = [Life.mounted Mounted, Life.mounted (Loaded "ready")]
+    if model.page == 1 then
+      initial ++ [Life.on feed (Apply model.query), Life.on feed (Apply "duplicate")]
+    else
+      initial
+}
+
+suite "live subscriptions" {
+  test "mount messages form one admitted batch and never repeat on resume" {
+    let (failure, refused) = Live.mount listening denied path empty
+    expect failure |> to.equal (Err Live.Forbidden)
+    let (no_changes, clean) = Live.notify listening 0 feed refused
+    expect no_changes |> to.equal []
+    let (initial, registry) = Live.mount listening a path clean
+    expect (Result.map .port initial) |> to.equal (Ok first)
+    expect (Result.map .revision initial) |> to.equal (Ok 1)
+    expect (Result.map (.projection.notice) initial) |> to.equal (Ok "ready")
+    expect (Result.map started initial) |> to.equal (Ok [Load ""])
+    let paused = Live.detach a first registry
+    let (again, restored) = Live.resume listening { ...a; now = 1 } first paused
+    expect (Result.map started again) |> to.equal (Ok [])
+    expect (Result.map .revision again) |> to.equal (Ok 1)
+    let history = Live.replay listening a first restored
+    expect (Result.map .messages history) |> to.equal (Ok [Mounted, Loaded "ready"])
+    expect (Result.map (jobs _.starts) history) |> to.equal (Ok [Load ""])
+  }
+
+  test "the committed model selects one current binding per source and owner" {
+    let (_, one) = Live.mount listening a path empty
+    let (_, two) = Live.mount listening b path one
+    let (_, left) = Live.send listening a (first, [Search "Anna"]) two
+    let (_, right) = Live.send listening b (second, [GoTo 2]) left
+    let (silent, still) = Live.notify listening 1 (Life.source "other") right
+    expect silent |> to.equal []
+    let (updates, changed) = Live.notify listening 2 (Life.source "orders.invalidated") still
+    expect (List.map .owner updates) |> to.equal [a.owner]
+    expect (List.map (.commit.port) updates) |> to.equal [first]
+    expect (List.map (.commit.revision) updates) |> to.equal [3]
+    expect (List.map (started _.commit) updates) |> to.equal [[Load "Anna"]]
+    let (unchanged, _) = Live.snapshot listening b second changed
+    expect (Result.map .revision unchanged) |> to.equal (Ok 2)
+    let (_, both) = Live.send listening b (second, [Search "John"]) changed
+    let (all, state) = Live.notify listening 3 feed both
+    expect (List.map (started _.commit) all) |> to.equal [[Load "John"], [Load "Anna"]]
+    let history = Live.replay listening a first state
+    expect (Result.map .messages history) |> to.equal (Ok [
+      Mounted, Loaded "ready", Apply "Anna", Apply "Anna", Apply "Anna",
+    ])
+    expect (Result.map (jobs _.starts) history) |> to.equal (Ok [
+      Load "", Load "Anna", Load "Anna", Load "Anna",
+    ])
+  }
+
+  test "detached listeners can finish work until expiry, closed generations cannot" {
+    let (_, registry) = Live.mount listening a path empty
+    let paused = Live.detach a first registry
+    let (updates, changed) = Live.notify listening 1 feed paused
+    expect (List.map (.commit.attached) updates) |> to.equal [false]
+    expect (List.map (started _.commit) updates) |> to.equal [[Load ""]]
+    let done = (first, 1, Loaded "refreshed")
+    expect (outcome (Live.resolve listening b done changed)) |> to.equal (Err Live.Forbidden)
+    let (completed, ready) = Live.resolve listening { ...a; now = 2 } done changed
+    expect (Result.map .attached completed) |> to.equal (Ok false)
+    let (restored, _) = Live.resume listening { ...a; now = 9 } first ready
+    expect (Result.map (.projection.notice) restored) |> to.equal (Ok "refreshed")
+    expect (Result.map .revision restored) |> to.equal (Ok 3)
+    let (late, swept) = Live.notify listening 10 feed ready
+    expect late |> to.equal []
+    expect (Live.ports swept) |> to.equal []
+    let (fresh, replacement) = Live.mount listening { ...a; now = 11 } path swept
+    expect (Result.map .port fresh) |> to.equal (Ok second)
+    expect (Result.map started fresh) |> to.equal (Ok [Load ""])
+    let (ignored, closed) = Live.notify listening 12 feed (Live.close a second replacement)
+    expect ignored |> to.equal []
+    expect (Live.ports closed) |> to.equal []
+  }
+}
 
 suite "live peer" {
   test "an event batch has one projection, equal inputs still start independent reads" {

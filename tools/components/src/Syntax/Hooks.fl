@@ -49,6 +49,15 @@ let placement = fun
   | "props" -> Some "Read the public projection from the server's last committed revision."
   | _ -> None
 
+component_help : String -> Option String
+let component_help = fun
+  | "input" -> Some "Declare a typed public event or render an input inside a view."
+  | "expose" -> Some "Project the private server model into the public Props record."
+  | "subscriptions" ->
+    Some
+      "Describe mount messages and server event sources for the current model. Life.mounted runs once per lifetime."
+  | _ -> None
+
 help : String -> String -> Option String
 let help head_name word =
   match word with
@@ -57,8 +66,7 @@ let help head_name word =
   | "on" -> Some "A pure message handler. Use let update for explicit pattern matching."
   | "command" -> Some "Declare a command's input, result and admission policy."
   | "run" -> Some "Request work after commit. Only an admitted run may invoke its service."
-  | "input" -> Some "Declare a typed public event or render an input inside a view."
-  | "expose" -> Some "Project the private server model into the public Props record."
+  | _ when head_name == "component" -> component_help word
   | _ when head_name == "ui" -> placement word
   | _ -> None
 

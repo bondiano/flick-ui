@@ -97,11 +97,15 @@ suite "server component" {
 test('server declaration diagnostics identify the offending member in the authored module', async t => {
   const local = server.replace('import Orders.Table exposing (Input(..), Props)\n', '');
   const expose = 'let expose model = { count = model.count }';
+  const subscriptions = 'let subscriptions _ = []';
   const cases = [
     ['input GoTo Int', 'input Search Int', /Duplicate input/, 'Search'],
     [expose, '', /requires let expose/, 'OrdersTable'],
     ['input GoTo Int', 'input GoTo', /Expected input/, 'input'],
     [expose, expose + '\n  ' + expose, /Duplicate let expose/, 'expose'],
+    [expose, subscriptions + '\n  ' + subscriptions, /Duplicate let subscriptions/, 'subscriptions'],
+    [expose, 'let mounted = []\n  ' + subscriptions, /Life\.mounted/, 'subscriptions'],
+    [expose, subscriptions + '\n  let mounted = []', /Life\.mounted/, 'mounted'],
     ['input GoTo Int', 'input GoTo Int\n  state { draft = "" }', /Invalid server member/, 'state'],
   ].map(([from, to, message, token], i) => {
     const name = 'OrdersTable' + i;
@@ -156,11 +160,90 @@ suite "server commands" {
     expect (Core.next_cmds next) |> to.equal [Counter.Load 7]
     expect (live.policy (Counter.Load 7)) |> to.equal ("load", Core.Latest)
     expect (List.length live.mounted) |> to.equal 1
+    expect (List.is_empty (live.subscriptions live.program.init)) |> to.equal true
     expect (live.program.view (Core.next_model next)) |> to.equal { props = { value = 1 }; view = "1" }
   }
 }
 `, 'test');
   await flick('test', '--target', 'vm', '--forbid-only', '--warnings-as-errors');
+});
+
+test('subscriptions map mount and server notifications against the current private model', async t => {
+  const { put, flick } = await fixture(t);
+  await put('Table', contract);
+  await put('Feed', `module Orders.Feed exposing (source, invalidated)
+
+import Ui.Life as Life
+
+source : Life.Source
+let source = Life.source "orders.changed"
+
+invalidated : msg -> Life.Subscription msg
+let invalidated = Life.on source
+`);
+  await put('Server', server
+    .replace('import Ui.Core', 'import Orders.Feed as OrdersFeed\nimport Ui.Core\nimport Ui.Life as Life')
+    .replace('  let expose', `  let subscriptions model = [
+    Life.mounted (Select 10),
+    OrdersFeed.invalidated (Select (model.count + 1)),
+  ]
+
+  let expose`));
+  await put('SubscriptionTest', `module Orders.SubscriptionTest
+
+import Orders.Feed as Feed
+import Orders.Server as Server
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Live as Live
+
+suite "server subscriptions" {
+  test "mount once and read the model at each notification" {
+    let spec = Server.spec { page_size = 25 }
+    let registry = Live.empty { epoch = "boot"; grace = 10; per_owner = 1 }
+    let access = { owner = "customer"; now = 0; allowed = true }
+    let (initial, mounted) = Live.mount spec access (Core.root_path "Table") registry
+    expect (Result.map (.projection.props.count) initial) |> to.equal (Ok 10)
+    let (first, updated) = Live.notify spec 1 Feed.source mounted
+    expect (List.map (.commit.projection.props.count) first) |> to.equal [11]
+    let (second, _) = Live.notify spec 2 Feed.source updated
+    expect (List.map (.commit.projection.props.count) second) |> to.equal [12]
+  }
+}
+`, 'test');
+  await flick('fmt');
+  await flick('check', '--warnings-as-errors');
+  const { stdout } = await flick('expand', 'src/Orders/Table.fl', 'src/Orders/Server.fl');
+  assert.match(stdout, /subscriptions : \(Model -> \(List \(Life\.Subscription Msg\)\)\)/);
+  const api = stdout.split(/\n(?=\S+\.fl:\d+:\d+: plugin )/)
+    .find(block => block.includes('Orders/Table.fl:') && block.includes('plugin `ui-syntax`'));
+  assert.ok(api);
+  assert.doesNotMatch(api, /subscriptions|OrdersFeed|Select|Life\.mounted/);
+  await flick('test', '--target', 'vm', '--forbid-only', '--warnings-as-errors');
+});
+
+test('subscriptions require private messages and a pure declaration', async t => {
+  const { put, flick } = await fixture(t);
+  await put('Table', contract);
+  for (const [body, code] of [
+    ['[Life.mounted (Search "Анна")]', 'FLICK-T003'],
+    ['\n    let _ = Ref.make 0\n    [Life.mounted (Select 1)]', 'FLICK-E001'],
+  ]) {
+    const declaration = 'let subscriptions _ = ' + body;
+    const source = server
+      .replace('import Ui.Core', 'import Ref\nimport Ui.Core\nimport Ui.Life as Life')
+      .replace('  let expose', '  ' + declaration + '\n\n  let expose');
+    await put('Server', source);
+    await assert.rejects(flick('check', '--diagnostics', 'json'), failure => {
+      const diags = failure.stderr.trim().split('\n').map(line => JSON.parse(line));
+      const issue = diags.find(d => d.code === code && d.path === 'src/Orders/Server.fl');
+      assert.ok(issue, failure.stderr);
+      const start = Buffer.byteLength(source.slice(0, source.indexOf(declaration)));
+      assert.ok(issue.range.start >= start && issue.range.end <= start + Buffer.byteLength(declaration),
+        failure.stderr);
+      return true;
+    });
+  }
 });
 
 test('expose is pure and must return the closed public record', async t => {
