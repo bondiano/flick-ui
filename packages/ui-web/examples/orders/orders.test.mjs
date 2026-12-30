@@ -134,7 +134,8 @@ test('a later search supersedes a blocked read without freezing the field', { ti
   await started.promise;
   await input.fill('Илья');
   await input.press('Enter');
-  await rows.getByText(/Илья/).waitFor();
+  // The unfiltered table already contains Илья. Wait for the new result.
+  await page.locator('tbody tr:only-child').getByText(/Илья/).waitFor();
   held.resolve();
   await finished.promise;
   const search = page.locator('#trace li').filter({ has: page.getByText('Search', { exact: true }) });
