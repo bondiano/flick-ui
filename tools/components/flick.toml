@@ -1,0 +1,30 @@
+schema-version = 1
+
+[package]
+name = "ui-syntax-plugin"
+version = "0.1.0"
+flick = ">=0.5, <0.6"
+
+[project]
+kind = "lib"
+
+[dependencies]
+std = "0.5.0"
+plugin-sdk = { git = "https://github.com/bondiano/flick-lang", tag = "std-v0.5.0", subdir = "packages/plugin-sdk" }
+
+[build]
+environment = "wasm/component"
+
+[target.wasm]
+world = "plugin"
+
+[lint]
+short-functions = "require"
+no-let-assert = true
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4
+
+[lint.max-params-by-function]
+"Syntax.Entry.derive" = 5

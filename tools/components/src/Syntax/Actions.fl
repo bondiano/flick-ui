@@ -1,0 +1,206 @@
+/// Parse a transition without running it. All writes, outputs and commands in
+/// a batch read the same incoming model and preserve their source order.
+module Syntax.Actions exposing (Env, lower)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Read as R exposing (Word)
+
+type alias Env = {
+  block : B.Block
+  fields : List (String, String)
+  props : List (String, String)
+  refs : List (String, B.Span)
+  output : Option String
+  argument : Option Word
+}
+type alias Parsed a = Result B.Diagnostic (a, List Word)
+type alias Changes = { fields : List (String, Code); commands : List Code }
+
+has : String -> List (String, a) -> Bool
+let has label = List.any (fun (key, _) -> key == label)
+
+parsed : B.Span -> Result B.Diagnostic Code
+let parsed at =
+  match B.compiler_parse_expr at.start at.end with
+  | Err err -> Err err
+  | Ok h when h.span.start == at.start && h.span.end == at.end -> Ok (A.hole at h.span)
+  | Ok _ -> Err (S.error "Expected one Flick expression" at)
+
+reference : Env -> String -> Word -> B.Span -> Result B.Diagnostic Code
+let reference env base label at =
+  let fields = if base == "props" then env.props else env.fields
+  if has label.text fields then
+    Ok (A.get at (A.name at base) label.text)
+  else
+    let value = S.text_of env.block at
+    Err (S.error ("Unsupported value " ++ value ++ ". Use let update for Flick expressions") at)
+
+simple : Env -> Word -> Result B.Diagnostic Code
+let simple env token =
+  let at = token.span
+  let word = token.text
+  match token.kind_ with
+  | _ when Option.map .text env.argument == Some word -> parsed at
+  | B.TokenKindString when not (String.contains "\\{" word) ->
+    S.string_value word
+    |> Option.map (A.text at)
+    |> Result.from_option (S.error "Expected a string literal" at)
+  | B.TokenKindNumber ->
+    if R.integer word == None then Err (S.error "Expected an integer literal" at) else parsed at
+  | _ when word == "true" || word == "false" -> Ok (A.bool at (word == "true"))
+  | _ -> reference env "model" token at
+
+value : Env -> List Word -> Parsed Code
+let value env = fun
+  | [base, dot, label, ...rest] when base.text == "props" && dot.text == "." ->
+    reference env "props" label (R.span [base, label]) |> Result.map (_, rest)
+  | [minus, digits, ...rest] when minus.text == "-" ->
+    let at = R.span [minus, digits]
+    if R.integer digits.text == None then
+      Err (S.error "Expected an integer literal" at)
+    else
+      parsed at |> Result.map (_, rest)
+  | [token, ...rest] -> simple env token |> Result.map (_, rest)
+  | [] -> Err (S.error "Expected an action or value" (S.whole env.block))
+
+/// Authored predicates retain the payload pattern's scope. A property with
+/// the same name as that pattern is still a generated projection.
+uses : String -> String -> List Word -> Bool
+let rec uses arg previous = fun
+  | [] -> false
+  | [token, ...rest] -> (token.text == arg && previous != ".") || uses arg token.text rest
+
+condition : Env -> List Word -> Parsed (Code, Bool)
+let condition env words =
+  let (predicate, rest) = List.span (_.text != "then") words
+  match (rest, env.argument, predicate) with
+  | ([], _, _) -> Err (S.error "Expected then after predicate" (R.span words))
+  | ([_, ...after], Some arg, _) when uses arg.text "" predicate ->
+    parsed (R.span predicate) |> Result.map (fun code -> ((code, false), after))
+  | ([_, ...after], _, _) ->
+    let negate = R.word 0 predicate == "not"
+    let terms = if negate then List.drop 1 predicate else predicate
+    match value env terms with
+    | Err err -> Err err
+    | Ok (code, []) -> Ok ((code, negate), after)
+    | Ok (_, [extra, ..._]) -> Err (S.error "Expected then in action" extra.span)
+
+separator : List Word -> Result B.Diagnostic (List Word)
+let separator = fun
+  | [semi, ...rest] when semi.text == ";" -> Ok rest
+  | [next, ..._] when next.text != "}" && next.indent == -1 ->
+    Err (S.error "Separate fields with a semicolon or newline" next.span)
+  | rest -> Ok rest
+
+writes : Env -> Changes -> List Word -> Parsed Changes
+let rec writes env changes = fun
+  | [end, ...rest] when end.text == "}" -> Ok (changes, rest)
+  | [key, eq, ...rest] when eq.text == "=" ->
+    if not (has key.text env.fields) then
+      Err (S.error ("Unknown state field " ++ key.text) key.span)
+    else if has key.text changes.fields then
+      Err (S.error ("Multiple writes to " ++ key.text ++ " in one transition") key.span)
+    else
+      match value env rest with
+      | Err e -> Err e
+      | Ok (code, after) ->
+        let fields = [(key.text, code)] ++ changes.fields
+        separator after |> Result.bind (writes env { ...changes; fields })
+  | tokens -> Err (S.error "Expected field = value or } in action" (R.span tokens))
+
+emit : Env -> Word -> List Word -> Parsed Code
+let emit env tag rest =
+  if env.output != Some tag.text then
+    Err (S.error ("Undeclared output " ++ tag.text) tag.span)
+  else
+    match value env rest with
+    | Err e -> Err e
+    | Ok (payload, [end, ...after]) when end.text == ")" ->
+      Ok (A.call tag.span tag.text [payload], after)
+    | Ok (_, extra) -> Err (S.error "Expected ) in action" (R.span extra))
+
+command : Word -> Code -> Changes -> Changes
+let command op message changes =
+  let name = if op.text == "emit" then "Ui.Component.Emit" else "Ui.Component.Run"
+  { ...changes; commands = [A.call op.span name [message]] ++ changes.commands }
+
+focus : Env -> Word -> Result B.Diagnostic Code
+let focus env target =
+  if has target.text env.refs then
+    Ok (A.call target.span "Focus" [A.text target.span target.text])
+  else
+    Err (S.error ("Unknown focus target " ++ target.text) target.span)
+
+action : Env -> Changes -> List Word -> Parsed Changes
+let action env changes = fun
+  | [op, brace, ...rest] when [op.text, brace.text] == ["set", "{"] -> writes env changes rest
+  | [op, open_, tag, ...rest] when op.text == "emit" && open_.text == "(" ->
+    emit env tag rest |> Result.map (fun (msg, after) -> (command op msg changes, after))
+  | [op, l, tag, target, r, ...rest] when op.text == "run"
+    && [l.text, tag.text, r.text] == ["(", "Focus", ")"] ->
+    focus env target |> Result.map (fun msg -> (command op msg changes, rest))
+  | [token, ..._] ->
+    Err
+      (S.error
+        "Expected set, emit or run (Focus Ref). Use let update for other transitions"
+        token.span)
+  | [] -> Err (S.error "Expected an action or value" (S.whole env.block))
+
+batch : Env -> Changes -> List Word -> Parsed Changes
+let rec batch env changes words =
+  match action env changes words with
+  | Err e -> Err e
+  | Ok (next, [end, ...rest]) when end.text == "]" -> Ok (next, rest)
+  | Ok (next, [comma, end, ...rest]) when comma.text == "," && end.text == "]" -> Ok (next, rest)
+  | Ok (next, [comma, ...rest]) when comma.text == "," -> batch env next rest
+  | Ok (_, rest) -> Err (S.error "Expected , or ] in batch" (R.span rest))
+
+commit : B.Span -> (Changes, List Word) -> (Code, List Word)
+let commit at (changes, rest) =
+  let model = A.name at "model"
+  let next =
+    if List.is_empty changes.fields then model else A.spread at model (List.reverse changes.fields)
+  let code =
+    match changes.commands with
+    | [] -> A.call at "Ui.Core.stay" [next]
+    | [cmd] -> A.call at "Ui.Core.with_cmd" [next, cmd]
+    | cmds -> A.call at "Ui.Core.with_cmds" [next, A.items at (List.reverse cmds)]
+  (code, rest)
+
+change : Env -> List Word -> Parsed Code
+let change env words =
+  let empty = { fields = []; commands = [] }
+  match words with
+  | [op, ...rest] when op.text == "stay" -> Ok (commit op.span (empty, rest))
+  | [op, l, ...rest] when op.text == "batch" && l.text == "[" ->
+    batch env empty rest |> Result.map (commit op.span)
+  | _ -> action env empty words |> Result.map (commit (R.span words))
+
+transition : Env -> Int -> List Word -> Parsed Code
+let rec transition env depth words =
+  match words with
+  | [op, ..._] when depth >= 64 -> Err (S.error "Action nesting is too deep" op.span)
+  | [op, ...rest] when op.text == "if" ->
+    let parse = transition env (depth + 1)
+    match condition env rest with
+    | Err e -> Err e
+    | Ok ((test, negate), body) ->
+      match parse body with
+      | Err e -> Err e
+      | Ok (yes, [sep, ...other]) when sep.text == "else" ->
+        branch : (Code, List Word) -> (Code, List Word)
+        let branch (no, after) =
+          let code = if negate then A.branch op.span test no yes else A.branch op.span test yes no
+          (code, after)
+        parse other |> Result.map branch
+      | Ok (_, extra) -> Err (S.error "Expected else in action" (R.span extra))
+  | _ -> change env words
+
+lower : Env -> List Word -> Result B.Diagnostic Code
+let lower env words =
+  match transition env 0 words with
+  | Err e -> Err e
+  | Ok (result, []) -> Ok result
+  | Ok (_, [extra, ..._]) -> Err (S.error "Unexpected token after action" extra.span)

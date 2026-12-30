@@ -1,0 +1,268 @@
+/// A page closes over one typed server descriptor. Only the instance's
+/// public inputs and projected props can flow into a client placement.
+module Syntax.Page exposing (expand)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Read as R exposing (Word)
+
+type alias Parsed a = Result B.Diagnostic (a, List Word)
+type alias Placement = { side : Word; owner : Word; component : Word; brace : Word }
+type alias Layout = { owner : Word; margin : Int; placed : Bool; children : List Code }
+
+identifier : Word -> Bool
+let identifier token =
+  match token.kind_ with
+  | B.TokenKindIdent -> true
+  | _ -> false
+
+missing : B.Span -> Result B.Diagnostic a
+let missing at = Err (S.error "Incomplete page expression" at)
+
+expected : String -> Word -> Result B.Diagnostic a
+let expected word token = Err (S.error ("Expected " ++ word ++ " in page") token.span)
+
+unsupported : Word -> Result B.Diagnostic Code
+let unsupported token =
+  Err
+    (S.error
+      "Expected a literal or public server reference. A page cannot capture a service or expression"
+      token.span)
+
+literal : Word -> Result B.Diagnostic Code
+let literal token =
+  match token.kind_ with
+  | B.TokenKindString when not (String.contains "\\{" token.text) ->
+    S.string_value token.text
+    |> Option.map (A.text token.span)
+    |> Result.from_option (S.error "Expected a string literal" token.span)
+  | B.TokenKindNumber ->
+    match R.natural token.text with
+    | Some n when n >= 0 -> Ok (A.number token.span n)
+    | _ -> Err (S.error "Expected a nonnegative Int" token.span)
+  | _ when token.text == "true" || token.text == "false" ->
+    Ok (A.bool token.span (token.text == "true"))
+  | _ -> unsupported token
+
+single : Code -> List Word -> Parsed Code
+let single path tokens =
+  match tokens with
+  | [dot, ..._] when dot.text == "." ->
+    Err (S.error "Expected a single public input or prop" dot.span)
+  | _ -> Ok (path, tokens)
+
+prop : Word -> Code -> List Word -> Parsed Code
+let prop member path tokens =
+  match tokens with
+  | [dot, ..._] when dot.text != "." -> expected "." dot
+  | [_, field, ...rest] when identifier field -> single (A.get field.span path field.text) rest
+  | [_, field, ..._] -> Err (S.error "Expected a public prop name" field.span)
+  | _ -> missing member.span
+
+access : Bool -> Word -> Word -> List Word -> Parsed Code
+let access event base member rest =
+  let path = A.get member.span (A.name base.span base.text) member.text
+  if not (identifier member) || List.contains member.text ["model", "key"] then
+    Err
+      (S.error "Only public inputs and props are accessible across the server boundary" member.span)
+  else if event && member.text == "props" then
+    Err (S.error "An on_* event requires a public input port, not props" member.span)
+  else if event then
+    single path rest
+  else if member.text != "props" then
+    Err (S.error "Read public data through the server's props" member.span)
+  else
+    prop member path rest
+
+reference : Word -> Bool -> Word -> List Word -> Parsed Code
+let reference owner event base tokens =
+  if base.text != owner.text then
+    let message =
+      "Expected the public server instance "
+        ++ owner.text
+        ++ ". Client props cannot capture services"
+    Err (S.error message base.span)
+  else
+    match tokens with
+    | [dot, ..._] when dot.text != "." -> expected "." dot
+    | [_, member, ...rest] -> access event base member rest
+    | _ -> missing base.span
+
+valid_key : Word -> Bool
+let valid_key token =
+  match token.kind_ with
+  | B.TokenKindString ->
+    Option.exists (fun text -> String.trim text != "") (S.string_value token.text)
+  | _ -> false
+
+value : Placement -> Word -> Word -> List Word -> Parsed Code
+let value place label token rest =
+  let event = String.starts_with "on_" label.text
+  if place.side.text == "client" && (event || R.word 0 rest == ".") then
+    reference place.owner event token rest
+  else if place.side.text == "server" && label.text == "key" && not (valid_key token) then
+    Err (S.error "A server key must be a nonempty string literal" token.span)
+  else
+    Result.map (_, rest) (literal token)
+
+separator : List Word -> Result B.Diagnostic (List Word)
+let separator tokens =
+  match tokens with
+  | [t, ...rest] when t.text == ";" -> Ok rest
+  | [t, ..._] when t.text != "}" && t.indent == -1 ->
+    Err (S.error "Separate props with a newline or semicolon" t.span)
+  | _ -> Ok tokens
+
+finish : Placement -> List (String, Code) -> List Word -> Parsed Code
+let finish place fields tokens =
+  match tokens with
+  | _ when place.side.text == "server" && not (List.any (fun (k, _) -> k == "key") fields) ->
+    Err (S.error "A server placement requires a stable key" place.component.span)
+  | [last, ...rest] when last.text == ")" ->
+    let origin = { start = place.side.span.start; end = last.span.end }
+    let fn = A.name place.component.span (place.component.text ++ "." ++ place.side.text)
+    let props = A.record place.brace.span (List.reverse fields)
+    Ok (A.apply origin fn [props], rest)
+  | [last, ..._] -> expected ")" last
+  | [] -> missing place.brace.span
+
+field : Placement -> List (String, Code) -> List Word -> Parsed (String, Code)
+let field place seen tokens =
+  match tokens with
+  | [label, ..._] when label.text == "bind" ->
+    Err (S.error "bind requires local component state. Pass a public prop instead" label.span)
+  | [label, ..._] when not (identifier label) || List.any (fun (k, _) -> k == label.text) seen ->
+    Err (S.error "Expected a unique prop name" label.span)
+  | [_, eq, ..._] when eq.text != "=" -> expected "=" eq
+  | [label, _, token, ...rest] ->
+    match value place label token rest with
+    | Err d -> Err d
+    | Ok (expr, more) -> Result.map ((label.text, expr), _) (separator more)
+  | _ -> missing place.brace.span
+
+fields : Placement -> List (String, Code) -> List Word -> Parsed Code
+let rec fields place seen tokens =
+  match tokens with
+  | [label, ...rest] when label.text == "}" -> finish place seen rest
+  | _ ->
+    match field place seen tokens with
+    | Err d -> Err d
+    | Ok (next, more) -> fields place ([next] ++ seen) more
+
+placement : Word -> Word -> List Word -> Parsed Code
+let placement owner side tokens =
+  match tokens with
+  | [open_, ..._] when open_.text != "(" -> expected "(" open_
+  | [_, component, brace, ...rest] ->
+    match component.kind_ with
+    | B.TokenKindCon when brace.text == "{" -> fields { side; owner; component; brace } [] rest
+    | B.TokenKindCon -> expected "{" brace
+    | _ -> Err (S.error "Expected a component module or import alias" component.span)
+  | _ -> missing side.span
+
+child : Layout -> Word -> List Word -> Parsed Code
+let child layout item rest =
+  match item.text with
+  | "client" -> placement layout.owner item rest
+  | "heading" ->
+    match rest with
+    | [] -> missing item.span
+    | [title, ...more] ->
+      match title.kind_ with
+      | B.TokenKindString ->
+        literal title |> Result.map (A.call item.span "Ui.Page.heading" [_], more)
+      | _ -> Err (S.error "Expected a heading string" title.span)
+  | name when name == layout.owner.text ->
+    if layout.placed then
+      Err (S.error "Duplicate server slot" item.span)
+    else
+      let key = A.get item.span (A.name item.span name) "key"
+      Ok (A.call item.span "Ui.Page.slot" [key], rest)
+  | _ -> Err (S.error ("Expected heading, client or server slot " ++ layout.owner.text) item.span)
+
+children : Layout -> List Word -> Result B.Diagnostic (List Code)
+let rec children layout tokens =
+  match tokens with
+  | [] when layout.placed -> Ok (List.reverse layout.children)
+  | [] -> Err (S.error "Place the server instance exactly once in the stack" layout.owner.span)
+  | [item, ..._] when item.indent < 0 ->
+    Err (S.error "Start each page item on a new line with spaces" item.span)
+  | [item, ..._] when item.indent != layout.margin ->
+    Err (S.error "Align stack children on separate lines using spaces" item.span)
+  | [item, ...rest] ->
+    match child layout item rest with
+    | Err d -> Err d
+    | Ok (expr, more) ->
+      children
+        {
+          ...layout
+          placed = layout.placed || item.text == layout.owner.text
+          children = [expr] ++ layout.children
+        }
+        more
+
+read_gap : Word -> List Word -> Parsed Code
+let read_gap open_ rest =
+  match rest with
+  | [label, ..._] when label.text != "gap" -> expected "gap" label
+  | [_, eq, ..._] when eq.text != "=" -> expected "=" eq
+  | [_, _, n, close, ...more] ->
+    match n.kind_ with
+    | B.TokenKindNumber when close.text == "}" -> Result.map (_, more) (literal n)
+    | B.TokenKindNumber -> expected "}" close
+    | _ -> Err (S.error "Expected a nonnegative gap" n.span)
+  | _ -> missing open_.span
+
+gap : Word -> List Word -> Parsed Code
+let gap stack tokens =
+  match tokens with
+  | [open_, ...rest] when open_.text == "{" -> read_gap open_ rest
+  | _ -> Ok (A.number stack.span 0, tokens)
+
+layout : Word -> List Word -> Result B.Diagnostic Code
+let layout owner tokens =
+  match tokens with
+  | [] -> missing owner.span
+  | [stack, ..._] when stack.text != "stack" -> expected "stack" stack
+  | [stack, ..._] when stack.indent < 0 ->
+    Err (S.error "Start each page item on a new line with spaces" stack.span)
+  | [stack, ...rest] ->
+    match gap stack rest with
+    | Err d -> Err d
+    | Ok (space, more) ->
+      let indent = Option.with_default 0 (Option.map .indent (List.head more))
+      let margin = Int.max (stack.indent + 1) indent
+      children { owner; margin; placed = false; children = [] } more
+      |> Result.map (fun items ->
+        A.call stack.span "Ui.Page.stack" [space, A.items stack.span items]
+      )
+
+compose : B.Span -> Word -> (Code, List Word) -> Result B.Diagnostic B.Arena
+let compose at owner (server, rest) =
+  match layout owner rest with
+  | Err d -> Err d
+  | Ok body ->
+    let render = A.lambda owner.span [A.var owner.span owner.text] body
+    Ok (A.finish_expr (A.call at "Ui.Page.compose" [server, render]))
+
+invalid_owner : Word -> Bool
+let invalid_owner owner =
+  not (identifier owner) || List.contains owner.text ["client", "server", "stack", "heading", "_"]
+
+page : B.Span -> List Word -> Result B.Diagnostic B.Arena
+let page at tokens =
+  match tokens with
+  | [head, ..._] when head.text != "let" -> expected "let" head
+  | [_, owner, ..._] when invalid_owner owner ->
+    Err (S.error "Name the server instance with a local identifier" owner.span)
+  | [_, _, eq, ..._] when eq.text != "=" -> expected "=" eq
+  | [_, _, _, side, ..._] when side.text != "server" -> expected "server" side
+  | [_, owner, _, side, ...rest] -> placement owner side rest |> Result.bind (compose at owner)
+  | _ -> missing at
+
+expand : B.Block -> Result B.Diagnostic B.Arena
+let expand block =
+  let at = S.whole block
+  let (args, body) = R.split block
+  if List.is_empty args then page at body else Err (S.error "Expected ui { ... }" at)

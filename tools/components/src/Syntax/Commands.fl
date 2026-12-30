@@ -1,0 +1,111 @@
+/// Requests are data. Only the generated perform function calls Handlers.
+module Syntax.Commands exposing (expand)
+
+import Plugin.Bindings as B
+import Plugin.Quote as Q
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.CommandRead as Read exposing (Item, Group, Variant)
+import Syntax.Read exposing (Word)
+
+named : Word -> Code
+let named word = A.ty word.span word.text
+
+variant : Variant -> (String, List Code)
+let variant row = (row.tag.text, [named row.payload])
+
+request : Item -> (String, List Code)
+let request item = (item.command.tag.text, [named item.command.input])
+
+helpers : Item -> List Code
+let helpers { command; run } =
+  let helper = run.helper.text
+  let complete = "complete_" ++ helper
+  let input = A.arrow run.helper.span (named command.input) (A.ty command.tag.span "Cmd")
+  let output = A.arrow run.span (named command.output) (A.ty run.result.span "Msg")
+  [
+    A.signature run.helper.span helper input,
+    A.binding run.helper.span helper [] (A.name command.tag.span command.tag.text),
+    A.signature run.span complete output,
+    A.binding run.span complete [] (A.name run.result.span run.result.text),
+  ]
+
+sites : Item -> List (String, B.Span, Option B.Span, String)
+let sites { command; run } =
+  let suffix = Option.with_default "" (Option.map (fun n -> " " ++ Int.to_string n) command.limit)
+  [
+    (command.tag.text, command.tag.span, Some run.span, command.policy.text ++ suffix),
+    (run.result.text, run.result.span, None, ""),
+  ]
+
+policy : Item -> (Code, Code)
+let policy item =
+  let cmd = item.command
+  let at = cmd.policy.span
+  let name = "Ui.Core." ++ cmd.policy.text
+  let admission =
+    match cmd.limit with
+    | Some n -> A.call at name [A.number at n]
+    | None -> A.name at name
+  let tag = cmd.tag
+  let pattern = A.con tag.span tag.text [A.pat tag.span B.PatWildcard]
+  (pattern, A.tuple tag.span [A.text tag.span tag.text, admission])
+
+perform : Item -> (Code, Code)
+let perform { command; run } =
+  let tag = command.tag
+  let pattern = A.con tag.span tag.text [A.var tag.span "argument"]
+  let response = A.call run.span ("Handlers." ++ run.helper.text) [A.name run.span "argument"]
+  (pattern, A.call run.span ("complete_" ++ run.helper.text) [response])
+
+operation : (List B.Operation, Q.Builder) -> Item -> (List B.Operation, Q.Builder)
+let operation (rev, builder) { command; run } =
+  let signature = A.arrow command.tag.span (named command.input) (named command.output)
+  let (ty, after) = signature builder
+  ([{ name = run.helper.text; ty; modifier = None }] ++ rev, after)
+
+handlers_service : B.Span -> List Item -> Code
+let handlers_service at items builder =
+  let (rev, after) = List.fold_left operation ([], builder) items
+  let operations = List.reverse rev
+  Q.decl at (B.DeclService { name = "Handlers"; params = []; operations; effect = false }) after
+
+policy_type : B.Span -> Code
+let policy_type at =
+  let pair = fun builder ->
+    let (ids, after) = A.many [A.ty at "String", A.ty at "Ui.Core.Policy"] builder
+    Q.ty at (B.TyTuple ids) after
+  A.arrow at (A.ty at "Cmd") pair
+
+perform_type : B.Span -> Code
+let perform_type at builder =
+  let (input, a) = A.ty at "Cmd" builder
+  let (output, b) = A.ty at "Msg" a
+  let (handlers, c) = A.ty at "Handlers" b
+  let (row, d) = Q.ty at (B.TyRow { items = [handlers]; tail = None }) c
+  Q.ty at (B.TyFunction { input; output; services = Some row; errors = None }) d
+
+dispatch : B.Span -> String -> List (Code, Code) -> Code
+let dispatch at name arms =
+  let body = A.cases at (A.name at "request") arms
+  A.binding at name [A.var at "request"] body
+
+generate : B.Block -> Group -> B.Arena
+let generate block { items; results } =
+  let at = S.whole block
+  let types = [
+    A.adt at "Cmd" (List.map request items) ["Eq", "Show"],
+    A.adt at "Msg" (List.map variant results) ["Eq", "Show"],
+  ]
+  let handlers = [
+    handlers_service at items,
+    A.signature at "policy" (policy_type at),
+    dispatch at "policy" (List.map policy items),
+    A.signature at "perform" (perform_type at),
+    dispatch at "perform" (List.map perform items),
+    A.locations block (List.flat_map sites items),
+  ]
+  A.finish at (types ++ List.flat_map helpers items ++ handlers)
+
+expand : B.Block -> Result B.Diagnostic B.Arena
+let expand block = Result.map (generate block) (Read.parse block)

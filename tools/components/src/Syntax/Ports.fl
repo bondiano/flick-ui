@@ -1,0 +1,60 @@
+/// A browser can construct an Input and read Props. Its descriptor never
+/// imports the private program, even when both modules target JavaScript.
+module Syntax.Ports exposing (expand, declarations, options)
+
+import Bytes
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.ComponentRead as C
+import Syntax.Read as R
+import Syntax.Schema as SchemaCode
+import Syntax.ServerRead as Server exposing (Surface)
+
+options : B.Span -> Surface -> List (String, Code)
+let options at api = List.map (fun (key, ty) -> (key, A.ty at ty)) api.config
+
+aliases : B.Span -> Surface -> List Code
+let aliases at api =
+  let ty = A.ty at
+  let key = ("key", ty "String")
+  let port (tag, payload) = (R.snake tag, A.arrow at (ty payload) (ty "Input"))
+  let fields = [key, ("props", ty "Props")] ++ List.map port api.inputs
+  let config = A.fields at ([key] ++ options at api)
+  [
+    A.alias at "Config" config,
+    A.alias at "Ports" (A.fields at fields),
+  ]
+
+descriptor : B.Span -> Surface -> List Code
+let descriptor at api =
+  let key = A.get at (A.name at "config") "key"
+  port : (String, String) -> (String, Code)
+  let port (tag, _) = (R.snake tag, A.name at tag)
+  let fields = [("key", key), ("props", A.name at "props")] ++ List.map port api.inputs
+  let connect = A.lambda at [A.var at "props"] (A.record at fields)
+  let value = A.record at [("key", key), ("config", A.name at "config"), ("connect", connect)]
+  let config = A.ty at "Config"
+  let result = A.type_app at "Ui.Page.Server" [config, A.ty at "Props", A.ty at "Ports"]
+  [
+    A.signature at "server" (A.arrow at config result),
+    A.binding at "server" [A.var at "config"] value,
+  ]
+
+declarations : B.Span -> Surface -> List Code
+let declarations at api =
+  let variants = List.map (fun (tag, ty) -> (tag, [A.ty at ty])) api.inputs
+  let schema = List.map (fun (tag, ty) -> (tag, [ty])) api.inputs
+  [A.adt at "Input" variants ["Eq", "Show"]]
+    ++ SchemaCode.adt at "Input" schema
+    ++ aliases at api
+    ++ descriptor at api
+
+expand : B.Block -> Bytes.Bytes -> Result B.Diagnostic B.Arena
+let expand block bytes =
+  match R.words block with
+  | [name] when C.named name && name.span.start < block.body ->
+    Server.lookup bytes name
+    |> Result.map (declarations name.span)
+    |> Result.map (A.finish (S.whole block))
+  | _ -> Err (S.error "Expected ports ComponentName {}" (S.whole block))

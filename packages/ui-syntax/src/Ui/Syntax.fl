@@ -1,0 +1,2 @@
+/// Import this module to opt into UI declarations in a Flick module.
+module Ui.Syntax exposing ()

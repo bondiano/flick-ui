@@ -1,0 +1,183 @@
+/// Lower validated view elements to the same portable Ui.Node operations
+/// available to an ordinary Flick view. Keep field-level source locations.
+module Syntax.View.Emit exposing (Env, emit, text, changed)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Read as R exposing (Word)
+import Syntax.View.Parse exposing (Element, Props, get)
+
+type alias Env = { fields : List (String, String); in_form : Bool; depth : Int }
+type alias Attributes = (List Code, List Code)
+
+field : Env -> String -> Option String
+let field env name =
+  List.find (fun (key, _) -> key == name) env.fields |> Option.map (fun (_, ty) -> ty)
+
+lower : String -> Bool
+let lower c = c >= "a" && c <= "z"
+
+digit : String -> Bool
+let digit c = c >= "0" && c <= "9"
+
+prop_name : String -> Bool
+let prop_name label =
+  let valid c = lower c || digit c || c == "_" || (c >= "A" && c <= "Z")
+  lower (String.slice 0 1 label) && List.all valid (String.chars label)
+
+access : Env -> String -> Word -> Result B.Diagnostic Code
+let access env ty token =
+  let at = token.span
+  read : String -> String -> Result B.Diagnostic Code
+  let read base label = Ok (A.get at (A.name at base) label)
+  match String.split "." token.text with
+  | ["props", label] when prop_name label -> read "props" label
+  | [key] | ["model", key] when field env key == Some ty -> read "model" key
+  | _ -> Err (S.error ("Expected a " ++ ty ++ " value, got " ++ token.text) at)
+
+read : Env -> String -> Word -> Result B.Diagnostic Code
+let read env ty token =
+  let at = token.span
+  match (ty, token.kind_) with
+  | ("String", B.TokenKindString) when String.contains "\\{" token.text ->
+    Err (S.error "Use a field instead of string interpolation in a view" at)
+  | ("String", B.TokenKindString) ->
+    S.string_value token.text
+    |> Option.map (A.text at)
+    |> Result.from_option (S.error "Expected a string literal" at)
+  | ("Bool", _) when token.text == "true" || token.text == "false" ->
+    Ok (A.bool at (token.text == "true"))
+  | _ -> access env ty token
+
+text : Env -> Word -> Result B.Diagnostic Code
+let text env token = read env "String" token |> Result.map (A.call token.span "Ui.Node.text" [_])
+
+constructor : Word -> Result B.Diagnostic String
+let constructor token =
+  match token.kind_ with
+  | B.TokenKindCon when not (String.contains "." token.text) -> Ok token.text
+  | _ -> Err (S.error "Expected an uppercase constructor name" token.span)
+
+event : String -> Word -> Result B.Diagnostic Code
+let event handler token =
+  constructor token |> Result.map (fun name -> A.call token.span handler [A.name token.span name])
+
+attr : B.Span -> String -> Code -> Code
+let attr at key value = A.record at [("name", A.text at key), ("value", value)]
+
+literal : B.Span -> String -> String -> Code
+let literal at key value = attr at key (A.text at value)
+
+optional : (Word -> Result B.Diagnostic Code) -> Option Word -> Result B.Diagnostic (List Code)
+let optional make = fun
+  | None -> Ok []
+  | Some token -> Result.map ([_]) (make token)
+
+string_attr : Env -> Props -> String -> Result B.Diagnostic (List Code)
+let string_attr env props key =
+  let name = if key == "label" then "aria-label" else key
+  let make token = read env "String" token |> Result.map (attr token.span name)
+  optional make (get key props)
+
+reference : Word -> Result B.Diagnostic Code
+let reference token = Result.map (literal token.span "id") (constructor token)
+
+changed : String -> String
+let changed name = R.capitalize name ++ "Changed"
+
+bound : Env -> Props -> Word -> Result B.Diagnostic Attributes
+let bound env props token =
+  let at = token.span
+  let name = token.text
+  if Option.is_some (get "on_input" props) || Option.is_some (get "value" props) then
+    Err (S.error "Replace bind with value and on_input to handle edits explicitly" at)
+  else
+    match field env name with
+    | None -> Err (S.error ("bind needs a local state field, got " ++ name) at)
+    | Some "String" ->
+      let value = attr at "value" (A.get at (A.name at "model") name)
+      let handler = A.call at "Ui.Node.on_input" [A.name at (changed name)]
+      Ok ([value], [handler])
+    | Some _ -> Err (S.error ("input requires a String field for bind, got " ++ name) at)
+
+editor : Env -> Props -> Result B.Diagnostic Attributes
+let editor env props =
+  match get "bind" props with
+  | Some token -> bound env props token
+  | None ->
+    match string_attr env props "value" with
+    | Err reason -> Err reason
+    | Ok value ->
+      optional (event "Ui.Node.on_input") (get "on_input" props) |> Result.map (value, _)
+
+input : Env -> Props -> Result B.Diagnostic Attributes
+let input env props =
+  let id = optional reference (get "ref" props)
+  let extra = R.all (List.map (string_attr env props) ["placeholder", "maxlength"])
+  match (id, editor env props, extra) with
+  | (Ok refs, Ok (values, events), Ok attrs) -> Ok (refs ++ values ++ List.concat attrs, events)
+  | (Err e, _, _) | (_, Err e, _) | (_, _, Err e) -> Err e
+
+button : Env -> Element -> Result B.Diagnostic Attributes
+let button env el =
+  let at = el.tag.span
+  let click = get "on_click" el.props
+  match (get "type" el.props, click) with
+  | (Some ty, _) when ty.text == "Submit" && not env.in_form ->
+    Err (S.error "A Submit button requires a form" at)
+  | (Some ty, Some token) when ty.text == "Submit" ->
+    Err (S.error "Use only form on_submit for Submit" token.span)
+  | (Some ty, None) when ty.text == "Submit" -> Ok ([literal at "type" "submit"], [])
+  | (Some ty, _) when ty.text != "Button" ->
+    Err (S.error "Use type = Submit or type = Button" ty.span)
+  | _ -> optional (event "Ui.Node.on_click") click |> Result.map ([literal at "type" "button"], _)
+
+form : Env -> Element -> Result B.Diagnostic Attributes
+let form env el =
+  match get "on_submit" el.props with
+  | _ when env.in_form -> Err (S.error "A form cannot contain another form" el.tag.span)
+  | None -> Err (S.error "A form requires on_submit" el.tag.span)
+  | Some token -> Result.map ([], [_]) (event "Ui.Node.on_submit" token)
+
+disabled : Env -> Element -> List Code -> Result B.Diagnostic Code
+let disabled env el attrs =
+  let properties = A.items el.tag.span attrs
+  match get "disabled" el.props with
+  | None -> Ok properties
+  | Some token ->
+    let at = token.span
+    let extra test =
+      let yes = A.items at [literal at "disabled" ""]
+      A.concat at [properties, A.branch at test yes (A.items at [])]
+    Result.map extra (read env "Bool" token)
+
+element : Env -> Element -> List Code -> (Code, Attributes) -> Result B.Diagnostic Code
+let element env el children (tag, (attrs, events)) =
+  let at = el.tag.span
+  let make properties =
+    A.call at "Ui.Node.element" [tag, properties, A.items at events, A.items at children]
+  match string_attr env el.props "label" with
+  | Err e -> Err e
+  | Ok label -> Result.map make (disabled env el (label ++ attrs))
+
+layout : Env -> Element -> List Code -> Result B.Diagnostic Code
+let layout env el children =
+  let at = el.tag.span
+  match get "gap" el.props with
+  | None -> Ok (A.call at ("Ui.Node." ++ el.tag.text) [A.items at children])
+  | Some gap when List.all digit (String.chars gap.text) ->
+    let tag = if el.tag.text == "row" then "Ui.Node.Row" else "Ui.Node.Stack"
+    let data = literal gap.span "data-gap" gap.text
+    element env el children (A.name at tag, ([data], []))
+  | Some gap -> Err (S.error "Expected a nonnegative integer gap" gap.span)
+
+emit : Env -> Element -> List Code -> Result B.Diagnostic Code
+let emit env el children =
+  let at = el.tag.span
+  let make tag attrs = Result.bind (fun pair -> element env el children (tag, pair)) attrs
+  match el.tag.text with
+  | "input" -> make (A.name at "Ui.Node.Input") (input env el.props)
+  | "button" -> make (A.name at "Ui.Node.Button") (button env el)
+  | "form" -> make (A.call at "Ui.Node.Html" [A.text at "form"]) (form env el)
+  | _ -> layout env el children

@@ -1,0 +1,162 @@
+/// Read one component without re-tokenizing Flick expressions or literals.
+module Syntax.ComponentRead exposing (Parts, Field, parts, record, named, ident, types)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Read as R exposing (Word)
+
+type alias Parts = {
+  state : List Word
+  props : List Word
+  output : Option (Word, Word)
+  handlers : List (List Word)
+  messages : List Word
+  update : List Word
+  markup : List Word
+}
+
+type alias Field = { label : String; ty : String; at : B.Span; initial : Option Code }
+
+types : List Field -> List (String, String)
+let types fields = List.map (fun f -> (f.label, f.ty)) fields
+
+named : Word -> Bool
+let named word =
+  match word.kind_ with
+  | B.TokenKindCon -> true
+  | _ -> false
+
+ident : Word -> Bool
+let ident word =
+  match word.kind_ with
+  | B.TokenKindIdent -> true
+  | _ -> false
+
+empty : Parts
+let empty = {
+  state = []
+  props = []
+  output = None
+  handlers = []
+  messages = []
+  update = []
+  markup = []
+}
+
+invalid : Word -> Result B.Diagnostic Parts
+let invalid key = Err (S.error ("Invalid component member " ++ key.text) key.span)
+
+structured : Parts -> Word -> List Word -> Result B.Diagnostic Parts
+let structured p key row =
+  match List.map .text (List.take 4 row) with
+  | ["type", "Msg", "=", _] -> Ok { ...p; messages = List.drop 3 row }
+  | ["let", "update", ..._] -> Ok { ...p; update = row }
+  | ["view", "=", "ui", "{"] when R.word (List.length row - 1) row == "}" ->
+    Ok { ...p; markup = List.drop_right 1 (List.drop 4 row) }
+  | _ -> invalid key
+
+member : Parts -> Word -> List Word -> Result B.Diagnostic Parts
+let member p key row =
+  match (key.text, row) with
+  | ("props", _) -> Ok { ...p; props = row }
+  | ("state", _) -> Ok { ...p; state = row }
+  | ("output", [_, tag, ty]) when named tag && named ty -> Ok { ...p; output = Some (tag, ty) }
+  | ("on", _) -> Ok { ...p; handlers = p.handlers ++ [row] }
+  | _ -> structured p key row
+
+read : Parts -> List String -> List (List Word) -> Result B.Diagnostic Parts
+let rec read p seen = fun
+  | [[key, ...rest], ...rows] ->
+    if key.text != "on" && List.contains key.text seen then
+      Err (S.error ("Duplicate component member " ++ key.text) key.span)
+    else
+      match member p key ([key] ++ rest) with
+      | Err e -> Err e
+      | Ok next -> read next ([key.text] ++ seen) rows
+  | _ -> Ok p
+
+validate : B.Span -> Parts -> Result B.Diagnostic Parts
+let validate at p =
+  match p.update with
+  | [key, ..._] when not (List.is_empty p.handlers) ->
+    Err (S.error "Choose on handlers or let update, not both" key.span)
+  | _ when List.is_empty p.update != List.is_empty p.messages ->
+    Err (S.error "Declare type Msg with let update" at)
+  | _ when List.is_empty p.state || List.is_empty p.markup ->
+    Err (S.error "A component requires state and a non-empty view = ui { ... }" at)
+  | _ -> Ok p
+
+parts : B.Block -> List (List Word) -> Result B.Diagnostic Parts
+let parts block rows =
+  read empty [] rows
+  |> Result.bind (validate (S.whole block))
+
+literal : Word -> Result B.Diagnostic (String, Code)
+let literal token =
+  let invalid = S.error "Expected a String, Bool or Int literal for initial state" token.span
+  match token.kind_ with
+  | B.TokenKindString when not (String.contains "\\{" token.text) ->
+    match S.string_value token.text with
+    | Some value -> Ok ("String", A.text token.span value)
+    | None -> Err invalid
+  | B.TokenKindNumber ->
+    match R.integer token.text with
+    | Some n -> Ok ("Int", A.number token.span n)
+    | None -> Err (S.error "Expected an exact Int literal" token.span)
+  | _ when token.text == "true" || token.text == "false" ->
+    Ok ("Bool", A.bool token.span (token.text == "true"))
+  | _ -> Err invalid
+
+field : Bool -> Word -> Word -> Result B.Diagnostic Field
+let field state key token =
+  let label = key.text
+  let at = token.span
+  if state then
+    literal token |> Result.map (fun (ty, value) -> { label; at; ty; initial = Some value })
+  else if named token then
+    Ok { label; at; ty = token.text; initial = None }
+  else
+    Err (S.error "Expected a named prop type" at)
+
+signed : Bool -> Word -> List Word -> (Word, List Word)
+let signed state token after =
+  match after with
+  | [digits, ...rest] when state && token.text == "-" ->
+    match digits.kind_ with
+    | B.TokenKindNumber -> (
+      { ...digits; text = "-" ++ digits.text; span = R.span [token, digits] },
+      rest,
+    )
+    | _ -> (token, after)
+  | _ -> (token, after)
+
+separator : Word -> List Word -> Result B.Diagnostic (List Word)
+let separator token = fun
+  | [next, ...rest] when next.text == ";" -> Ok rest
+  | [next, ..._] when next.line == token.line ->
+    Err (S.error "Separate fields with a semicolon or a newline" next.span)
+  | rest -> Ok rest
+
+entries : Bool -> List Field -> List Word -> Result B.Diagnostic (List Field)
+let rec entries state fields = fun
+  | [] -> Ok (List.reverse fields)
+  | [key, sep, token, ...rest] when ident key && sep.text == (if state then "=" else ":") ->
+    let (value, after) = signed state token rest
+    match field state key value with
+    | Err e -> Err e
+    | Ok _ when List.any (_.label == key.text) fields ->
+      Err (S.error ("Duplicate field " ++ key.text) key.span)
+    | Ok item -> separator value after |> Result.bind (entries state ([item] ++ fields))
+  | [key, ..._] -> Err (S.error "Invalid field declaration" key.span)
+
+record : Bool -> List Word -> Result B.Diagnostic (List Field)
+let record state row =
+  match row with
+  | [] -> Ok []
+  | [_, open_, ...rest] when open_.text == "{" && R.word (List.length rest - 1) rest == "}" ->
+    if state && List.length rest == 1 then
+      Err (S.error "Declare at least one state field" (R.span row))
+    else
+      entries state [] (List.drop_right 1 rest)
+  | _ -> Err (S.error "Expected a record in braces" (R.span row))
