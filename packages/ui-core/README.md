@@ -34,9 +34,9 @@ attachment.
 
 [Ui.Live](src/Ui/Live.fl) keeps private Models behind a transport-independent
 registry. The [orders adapter](../ui-web/examples/orders/src/Orders/LiveServer.fl)
-shows one application. A `Spec` combines an ordinary `Core.Program` whose view
-returns a public projection with a public input mapping, mount messages and
-command policies. Describing a component allocates no session.
+shows one application. A `Spec` combines a `Core.Program` with a public input
+mapping, mount messages, subscriptions and command policies. Describing a
+component allocates no session.
 
 1. Create a registry with a fresh host epoch, a grace period in monotonic
    ticks and an instance limit per owner. The application authenticates each
@@ -45,12 +45,12 @@ command policies. Describing a component allocates no session.
 2. Mount a committed placement once. A structured path is unique per owner.
    The returned port identifies the generation and host epoch. Keep the port
    on the server or validate it against the current owner on every use.
-3. Present only the committed revision and projection of an attached peer.
-   Never serialize the entire commit. Its scheduler events belong to the
+3. Present only the public fields of an attached peer's committed projection
+   and its revision. Never serialize the entire commit. Its scheduler events belong to the
    host. Use the port and run ID together when interpreting those events and
    returning a mapped completion through `resolve`. A message batch commits
    once, while a snapshot does not replay inputs or start work.
-4. Deliver private notifications through `push`. Use `broadcast` only for
+4. Deliver private notifications through `push`. Use `notify` or `broadcast` only for
    events visible to **every** owner in the registry. Partition tenants or
    check individual access before forwarding each notification.
 5. On disconnect, `detach` blocks public sends. Until the deadline, private
@@ -70,6 +70,26 @@ enter a replacement lifetime.
 the initial snapshot, private input batches and completion IDs. The retained
 log grows with the lifetime, so applications should bound lifetime and input
 volume. See the [fake clock and two-peer tests](test/Ui/LiveTest.fl).
+
+### Server subscriptions
+
+[Ui.Life](src/Ui/Life.fl) describes messages for a server instance. When
+upgrading a handwritten `Live.Spec`, add `subscriptions = fun _ -> []` to
+preserve the existing `mounted` list. To migrate to subscriptions, set
+`mounted = []` and use `Life.mounted` for each initial message. An admitted
+mount delivers both lists in that order in one batch. Resume skips this batch.
+
+Give an application event a stable key with `Life.source "orders.invalidated"`.
+Return `Life.on source Refresh` from `subscriptions model` while the instance
+should listen. The host owns the event producer. On a change, call
+`Live.notify spec now source registry`. The first matching binding in each
+current model supplies one message. Other instances keep their revision and log.
+
+The result pairs a list of private `{ owner; commit }` notifications with the
+next registry. Keep the owner on the server when resolving commands. Detached
+listeners still process changes during their grace period, so skip sending
+frames when `commit.attached` is false. Closed and expired instances receive
+nothing. Replay uses the recorded messages without consulting the producer.
 
 ## Commands and subscriptions
 

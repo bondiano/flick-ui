@@ -196,7 +196,7 @@ test('the public release omits the private server, receipt keys and server runti
   const files = await readdir(root, { recursive: true });
   assert.ok(files.includes('Orders/LivePage.js'));
   for (const path of files) {
-    assert.doesNotMatch(path, /^(Orders\/(LiveServer|Work|Server|Generated)|Ui\/Live\.js)|\.(map|iface|wasm)$/);
+    assert.doesNotMatch(path, /^(Orders\/(LiveServer|Work|Server|Repository|Feed|Generated)|Ui\/(Live|Life)\.js)|\.(map|iface|wasm)$/);
     if (!/\.(js|mjs|html)$/.test(path)) continue;
     const source = await readFile(new URL(path, root), 'utf8');
     assert.equal(source.includes('orders-private-operation:'), false, path);
@@ -206,7 +206,8 @@ test('the public release omits the private server, receipt keys and server runti
 test('the compiled live page preserves local edits across server push and resume', { timeout: 30000 }, async t => {
   const { exerciseLive } = await import('./live-check.mjs');
   const url = await server(t);
-  for (const path of ['Orders/LiveServer.js', 'Ui/Live.js', 'Orders/Server.js', 'plugin/component.wasm']) {
+  for (const path of ['Orders/LiveServer.js', 'Ui/Live.js', 'Ui/Life.js', 'Orders/Server.js',
+    'Orders/Repository.js', 'Orders/Feed.js', 'plugin/component.wasm']) {
     assert.equal((await fetch(url + '/' + path)).status, 404);
   }
   await exerciseLive(t, url);

@@ -190,8 +190,37 @@ public props and connection metadata are serialized.
 Omit `props` for `spec ()`. The placement adds a `key : String` to `Config`.
 With no commands, the command type is `Unit`. To schedule work, define
 `Cmd` and provide `let commands = ...` with type
-`Cmd -> (String, Ui.Core.Policy)`. An optional `let mounted = [...]` lists
-initial messages. Both forms are exercised by the [server tests](server.test.mjs).
+`Cmd -> (String, Ui.Core.Policy)`.
+
+### Load on mount and refresh on events
+
+The [orders table](../../packages/ui-web/examples/orders/src/Orders/LiveServer.fl)
+imports `Ui.Life as Life`, `Orders.Feed as OrdersFeed` and `Orders.Work as Work`.
+Inside the component, `let subscriptions` is a pure function of type
+`Model -> List (Life.Subscription Msg)`.
+
+```flick
+  let subscriptions model =
+    if Work.locked model.phase then
+      []
+    else
+      [
+        Life.mounted Work.Refresh,
+        OrdersFeed.invalidated Work.Refresh,
+      ]
+```
+
+`Life.mounted` delivers `Work.Refresh` once on a fresh mount. The update
+requests a load. Later, the host calls `Live.notify` with the
+[feed's source](../../packages/ui-web/examples/orders/src/Orders/Feed.fl)
+when the repository changes. Each listening table reloads its own filter and
+page. A writer stops listening until its receipt triggers its own read.
+Neither the feed nor `Refresh` becomes a public input.
+
+Existing `let mounted = [...]` declarations still work. To add subscriptions,
+move each initial message into `Life.mounted` and remove `let mounted`.
+The [compiler tests](server.test.mjs) cover this conflict, message types,
+purity and delivery against the latest model.
 
 ### Keep private code out of the browser
 

@@ -1,20 +1,26 @@
-/// Pure server adapter. The application owns the listener, authenticated owner,
-/// clock and serialization. Only a Frame's revision, props and HTML are public.
+/// The application serializes these transitions. Only a completed page's
+/// revision, props and HTML reach a peer. The scheduler and feed stay local.
 module Orders.LiveServer exposing (
   StateOf,
   Frame,
   empty,
   attach,
   send,
+  receive_order,
+  loads,
   detach,
   expire,
   close,
   ports,
 )
 
-import Orders.Server as Server
+import Orders.Feed as OrdersFeed
+import Orders.Repository as Repository exposing (Repo)
 import Orders.Table as Table exposing (Input(..), Props)
+import Orders.Work as Work exposing (Model, Msg, Cmd)
+import Ui.Command as Command
 import Ui.Core as Core
+import Ui.Life as Life
 import Ui.Live as Live
 import Ui.Syntax exposing (plugin component)
 
@@ -25,63 +31,23 @@ type alias Frame = {
   html : String
 }
 
-type Msg = Filter String | Select Int | Shipped String
-type alias Model = {
-  table : Server.Model
-  matching : List Server.Order
-  page : Int
-  size : Int
-}
-type alias View = { ready : List String; html : Result String String }
+type alias View = { revision : Int; html : Result String String }
 type alias Projection = { props : Props; view : View }
-type alias Registry = Live.Registry Model Msg Unit
-
-/// This demo uses one shared repository. Only the server keeps the operation
-/// keys and records them atomically with the corresponding status changes.
-type alias Store = {
-  registry : Registry
-  table : Server.Model
-  size : Int
-  receipts : List String
-}
+type alias Registry = Live.Registry Model Msg Cmd
+type alias Commit = Live.Commit Projection Cmd
+type alias Notification = Live.Notification Projection Cmd
+type alias Delivery = (Result Live.Error (List Frame), StateOf)
+type alias Store = { registry : Registry; repo : Repo; size : Int }
 
 type StateOf = StateOf Store
 
-operation : String -> String
-let operation = ("orders-private-operation:" ++)
-
 empty : String -> Int -> StateOf
 let empty epoch page_size =
-  let table = Server.program.init
-  let shipped = List.filter (_.status == Server.Shipped) table.orders
   StateOf {
     registry = Live.empty { epoch; grace = 30000; per_owner = 8 }
-    table
+    repo = Repository.initial
     size = Int.max 1 page_size
-    receipts = List.map (operation _.id) shipped
   }
-
-/// The repository already authorized this domain event. Apply it even to
-/// sessions whose current filter hides the row, preserving each local query.
-shipped : Server.Model -> String -> Server.Model
-let shipped table id =
-  let changed = Server.transition { ...table; query = "" } (Server.Ship id)
-  { ...changed; query = table.query }
-
-/// The summary and the rows share the same selection, including after a push.
-select : Server.Model -> Int -> Int -> Model
-let select table size page =
-  let matching =
-    if table.query == "" then
-      table.orders
-    else
-      List.filter (Server.matches table.query) table.orders
-  { table; matching; page; size }
-
-pages : Model -> Int
-let pages model =
-  let total = List.length model.matching
-  if total == 0 then 1 else 1 + (total - 1) / model.size
 
 component OrdersTable {
   props { page_size : Int }
@@ -89,70 +55,71 @@ component OrdersTable {
   input GoTo Int
   input Ship String
 
-  let init props = select Server.program.init props.page_size 1
+  let init props = Work.initial props.page_size
 
   let receive = fun
-    | Search value -> Filter value
-    | GoTo page -> Select page
-    | Ship id -> Shipped id
+    | Search value -> Work.Search value
+    | GoTo page -> Work.GoTo page
+    | Ship id -> Work.Ship id
 
-  let update model = fun
-    | Filter value ->
-      let table = Server.transition model.table (Server.Search value)
-      Core.stay (select table model.size 1)
-    | Select page -> Core.stay { ...model; page }
-    | Shipped id -> Core.stay (select (shipped model.table id) model.size model.page)
+  let update = Work.update
+  let commands = Work.policy
 
-  let expose model = {
-    locked = false
-    counts = {
-      total = List.length model.matching
-      shipped = List.length (List.filter (_.status == Server.Shipped) model.matching)
+  let subscriptions model =
+    if Work.locked model.phase then
+      []
+    else
+      [
+        Life.mounted Work.Refresh,
+        OrdersFeed.invalidated Work.Refresh,
+      ]
+
+  let expose model =
+    match model.result with
+    | None -> Table.initial
+    | Some page -> {
+      locked = model.phase != Work.Idle
+      counts = { total = page.total; shipped = page.shipped }
+      page = model.filter.page
+      pages = page.pages
     }
-    page = model.page
-    pages = pages model
-  }
 
   let view model =
-    if model.page < 1 || model.page > pages model then
-      { ready = []; html = Err "invalid page" }
-    else
-      let rows = List.take model.size (List.drop ((model.page - 1) * model.size) model.matching)
-      {
-        ready = List.map .id (List.filter (_.status == Server.Ready) rows)
-        html = Server.render { query = ""; orders = rows }
-      }
+    let html =
+      match model.result with
+      | Some page when model.phase == Work.Idle -> Repository.render page
+      | _ -> Err "No completed page"
+    { revision = model.revision; html }
 }
 
-/// Seed a new lifetime with the current repository, including past shipments.
-current : Store -> Live.Spec Model Msg Unit Input Projection
-let current data =
-  let base = spec { page_size = data.size }
-  let start = select data.table base.program.init.size 1
-  { ...base; program = { ...base.program; init = start } }
+table : Store -> Live.Spec Model Msg Cmd Input Projection
+let table data = spec { page_size = data.size }
 
-frame : Live.Commit Projection Unit -> Result Live.Error Frame
+frame : Commit -> Result Live.Error Frame
 let frame commit =
-  match commit.projection.view.html with
+  let view = commit.projection.view
+  match view.html with
   | Err _ -> Err Live.Stale
   | Ok html ->
     Ok {
       port = commit.port
-      revision = commit.revision
+      revision = view.revision
       props = commit.projection.props
       html
     }
 
-/// Never install a speculative page whose projection failed to render.
-finish : Store -> Live.Transaction Model Msg Unit Projection -> (Result Live.Error Frame, StateOf)
-let finish data transaction =
-  let (result, registry) = transaction
-  match result with
-  | Err reason -> (Err reason, StateOf { ...data; registry })
-  | Ok commit ->
-    match frame commit with
-    | Err reason -> (Err reason, StateOf data)
-    | Ok item -> (Ok item, StateOf { ...data; registry })
+/// This demo's repository is an immutable value, so a read needs no IO.
+/// An external repository would finish outside Ref.modify and return the
+/// same port and run ID to Live.resolve.
+load : Store -> Live.Access -> Commit -> Result Live.Error (Frame, Registry)
+let load data access commit =
+  match Command.starts commit.events with
+  | [{ id; request = { value = Work.Load filter } }] ->
+    let page = Repository.load data.repo filter
+    let response = (commit.port, id, Work.Loaded (Some page))
+    let (result, registry) = Live.resolve (table data) access response data.registry
+    result |> Result.bind frame |> Result.map (_, registry)
+  | _ -> Err Live.Stale
 
 attach :
   Live.Access ->
@@ -164,48 +131,100 @@ let attach access path port = fun
   | StateOf data ->
     match port with
     | Some previous when previous.path != path -> (Err Live.Stale, StateOf data)
-    | Some previous -> finish data (Live.resume (current data) access previous data.registry)
-    | None -> finish data (Live.mount (current data) access path data.registry)
+    | Some previous ->
+      let (result, registry) = Live.resume (table data) access previous data.registry
+      (Result.bind frame result, StateOf { ...data; registry })
+    | None ->
+      let (result, registry) = Live.mount (table data) access path data.registry
+      match result with
+      | Err reason -> (Err reason, StateOf { ...data; registry })
+      | Ok commit ->
+        match load { ...data; registry } access commit with
+        | Err reason -> (Err reason, StateOf data)
+        | Ok (item, ready) -> (Ok item, StateOf { ...data; registry = ready })
 
-/// A valid write is one atomic transition, even with multiple attached
-/// clients. Detached sessions receive the domain event but no wire frame.
-commit_ship : Int -> String -> Store -> (Result Live.Error (List Frame), StateOf)
-let commit_ship now id data =
-  let live = current data
-  let (changes, registry) = Live.broadcast live now [live.receive (Ship id)] data.registry
-  let attached = List.filter .attached changes
-  let frames = List.filter_map (fun item -> Result.to_option (frame item)) attached
-  if List.length frames != List.length attached then
-    (Err Live.Stale, StateOf data)
-  else
-    let table = shipped data.table id
-    let receipts = List.append [operation id] data.receipts
-    (Ok frames, StateOf { ...data; table; receipts; registry })
+type alias Pending = Result Live.Error (List Frame, Store)
 
-ship : Live.Access -> Live.Port -> String -> Store -> (Result Live.Error (List Frame), StateOf)
-let ship access port id data =
-  let (result, registry) = Live.snapshot (current data) access port data.registry
-  let latest = { ...data; registry }
-  match result with
-  | Err reason -> (Err reason, StateOf latest)
-  | Ok commit ->
-    let eligible = List.any (== id) commit.projection.view.ready
-    if not eligible || List.any (== operation id) data.receipts then
-      (Err Live.Forbidden, StateOf latest)
-    else
-      commit_ship access.now id latest
+/// A detached listener still consumes its read. Its next resume takes the
+/// latest completed page without starting another mount.
+refresh : Int -> Pending -> Notification -> Pending
+let refresh now pending notification =
+  let access = { owner = notification.owner; allowed = true; now }
+  match pending with
+  | Err reason -> Err reason
+  | Ok (frames, data) ->
+    match load data access notification.commit with
+    | Err reason -> Err reason
+    | Ok (item, registry) ->
+      let next = if notification.commit.attached then [item] ++ frames else frames
+      Ok (next, { ...data; registry })
 
-send : Live.Access -> Live.Port -> Input -> StateOf -> (Result Live.Error (List Frame), StateOf)
+finish : Store -> Int -> Store -> List Notification -> Delivery
+let finish before now data changes =
+  match List.fold_left (refresh now) (Ok ([], data)) changes with
+  | Err reason -> (Err reason, StateOf before)
+  | Ok (rev, next) -> (Ok (List.reverse rev), StateOf next)
+
+invalidate : Int -> Store -> (List Notification, Store)
+let invalidate now data =
+  let (listeners, registry) = Live.notify (table data) now OrdersFeed.changes data.registry
+  (listeners, { ...data; registry })
+
+/// The Void application can commit a warehouse event without a browser
+/// message or a mounted page. The next mount reads the same repository.
+receive_order : Int -> StateOf -> Delivery
+let receive_order now = fun
+  | StateOf data ->
+    match Repository.receive_order data.repo with
+    | None -> (Ok [], StateOf data)
+    | Some repo ->
+      let (listeners, next) = invalidate now { ...data; repo }
+      finish data now next listeners
+
+/// Work only requests a shipment for a visible, ready row. The repository
+/// checks the operation against its current row before changing any data.
+/// The writer is still in Writing when the feed fires. Its receipt starts
+/// its own read, so it never observes two refreshes for a single write.
+ship : Live.Access -> Store -> Store -> Commit -> Delivery
+let ship access before data commit =
+  let forbidden = (Err Live.Forbidden, StateOf before)
+  match Command.starts commit.events with
+  | [{ id; request = { value = Work.ShipOrder operation } }] ->
+    match Repository.ship data.repo operation with
+    | None -> forbidden
+    | Some repo ->
+      let (listeners, changed) = invalidate access.now { ...data; repo }
+      let reply = (commit.port, id, Work.Resolved operation Work.Committed)
+      let (result, registry) = Live.resolve (table changed) access reply changed.registry
+      match result with
+      | Err reason -> (Err reason, StateOf before)
+      | Ok writer ->
+        let self = { owner = access.owner; commit = writer }
+        finish before access.now { ...changed; registry } ([self] ++ listeners)
+  | _ -> forbidden
+
+send : Live.Access -> Live.Port -> Input -> StateOf -> Delivery
 let send access port input = fun
   | StateOf data ->
-    let navigate = fun action ->
-      let (result, state) =
-        finish data (Live.send (current data) access (port, [action]) data.registry)
-      (Result.map ([_]) result, state)
-    match input with
-    | Search _ -> navigate input
-    | GoTo _ -> navigate input
-    | Ship id -> ship access port id data
+    let (result, registry) = Live.send (table data) access (port, [input]) data.registry
+    let next = { ...data; registry }
+    match result with
+    | Err reason -> (Err reason, StateOf next)
+    | Ok commit ->
+      match input with
+      | Ship _ -> ship access data next commit
+      | Search _ | GoTo _ -> finish data access.now next [{ owner = access.owner; commit }]
+
+/// Server-side inspection only. Replay never invokes the repository.
+loads : Live.Access -> Live.Port -> StateOf -> Result Live.Error (List Work.Filter)
+let loads access port = fun
+  | StateOf data ->
+    let filter = fun run ->
+      match run.request.value with
+      | Work.Load query -> Some query
+      | Work.ShipOrder _ | Work.Receipt _ -> None
+    Live.replay (table data) access port data.registry
+    |> Result.map (List.filter_map filter _.starts)
 
 detach : Live.Access -> Live.Port -> StateOf -> StateOf
 let detach access port = fun

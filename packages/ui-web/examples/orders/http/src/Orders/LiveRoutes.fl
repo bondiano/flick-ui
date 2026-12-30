@@ -10,11 +10,10 @@ import Host
 import Http.Router as Router
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest exposing (ServerRequest)
-import Http.ServerResponse exposing (ServerResponse)
+import Http.ServerResponse as Response exposing (ServerResponse)
 import Http.WebSocket as WS exposing (WebSocket, WebSocketError)
 import Orders.LivePage exposing (orders_page)
 import Orders.LiveServer as Server
-import Orders.Table as Table
 import Orders.Upgrade as Upgrade
 import Orders.Wire as Wire
 import Ref
@@ -77,12 +76,13 @@ let publish hub peers frame =
 
 /// Each domain transition and the set of connections it targets share one
 /// linearization point. No socket IO occurs while updating the registry.
-dispatch : Hub r -> Peer -> Table.Input ->{Async, State, Host.Clock | r} Bool
-let dispatch hub peer event =
-  let auth = access hub peer.session
+type alias Transition = Server.StateOf -> (Result Live.Error (List Server.Frame), Server.StateOf)
+
+dispatch : Hub r -> Transition ->{Async, State, Host.Clock | r} Bool
+let dispatch hub transition =
   let (result, peers) =
     Ref.modify hub.store (fun store ->
-      let (frames, server) = Server.send auth peer.port event store.server
+      let (frames, server) = transition store.server
       ((frames, store.peers), { ...store; server })
     )
   match result with
@@ -90,6 +90,17 @@ let dispatch hub peer event =
   | Ok frames ->
     let _ = List.map (publish hub peers) frames
     true
+
+/// Simulate a warehouse notification in the host, without letting a peer
+/// select a subscription, inject order data or send a private message.
+receive_order : Hub r -> ServerRequest ->{Async, State, Host.Clock | r} ServerResponse
+let receive_order hub request =
+  match hub.authorize request with
+  | Err response -> response
+  | Ok _ ->
+    let received = dispatch hub (Server.receive_order (ticks hub))
+    let status = if received then 204 else 500
+    Response.empty { ...Response.defaults; status = Some status }
 
 read_text : WebSocket ->{Async; WebSocketError} Option String
 let read_text socket =
@@ -101,7 +112,10 @@ listen : Hub r -> Peer ->{Async, State, Host.Clock | r; WebSocketError} Unit
 let rec listen hub peer =
   match Option.bind Wire.input (read_text peer.socket) with
   | None -> ()
-  | Some event -> if allowed hub peer.session && dispatch hub peer event then listen hub peer
+  | Some event ->
+    if allowed hub peer.session then
+      let action = Server.send (access hub peer.session) peer.port event
+      if dispatch hub action then listen hub peer
 
 register :
   Hub r ->
@@ -159,6 +173,7 @@ let attach hub session socket =
 /// no socket, credential or timer while its private instance can be resumed.
 type alias Service r = {
   routes : List (Router.Route {Async, State, Host.Clock | r} {HttpServerError})
+  receive_order : ServerRequest ->{Async, State, Host.Clock | r} ServerResponse
   expire : Unit ->{State, Host.Clock} Unit
 }
 
@@ -183,4 +198,4 @@ let create authorize =
   let expire = fun () ->
     let now = ticks hub
     Ref.update store (fun current -> { ...current; server = Server.expire now current.server })
-  { routes = [Upgrade.route accept (attach hub)]; expire }
+  { routes = [Upgrade.route accept (attach hub)]; receive_order = receive_order hub; expire }

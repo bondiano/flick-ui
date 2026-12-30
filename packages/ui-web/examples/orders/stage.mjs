@@ -25,7 +25,7 @@ for (const [name, head] of [['Filters', 'component'], ['Requests', 'commands']])
 }
 for (const dir of ['Ui', 'Std', '_flick']) {
   await cp('dist/' + dir, out + '/' + dir, {
-    recursive: true, filter: path => !/(\.(map|iface)$|\/Ui\/Live\.js$)/.test(path),
+    recursive: true, filter: path => !/(\.(map|iface)$|\/Ui\/(Live|Life)\.js$)/.test(path),
   });
 }
 

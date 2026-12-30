@@ -38,6 +38,9 @@ let signature decl label at =
     | "update" -> arrow model (arrow msg (A.type_app at "Ui.Core.Next" [model, command decl]))
     | "expose" -> arrow model (ty "Props")
     | "mounted" -> A.type_app at "List" [msg]
+    | "subscriptions" ->
+      let subscription = A.type_app at "Ui.Life.Subscription" [msg]
+      arrow model (A.type_app at "List" [subscription])
     | "commands" ->
       let pair = fun b ->
         let (ids, after) = A.many [ty "String", ty "Ui.Core.Policy"] b
@@ -78,11 +81,17 @@ let spec decl =
   let policy =
     if has decl "commands" then name "commands" else A.lambda at [A.pat at B.PatWildcard] empty
   let mounted = if has decl "mounted" then name "mounted" else A.items at []
+  let subscriptions =
+    if has decl "subscriptions" then
+      name "subscriptions"
+    else
+      A.lambda at [A.pat at B.PatWildcard] (A.items at [])
   let value =
     A.record at [
       ("program", program),
       ("receive", name "receive"),
       ("mounted", mounted),
+      ("subscriptions", subscriptions),
       ("policy", policy),
     ]
   [

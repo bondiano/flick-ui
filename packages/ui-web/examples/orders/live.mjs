@@ -11,6 +11,7 @@ import { hostCommand } from './web/commands.mjs';
 const container = document.querySelector('[data-ui-root]');
 const status = document.querySelector('[data-connection]');
 const toggle = document.querySelector('#toggle');
+const receive = document.querySelector('#receive-order');
 const trace = document.querySelector('#trace');
 const notice = document.querySelector('#notice');
 const current = document.querySelector('#current');
@@ -26,6 +27,8 @@ let root;
 let table;
 let sequence = 0;
 let composing = false;
+let receiving = false;
+let received = false;
 
 function record(name, detail) {
   const item = document.createElement('li');
@@ -48,6 +51,7 @@ function onCommit(model) {
   status.toggleAttribute('data-online', model.online);
   status.textContent = model.online ? 'На связи' : 'Нет связи';
   toggle.textContent = model.online ? 'Отключиться' : 'Подключиться';
+  receive.disabled = !model.online || receiving || received;
   const { page, pages, locked } = model.props;
   table.inert = locked;
   current.textContent = page + ' / ' + pages;
@@ -71,6 +75,7 @@ function disconnect() {
   socket = null;
   previous?.close();
   root.send(Page.Disconnected);
+  table.removeAttribute('aria-busy');
   record('Disconnected', 'Доступен локальный ввод');
   toggle.disabled = false;
   notice.textContent = 'Поиск и отправка станут доступны после подключения.';
@@ -86,10 +91,13 @@ function accept(frame) {
   // The trusted same-origin server sends escaped Ui.Html and public props in
   // a single frame. Only the preserved slot is replaced in this browser turn.
   table.innerHTML = frame.html;
+  table.removeAttribute('aria-busy');
   root.send(Page.Projected(id)(props));
   table.dataset.revision = String(id);
   revision.textContent = 'Ревизия ' + id;
-  record(phase, 'OrdersTable · ' + id + ' · ' + new TextEncoder().encode(frame.html).length + ' Б');
+  const reason = phase === 'Mounted' ? 'Life.mounted → загрузка'
+    : phase === 'Resumed' ? 'Восстановление без загрузки' : 'Обновление';
+  record(phase, 'OrdersTable · ' + reason + ' · ' + id + ' · ' + new TextEncoder().encode(frame.html).length + ' Б');
   notice.textContent = '';
   toggle.disabled = false;
 }
@@ -97,6 +105,8 @@ function accept(frame) {
 function connect() {
   toggle.disabled = true;
   status.textContent = 'Подключение…';
+  table.setAttribute('aria-busy', 'true');
+  notice.textContent = generation ? 'Восстанавливаем соединение…' : 'Загружаем заказы…';
   const url = new URL('/orders/live', location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const peer = socket = new WebSocket(url);
@@ -134,6 +144,23 @@ table.addEventListener('click', event => {
 });
 prev.onclick = () => send(Wire.event(Table.GoTo(root.model.props.page - 1)));
 next.onclick = () => send(Wire.event(Table.GoTo(root.model.props.page + 1)));
+// This simulates the warehouse. Only WebSocket projections change the table.
+receive.onclick = async () => {
+  receiving = receive.disabled = true;
+  try {
+    const response = await fetch('/api/orders/received', { method: 'POST' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    received = true;
+    receive.textContent = 'Заказ №1043 получен';
+    record('OrdersFeed', 'Склад подтвердил заказ №1043');
+  } catch (error) {
+    notice.textContent = 'Не удалось получить подтверждение от склада. Попробуйте ещё раз.';
+    record('OrdersFeed', error.message);
+  } finally {
+    receiving = false;
+    receive.disabled = !root.model.online || received;
+  }
+};
 toggle.onclick = () => socket ? disconnect() : connect();
 addEventListener('pagehide', event => {
   disconnect();

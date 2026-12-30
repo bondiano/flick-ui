@@ -127,3 +127,4 @@ pre { font: .78rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhe
 .live nav:not([hidden]) { display: flex; align-items: center; gap: .75rem; margin-top: 1rem }
 .live #revision { font-family: var(--mono); color: var(--muted) }
 .live a { color: var(--accent) }
+.live #receive-order { margin-top: .9rem; color: var(--accent); border-color: #9dc9bc }

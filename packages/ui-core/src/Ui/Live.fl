@@ -9,6 +9,7 @@ module Ui.Live exposing (
   Registry,
   Error(..),
   Commit,
+  Notification,
   Transaction,
   Replay,
   empty,
@@ -17,6 +18,7 @@ module Ui.Live exposing (
   send,
   push,
   broadcast,
+  notify,
   resolve,
   detach,
   resume,
@@ -28,6 +30,7 @@ module Ui.Live exposing (
 
 import Ui.Command as Cmd
 import Ui.Core as Core
+import Ui.Life as Life
 
 /// Supply a fresh epoch per host start. Time and grace use the caller's
 /// monotonic ticks. Detached instances still occupy their owner's quota.
@@ -43,6 +46,7 @@ type alias Spec model msg cmd input projection = {
   program : Core.Program model msg projection cmd
   receive : input -> msg
   mounted : List msg
+  subscriptions : model -> List (Life.Subscription msg)
   policy : cmd -> (String, Core.Policy)
 }
 
@@ -58,6 +62,10 @@ type alias Commit projection cmd = {
   attached : Bool
   events : List (Cmd.Event cmd)
 }
+
+/// Private dispatch information for a host starting or resolving commands
+/// on behalf of a listener. Never serialize the owner into a public frame.
+type alias Notification projection cmd = { owner : String; commit : Commit projection cmd }
 
 type alias Replay projection msg cmd = {
   projection : projection
@@ -218,7 +226,7 @@ let mount spec access path registry =
     }
     commit_batch spec { ...pool; next = pool.next + 1 } slot {
       receipt = None
-      messages = spec.mounted
+      messages = spec.mounted ++ Life.initial (spec.subscriptions slot.initial)
     }
 
 type Delivery input msg = Client (List input) | Domain (List msg) | Completed Int msg | Resume
@@ -287,6 +295,23 @@ let push spec access request =
   let (port, messages) = request
   deliver spec access (port, Domain messages)
 
+/// Select against each retained model before its update. Non-listeners keep
+/// their revision, scheduler and log, and produce no projection.
+distribute :
+  Spec model msg cmd input projection ->
+  Pool model msg cmd ->
+  (model -> Option (List msg)) ->
+  (List (Notification projection cmd), Registry model msg cmd)
+let distribute spec pool select =
+  let deliver_to slot =
+    match select slot.model with
+    | None -> (None, slot)
+    | Some messages ->
+      let (commit, updated) = publish spec slot { receipt = None; messages }
+      (Some { owner = slot.owner; commit }, updated)
+  let (results, slots) = List.unzip (List.map deliver_to pool.slots)
+  (List.get_somes results, Registry { ...pool; slots })
+
 /// Use only for domain events shared by every owner in this registry.
 /// Deliver owner-specific data through push after checking access.
 broadcast :
@@ -296,11 +321,21 @@ broadcast :
   Registry model msg cmd ->
   (List (Commit projection cmd), Registry model msg cmd)
 let broadcast spec now messages registry =
-  let pool = retained now registry
-  let changed = List.map (fun slot -> publish spec slot { receipt = None; messages }) pool.slots
-  let commits = List.map (fun (item, _) -> item) changed
-  let slots = List.map (fun (_, slot) -> slot) changed
-  (commits, Registry { ...pool; slots })
+  let (results, next) = distribute spec (retained now registry) (fun _ -> Some messages)
+  (List.map .commit results, next)
+
+/// Notify listeners of an application-owned source shared by all owners.
+/// Detached listeners remain active until expiry. The host can resolve their
+/// commands, but must not publish a frame while commit.attached is false.
+notify :
+  Spec model msg cmd input projection ->
+  Int ->
+  Life.Source ->
+  Registry model msg cmd ->
+  (List (Notification projection cmd), Registry model msg cmd)
+let notify spec now source registry =
+  let select model = Option.map ([_]) (Life.message source (spec.subscriptions model))
+  distribute spec (retained now registry) select
 
 /// Completion IDs are local to the originating port. A late or repeated
 /// completion cannot release capacity or enter the domain update.

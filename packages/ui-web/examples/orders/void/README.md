@@ -23,6 +23,23 @@
 отвечает за доступ к этому компоненту и доставку событий по WebSocket.
 [Описание API](../LIVE.ru.md) показывает весь переход от поиска до обновления таблицы.
 
+## Как увидеть подписки
+
+1. Откройте страницу в двух вкладках. В журнале каждой появится `Mounted`.
+   Подписка `Life.mounted Work.Refresh` запускает первое чтение каталога.
+2. Найдите «Зайцева» в первой вкладке. Затем введите «Илья» без Enter.
+3. Во второй вкладке нажмите «Добавить заказ №1043». Void примет событие
+   склада. В первой вкладке отобразится Елена Зайцева, в поле останется
+   «Илья». Во второй вкладке будет семь заказов.
+4. Отключитесь и подключитесь в течение 30 секунд. Журнал покажет `Resumed`.
+   Таблица сохранит фильтр, новая загрузка при монтировании не потребуется.
+
+Демонстрационный маршрут `POST /api/orders/received` требует действующей
+сессии и своего Origin. Сервер сам задаёт данные заказа. Повторный запрос
+возвращает `204` без изменения каталога. Для каждого слушателя
+`OrdersFeed.invalidated Work.Refresh` запускает чтение с его фильтром.
+Результат приходит по WebSocket вместе с обновлёнными счётчиками.
+
 ## Встраивание
 
 [Приложение](src/Main.fl) использует схему
@@ -33,8 +50,9 @@ Void предоставляет библиотеки для приложения
 
 ```flick
 let live = LiveRoutes.create (Sessions.authorize sessions)
+let received = Router.route (Some Method.POST) "/api/orders/received" live.receive_order
 let handler =
-  Router.router Router.config (api ++ live.routes ++ [files])
+  Router.router Router.config (api ++ [received] ++ live.routes ++ [files])
   |> Sessions.bootstrap sessions
   |> Security.protect_origin Security.AllRequests Origin.strict_policy
   |> security_headers

@@ -43,12 +43,18 @@ let input parts head args =
 required : List String
 let required = ["init", "receive", "update", "expose", "view"]
 
+lifecycle : List String
+let lifecycle = ["mounted", "subscriptions"]
+
 function : Parts -> Word -> List Word -> Result B.Diagnostic Parts
 let function parts name row =
-  if not (List.contains name.text (required ++ ["commands", "mounted"])) then
+  if not (List.contains name.text (required ++ ["commands"] ++ lifecycle)) then
     Err (S.error ("Invalid server member " ++ name.text) name.span)
   else if List.any (fun (key, _) -> key == name.text) parts.functions then
     Err (S.error ("Duplicate let " ++ name.text) name.span)
+  else if List.contains name.text lifecycle
+    && List.any (fun (key, _) -> List.contains key lifecycle) parts.functions then
+    Err (S.error "Move let mounted messages into let subscriptions with Life.mounted" name.span)
   else
     Ok { ...parts; functions = [(name.text, R.span row)] ++ parts.functions }
 

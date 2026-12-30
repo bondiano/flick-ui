@@ -1,4 +1,4 @@
-/// Executable model behind the proposed live table. The HTTP demo has its
+/// State machine for the live table. The HTTP demo has its
 /// own request-scoped model in Orders.Server. This module owns no sockets.
 module Orders.Work exposing (
   Filter,
@@ -33,7 +33,15 @@ type Outcome = Committed | Rejected | Uncertain
   deriving Eq, Show
 type Phase = Idle | Loading | ReadFailed | Writing Shipment | Checking Shipment | Unknown Shipment
   deriving Eq, Show
-type alias Model = { filter : Filter; result : Option Page; phase : Phase; notice : String }
+/// Only completed reads count towards the public revision. The initial
+/// result is revision zero, independent of the number of private messages.
+type alias Model = {
+  filter : Filter
+  result : Option Page
+  phase : Phase
+  notice : String
+  revision : Int
+}
 type Cmd = Load Filter | ShipOrder Shipment | Receipt Shipment
   deriving Eq, Show
 type Msg =
@@ -50,6 +58,7 @@ initial : Int -> Model
 let initial size = {
   filter = { query = ""; page = 1; size }
   result = None
+  revision = -1
   phase = Idle
   notice = ""
 }
@@ -115,7 +124,12 @@ let update m = fun
     if m.phase != Loading then
       Ui.stay m
     else
-      Ui.stay { ...m; result; phase = if Option.is_some result then Idle else ReadFailed }
+      Ui.stay {
+        ...m
+        result
+        revision = m.revision + 1
+        phase = if Option.is_some result then Idle else ReadFailed
+      }
   | Ship id -> ship m id
   | Resolved op outcome -> resolve m op outcome
   | Sync ->

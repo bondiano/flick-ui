@@ -104,6 +104,7 @@ suite "orders page placement" {
     expect (Wire.input (Wire.event (GoTo 2))) |> to.equal (Some (GoTo 2))
     expect (Wire.input (Wire.event (Ship "1042"))) |> to.equal (Some (Ship "1042"))
     expect (Wire.input (String.replace_all "Search" "Loaded" search)) |> to.equal None
+    expect (Wire.input (String.replace_all "Search" "Refresh" search)) |> to.equal None
     expect (Wire.input (String.replace_all "Search" "Resolved" search)) |> to.equal None
   }
 

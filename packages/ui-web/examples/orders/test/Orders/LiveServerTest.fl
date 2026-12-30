@@ -47,6 +47,48 @@ contains : String -> Frame -> Bool
 let contains text frame = String.contains text frame.html
 
 suite "orders live server" {
+  test "mount loads once, resume reuses the result and remount reads the latest repository" {
+    let store = Server.empty "start" 2
+    let filter = { query = ""; page = 1; size = 2 }
+    let (fresh, one) = Server.attach a path None store
+    expect (Result.map .revision fresh) |> to.equal (Ok 0)
+    expect (Result.map (.props.counts.total) fresh) |> to.equal (Ok 6)
+    expect (Server.loads a first one) |> to.equal (Ok [filter])
+    let (resumed, same) = Server.attach a path (Some first) (Server.detach a first one)
+    expect resumed |> to.equal fresh
+    expect (Server.loads a first same) |> to.equal (Ok [filter])
+    let (no_frames, updated) = Server.receive_order 1 (Server.close a first same)
+    expect no_frames |> to.equal (Ok [])
+    let (again, next) = Server.attach { ...a; now = 2 } path None updated
+    expect (Result.map .port again) |> to.equal (Ok second)
+    expect (Result.map (contains "#1043") again) |> to.equal (Ok true)
+    expect (Result.map (.props.counts.total) again) |> to.equal (Ok 7)
+    expect (Server.loads a first next) |> to.equal (Err Live.Stale)
+    expect (Server.loads a second next) |> to.equal (Ok [filter])
+  }
+
+  test "feed invalidation reloads the committed filter and a detached listener exactly once" {
+    let (_, paged) = Server.send a first (GoTo 2) pair
+    let (_, searched) = Server.send b second (Search "Зайцева") paged
+    let (changes, updated) = Server.receive_order 1 (Server.detach b second searched)
+    let top = { query = ""; page = 1; size = 2 }
+    let next = { ...top; page = 2 }
+    let query = { ...top; query = "Зайцева" }
+    expect (Option.map .port (only changes)) |> to.equal (Some first)
+    expect (Option.map (.props.page) (only changes)) |> to.equal (Some 2)
+    expect (Option.map (contains "#1041") (only changes)) |> to.equal (Some true)
+    expect (Server.loads a first updated) |> to.equal (Ok [top, next, next])
+    expect (Server.loads b second updated) |> to.equal (Ok [top, query, query])
+    expect (Server.loads a second updated) |> to.equal (Err Live.Forbidden)
+    let (duplicate, unchanged) = Server.receive_order 2 updated
+    expect duplicate |> to.equal (Ok [])
+    let (resumed, both) = Server.attach { ...b; now = 3 } path (Some second) unchanged
+    expect (Result.map .revision resumed) |> to.equal (Ok 2)
+    expect (Result.map (contains "#1043") resumed) |> to.equal (Ok true)
+    expect (Result.map (.props.counts.total) resumed) |> to.equal (Ok 1)
+    expect (Server.loads b second both) |> to.equal (Ok [top, query, query])
+  }
+
   test "same key, distinct pages, independent filters and duplicate Apply events" {
     let (left, current) = Server.send a first (GoTo 2) pair
     expect (Option.map .props (only left)) |> to.equal (Some {
@@ -70,6 +112,10 @@ suite "orders live server" {
   test "one write publishes the matching summary and rows to each attached peer" {
     let (_, applied) = Server.send b second (Search "1042") pair
     let (result, changed) = Server.send a first (Ship "1042") applied
+    let top = { query = ""; page = 1; size = 2 }
+    let filtered = { ...top; query = "1042" }
+    expect (Server.loads a first changed) |> to.equal (Ok [top, top])
+    expect (Server.loads b second changed) |> to.equal (Ok [top, filtered, filtered])
     let commits = frames result
     expect (List.length commits) |> to.equal 2
     let left = List.find (_.port == first) commits

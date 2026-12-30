@@ -7,7 +7,7 @@
 | Что открыть | Что работает сейчас |
 | --- | --- |
 | [Страница с размещением](src/Orders/LivePage.fl) | `just orders-void` запускает эту страницу [внутри Void](void/README.md) |
-| [Серверная таблица](src/Orders/LiveServer.fl) | Сохраняет фильтр, номер страницы и поколение, публикует отгрузку участникам |
+| [Серверная таблица](src/Orders/LiveServer.fl) | Загружает заказы при монтировании и перечитывает страницу после поступления или отгрузки заказа |
 | [HTTP-демо](README.md) | `just orders` запускает Go и браузерный клиент с заменой HTML таблицы |
 | [Filters](src/Orders/Filters.fl) и [Explicit](test/Orders/Explicit.fl) | `state`, `bind` и одна форма с короткими `on` или явным `let update` |
 | [Requests](src/Orders/Requests.fl) | Именованные команды и типы результатов. В браузере `Latest` и `Exhaust` управляют HTTP-запросами |
@@ -18,7 +18,7 @@
 Страницу `ui`, обе формы `component`, публичные `ports` и блок `commands`
 обрабатывает один [Wasm-плагин на Flick](../../../../tools/components/README.md).
 В разделе 3 сначала показана рабочая таблица из примера Void. Дальше отдельно
-разобраны предложения для подписок, внешних операций и нативных виджетов.
+разобраны предложения для серверной разметки, внешних операций и нативных виджетов.
 
 ## 1. Как читается страница
 
@@ -122,11 +122,10 @@ type alias Props = { locked : Bool; counts : Counts; page : Int; pages : Int }
 ports OrdersTable {}
 ```
 
-В [Orders.LiveServer](src/Orders/LiveServer.fl) объявлены приватные типы
-`Model`, `Msg` и `View`. Этот модуль импортирует `Input(..)` и `Props` из
-`Orders.Table` и подключает `Ui.Syntax exposing (plugin component)`.
-Вот сам компонент. Вспомогательные функции `select`, `pages` и `shipped`
-написаны на обычном Flick в том же модуле.
+[Orders.LiveServer](src/Orders/LiveServer.fl) импортирует `Input(..)` и `Props`
+из `Orders.Table`. Приватные типы `Model`, `Msg` и `Cmd`, переходы и политики
+команд находятся в [Orders.Work](src/Orders/Work.fl). Плагин проверяет
+`subscriptions` как чистую функцию `Model -> List (Life.Subscription Msg)`.
 
 ```flick
 component OrdersTable {
@@ -135,104 +134,95 @@ component OrdersTable {
   input GoTo Int
   input Ship String
 
-  let init props = select Server.program.init props.page_size 1
-
-  let receive = fun
-    | Search value -> Filter value
-    | GoTo page -> Select page
-    | Ship id -> Shipped id
-
-  let update model = fun
-    | Filter value ->
-      let table = Server.transition model.table (Server.Search value)
-      Core.stay (select table model.size 1)
-    | Select page -> Core.stay { ...model; page }
-    | Shipped id -> Core.stay (select (shipped model.table id) model.size model.page)
-
-  let expose model = {
-    locked = false
-    counts = {
-      total = List.length model.matching
-      shipped = List.length (List.filter (_.status == Server.Shipped) model.matching)
-    }
-    page = model.page
-    pages = pages model
-  }
-
-  let view model =
-    if model.page < 1 || model.page > pages model then
-      { ready = []; html = Err "invalid page" }
-    else
-      let rows = List.take model.size (List.drop ((model.page - 1) * model.size) model.matching)
-      {
-        ready = List.map .id (List.filter (_.status == Server.Ready) rows)
-        html = Server.render { query = ""; orders = rows }
-      }
-}
-```
-
-При компиляции `input` задаёт один конструктор с аргументом именованного типа.
-В публичном модуле появляются тип `Input` и функции `search`, `go_to`, `ship`
-в записи `Ports`. Имя функции переводится в `snake_case`. Параметр
-`page_size` из `props` вместе с ключом размещения `key` образует `Config`.
-Функция `server` связывает эту конфигурацию с портами.
-
-В приватном модуле плагин собирает `spec` для [Ui.Live](../../../ui-core/src/Ui/Live.fl).
-При подключении новой вкладки адаптер задаёт начальную таблицу из текущего
-хранилища. Поэтому новая вкладка сразу видит уже отправленные заказы.
-
-1. `orders.search "Анна"` создаёт `Search "Анна"`. После проверки сессии
-   `receive` преобразует его в приватное сообщение `Filter "Анна"`.
-2. `update` вычисляет выборку и открывает первую страницу. Оба результата,
-   `expose model` и `view model`, относятся к одной ревизии.
-3. `expose` возвращает ровно `Props`. Из `view` адаптер берёт HTML для
-   [кадра WebSocket](src/Orders/Wire.fl). Список `ready` остаётся у сервера.
-4. Для `Ship` адаптер сначала проверяет владельца, видимость и статус строки,
-   затем отсутствие квитанции о предыдущей отгрузке. Только после этого он
-   рассылает `Shipped` всем экземплярам. Каждый сохраняет свой фильтр.
-
-В этом примере команды не нужны, их типом служит `Unit`. Для компонента
-с командами объявите тип `Cmd` в модуле и задайте в блоке
-`let commands = Work.policy`, если используете политику из
-[Orders.Work](src/Orders/Work.fl). Исполнение команд остаётся у хоста.
-Необязательный список `let mounted = [Work.Refresh]` задаёт сообщения
-первого перехода при монтировании. Для этого примера с `Work` тип сообщения
-компонента должен совпадать с `Work.Msg`. Восстановление существующего
-экземпляра через `Live.resume` не повторяет этот переход.
-
-### Предложение для подписок и внешнего хранилища
-
-Следующий фрагмент описывает возможный API. Плагин пока не принимает
-`let subscriptions` и показанную ниже серверную разметку `ui` с таблицей.
-В работающем примере приложение само вызывает `Live.broadcast`, а HTML
-строит [Orders.Server.render](src/Orders/Server.fl).
-
-В варианте с внешним хранилищем логика переходов находится в [Orders.Work](src/Orders/Work.fl). У таблицы только один внешний вход `Search String`. Внутренние `Loaded` и `Resolved` поступают через рантайм по ID запущенной команды. Браузер может нажать зарегистрированную кнопку, но не может прислать произвольный `Work.Msg`.
-
-```flick
-component OrdersTable {
-  props { page_size : Int }
-  input Search String
-
   let init props = Work.initial props.page_size
+
   let receive = fun
-    | Search query -> Work.Search query
+    | Search value -> Work.Search value
+    | GoTo page -> Work.GoTo page
+    | Ship id -> Work.Ship id
 
   let update = Work.update
   let commands = Work.policy
 
-  let subscriptions model = [
-    Life.mounted Work.Refresh,
-    OrdersFeed.invalidated Work.Refresh,
-  ]
+  let subscriptions model =
+    if Work.locked model.phase then
+      []
+    else
+      [
+        Life.mounted Work.Refresh,
+        OrdersFeed.invalidated Work.Refresh,
+      ]
 
-  let expose model = {
-    locked = Work.locked model.phase
-    counts = Option.map (fun page ->
-      { shipped = page.shipped; total = page.total }
-    ) model.result
-  }
+  let expose model =
+    match model.result with
+    | None -> Table.initial
+    | Some page -> {
+      locked = model.phase != Work.Idle
+      counts = { total = page.total; shipped = page.shipped }
+      page = model.filter.page
+      pages = page.pages
+    }
 
+  let view model =
+    let html =
+      match model.result with
+      | Some page when model.phase == Work.Idle -> Repository.render page
+      | _ -> Err "No completed page"
+    { revision = model.revision; html }
+}
+```
+
+Из `input` плагин создаёт публичные конструкторы `Input` и поля `search`,
+`go_to`, `ship` записи `Ports`. Параметр `page_size` и ключ размещения `key`
+образуют `Config`. В приватном модуле плагин собирает `spec` для
+[Ui.Live](../../../ui-core/src/Ui/Live.fl). Чтобы посмотреть его, выполните
+`just orders-expand` в корне проекта.
+
+### Первая загрузка и подписка на изменения
+
+1. При создании экземпляра `Work.initial` задаёт фильтр и оставляет
+   `result = None`. В первом переходе `Live.mount` доставляет сообщение
+   `Work.Refresh` из `Life.mounted`. `Work.update` запрашивает `Load filter`
+   с политикой `Latest`.
+2. Хост берёт фактический запуск из `Command.starts`, читает страницу из
+   [Orders.Repository](src/Orders/Repository.fl) и передаёт `Work.Loaded`
+   в `Live.resolve` с тем же портом и ID запуска. Первый [кадр](src/Orders/Wire.fl)
+   содержит HTML и `Props` готовой страницы с ревизией 0. Промежуточные
+   состояния загрузки и ключи операций остаются на сервере.
+3. `orders.search "Анна"` передаёт `Search "Анна"` через `receive`. Сообщение
+   `Work.Search "Анна"` открывает первую страницу с новым фильтром.
+   Каждый завершённый запрос увеличивает ревизию, даже если строки те же.
+4. После изменения каталога приложение вызывает `Live.notify`. Для каждой
+   таблицы рантайм проверяет подписки её текущей модели. Если таблица
+   слушает этот источник, `Work.Refresh` перечитывает **её** фильтр и страницу.
+   У вкладки, которая сейчас отправляет заказ, подписки временно пусты.
+   Она обновится один раз по сообщению `Work.Resolved` с результатом операции.
+
+[Orders.Feed](src/Orders/Feed.fl) задаёт имя источника. Уведомление говорит
+только о том, что данные могли измениться. В нём нет строк из чужой выборки.
+
+```flick
+let changes = Life.source "orders.invalidated"
+let invalidated = Life.on changes
+```
+
+`Life.mounted` действует один раз на поколение. При разрыве связи таблица
+ещё 30 секунд слушает изменения без отправки кадров. `Live.resume` возвращает
+последнюю страницу без нового чтения. После истечения срока создаётся новый
+экземпляр. Его первая загрузка увидит и события, пришедшие в отсутствие вкладок.
+
+Для компонента без подписок блок можно опустить. Старое объявление
+`let mounted = [...]` продолжает работать. При переходе на `let subscriptions`
+перенесите начальные сообщения в `Life.mounted` и уберите `let mounted`.
+
+### Предложение для серверной разметки
+
+Сейчас `Repository.render` передаёт видимые поля в
+[Orders.Server.render](src/Orders/Server.fl). Ниже показан возможный вариант
+`view` с отображением промежуточных фаз для асинхронного хранилища.
+Серверный блок `ui` с этой разметкой пока не поддерживается.
+
+```flick
   let view model = ui {
     stack { gap = 12 }
       status { live = Polite } (text model.notice)
@@ -249,7 +239,6 @@ component OrdersTable {
             on_change = Work.GoTo
           }
   }
-}
 
 let phase_controls = fun
   | Work.Idle -> ui { empty }
@@ -293,8 +282,6 @@ let order_row enabled order = ui {
 }
 ```
 
-В предложенном API `Life.mounted` срабатывает один раз после первого commit. Восстановление соединения с живым экземпляром не запускает его повторно. `OrdersFeed` принадлежит приложению и фильтрует события по правам. Изменение данных вызывает перечитывание страницы. Частые уведомления можно объединять. Во время записи и сверки их поглощает последующее чтение.
-
 ### Контракт команд
 
 | Действие | Решение рантайма | Результат |
@@ -306,7 +293,8 @@ let order_row enabled order = ui {
 
 В этом примере общая блокировка отгрузки выбрана для простоты. Если нужны параллельные отправки разных строк, каждому заказу нужен свой владелец работы. Перемещение между страницами не должно терять сведения об уже принятой операции.
 
-Точный код исполнения из `Orders.Work` использует обычные сервисы Flick.
+В демонстрации Void хранилище находится в памяти. Для подключения внешней службы
+в `Orders.Work` есть следующий интерфейс и исполнитель, проверенный в [WorkTest](test/Orders/WorkTest.fl).
 
 ```flick
 service OrdersRepo =
@@ -344,8 +332,23 @@ let handler =
 в области жизни сервера. [Описание запуска](void/README.md) поясняет обработку
 ответа `101` на Go. В демонстрации отгрузка и рассылка выполняются в памяти.
 
-Дальнейшая интеграция с БД и внешней службой потребует отдельного адаптера
-для выполнения команд `Orders.Work` и получения событий хранилища.
+Кнопка «Добавить заказ №1043» обращается к маршруту Void из `api`.
+
+```flick
+Router.route (Some Method.POST) "/api/orders/received" live.receive_order
+```
+
+После проверки Origin и сессии хост сам добавляет заказ Елены Зайцевой
+и уведомляет слушателей. Повторный запрос возвращает тот же `204` без
+добавления строки и без рассылки. Браузер получает обновление по WebSocket.
+От клиента по этому каналу принимаются только `Search`, `GoTo` и `Ship`.
+
+В примере чтение и изменение каталога происходят внутри одного `Ref.modify`.
+Сокеты получают кадры после выхода из него. Такой способ подходит для
+небольшого демо. При рассылке каждая загрузка отдельно обходит реестр
+в `Live.resolve`. Для большого числа подписчиков стоит обрабатывать результаты
+пакетами. Вызовы внешней БД следует вынести за пределы `Ref.modify`, а события
+получать от сервиса приложения после фиксации транзакции.
 
 **Что обязан сделать прикладной слой**
 
@@ -353,7 +356,7 @@ let handler =
 2. `ship_once` проверяет права и версию в транзакции, сохраняет результат по ключу операции. Для внешней доставки можно записать задачу в транзакционный outbox и передать тот же ключ исполнителю. Подпись «Отправлен» допустима, когда её подтверждает договорённый бизнес-результат. При постановке в очередь нужен отдельный статус.
 3. `lookup` проверяет результат операции у авторитетного источника. Если его нет или он неясен, возвращает `Uncertain`. Пустой результат поиска не подтверждает отгрузку.
 4. После разрыва **браузер ↔ Void** у сервера уже может быть результат. Восстановить публичную проекцию, не повторяя запись. После разрыва **Void ↔ внешняя служба** сам сервер может получить `Uncertain`. Тогда `Sync` запрашивает `Receipt`. При полном перезапуске приложения для восстановления нужны сохранённые сведения об операциях.
-5. Асинхронный адаптер исполняет только `Start run`, возвращает сообщение через `Host.resolve root run.id` и отменяет работу по `Interrupt`. `Join` завершает очистку. [Ui.Effects.Driver](../../../ui-core/src/Ui/Effects.fl) сейчас принимает синхронный callback с `State`. Подключать сетевой обработчик напрямую вместо этого callback нельзя. Исполнение сессии, фибры, очередь и протокол остаются задачей серверного адаптера.
+5. Асинхронный адаптер исполняет только `Start run`, возвращает сообщение через `Live.resolve` с исходным портом и ID запуска и отменяет работу по `Interrupt`. `Join` завершает очистку. [Ui.Effects.Driver](../../../ui-core/src/Ui/Effects.fl) сейчас принимает синхронный callback с `State`. Подключать сетевой обработчик напрямую вместо этого callback нельзя. Исполнение сессии, фибры, очередь и протокол остаются задачей серверного адаптера.
 
 ## 5. Клиентские эффекты и жизненный цикл
 
@@ -545,6 +548,12 @@ let progress percent =
 
 Из корня репозитория запустите `just orders-test`. В [WorkTest](test/Orders/WorkTest.fl) `Play.attach` запускает команды по виртуальным часам, а реализация `OrdersRepo` заменена тестовой. `Replay.managed` сверяет фактические запуски и завершения без повторного вызова сервиса.
 
+В браузере журнал различает `Mounted`, `Projected` и `Resumed`. Событие
+`OrdersFeed` подтверждает ответ склада в инициировавшей вкладке. На сервере
+`Orders.LiveServer.loads` восстанавливает список реально запущенных чтений
+из журнала `Live.replay`. Можно проверить число обращений и фильтры без
+повторного чтения данных. Содержимое фильтров остаётся на сервере.
+
 В тесте внешнего сервиса ожидается такая цепочка событий.
 
 ```text
@@ -563,6 +572,7 @@ Summary       counts changed                   обновление после c
 
 `just orders-void-test` запускает [приложение Void](void/README.md) и проверяет
 Origin, отзыв сессии и работу таблицы в двух вкладках. [LiveServerTest](test/Orders/LiveServerTest.fl)
-проверяет доступ при возобновлении, отгрузку и истечение срока жизни экземпляра.
+проверяет начальную загрузку, фильтры подписчиков, повторную доставку события,
+отгрузку и восстановление до истечения срока жизни экземпляра.
 Для перезапуска процесса, доставки патчей, скрытия экрана и удаления виджета
 во время работы нужны отдельные проверки. Нужны счётчики вызовов mount, update, dispose, регистраций слушателей и живых GPU-ресурсов. Ни один из этих сценариев не покрывается одним тестом HTTP-демо.

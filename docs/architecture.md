@@ -35,6 +35,8 @@ The browser host receives a portable view from Flick. `Ui.Web` projects elements
 
 For [live pages](../packages/ui-web/examples/orders/src/Orders/LivePage.fl), `Ui.Page` describes a keyed server slot and its client views. [Ui.Live](../packages/ui-core/README.md#server-lifetimes) owns private instances across requests. A server port identifies an epoch, path and generation. Each public frame pairs the HTML and props of one committed revision. The application authenticates actions, provides the clock and schedules expiry. The [Void example](../packages/ui-web/examples/orders/void/README.md) mounts the WebSocket along with ordinary API and static routes on one listener.
 
+The [server component](../tools/components/README.md#load-on-mount-and-refresh-on-events) declares a pure `subscriptions model` function. `Life.mounted` supplies the first load once per lifetime. The application owns the [orders feed](../packages/ui-web/examples/orders/src/Orders/Feed.fl) and calls `Live.notify` after a change. Each listening instance maps the signal to a private message using its current model. A detached instance can refresh during the grace period and resume with the latest page.
+
 ## Roadmap
 
 ### Track 1: Portable MVU core & testing
