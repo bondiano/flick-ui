@@ -190,8 +190,13 @@ def simulator():
             run(*SIM, "delete", udid, timeout=60)
 
 
-def exercise(udid, app, interactive=False):
-    run(*SIM, "install", udid, app, timeout=90)
+def exercise(udid, app, *, first_install, interactive=False):
+    # On a newly booted CI simulator the first install can exceed 90s
+    # even after bootstatus finishes. Later installs use the same device.
+    limit = 180 if first_install else 90
+    started = monotonic()
+    run(*SIM, "install", udid, app, timeout=limit)
+    print(f"Installed {app.name} in {monotonic() - started:.2f} seconds (limit {limit}s)", flush=True)
     if interactive:
         run(*SIM, "launch", "--console", udid, BUNDLE)
         return
@@ -236,10 +241,10 @@ def main():
         bridge(False)
         apps = {mode: package(sdk, mode) for mode in ("native", "prototype", "fake")}
         with simulator() as udid:
-            for mode, app in apps.items():
+            for index, (mode, app) in enumerate(apps.items()):
                 started = monotonic()
                 print(f"Testing {mode}", flush=True)
-                exercise(udid, app)
+                exercise(udid, app, first_install=index == 0)
                 print(f"Passed {mode} in {monotonic() - started:.2f} seconds", flush=True)
                 run(*SIM, "uninstall", udid, BUNDLE, timeout=60)
         return
@@ -250,7 +255,7 @@ def main():
     app = package(sdk, command if command in ("prototype", "fake") else "native")
     if command != "build":
         with simulator() as udid:
-            exercise(udid, app, command == "run")
+            exercise(udid, app, first_install=True, interactive=command == "run")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,11 @@ Set `DEVELOPER_DIR` to the selected Xcode developer directory when necessary.
 No existing simulator is reused. Each interactive or UI run creates a dedicated
 device and deletes it on exit. Stop a console run with Ctrl-C.
 
+The first install on a newly booted simulator can be slow even after
+`bootstatus` finishes. The driver allows 180 seconds for that install and
+90 seconds for each subsequent one on the same device. The `Installed` line
+reports the time spent in `simctl install` separately from XCUITest.
+
 ```sh
 python3 -B targets/apple/Tests/test_driver.py
 python3 targets/apple/apple.py doctor

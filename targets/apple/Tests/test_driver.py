@@ -61,6 +61,60 @@ class Destination(unittest.TestCase):
             shutdown.assert_called_once_with([*apple.SIM, "shutdown", "owned"], timeout=60, check=False)
 
 
+class Installation(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(apple, OUT=root, check_toolchain=lambda: root,
+                                        runtime=lambda: None, bridge=lambda fake: None,
+                                        package=lambda sdk, mode: Path(mode + ".app")))
+        self.enterContext(patch.object(apple, "output", side_effect=self.output))
+        self.enterContext(patch.object(apple.subprocess, "run"))
+        self.run = self.enterContext(patch.object(apple, "run"))
+        self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    @staticmethod
+    def output(*args):
+        if args[:3] == (*apple.SIM, "create"):
+            return "owned"
+        return json.dumps({"result": "Passed", "passedTests": 4, "skippedTests": 0})
+
+    def drive(self, command):
+        with patch.object(sys, "argv", ["apple.py", command]):
+            apple.main()
+
+    def test_only_first_install_on_a_new_simulator_can_take_two_minutes(self):
+        installs = []
+
+        def run(*args, timeout=None):
+            if args[:3] != (*apple.SIM, "install"):
+                return
+            seconds = 120 if not installs else 10
+            if seconds > timeout:
+                raise subprocess.TimeoutExpired(args, timeout)
+            installs.append((args[-1].name, timeout))
+
+        self.run.side_effect = run
+        self.drive("suite")
+        self.assertEqual(installs, [("native.app", 180), ("prototype.app", 90), ("fake.app", 90)])
+        self.assertEqual(self.log.getvalue().count("Installed "), 3)
+        installs.clear()
+        self.drive("prototype")
+        self.assertEqual(installs, [("prototype.app", 180)])
+
+    def test_failed_install_stops_before_xctest_and_releases_the_device(self):
+        for error in (subprocess.TimeoutExpired("install", 180), subprocess.CalledProcessError(1, "install")):
+            with self.subTest(error=error):
+                self.run.reset_mock()
+                self.run.side_effect = [None, error, None]
+                with self.assertRaises(type(error)):
+                    self.drive("suite")
+                self.assertEqual(self.run.call_args_list, [
+                    call(*apple.SIM, "bootstatus", "owned", "-b", timeout=240),
+                    call(*apple.SIM, "install", "owned", Path("native.app"), timeout=180),
+                    call(*apple.SIM, "delete", "owned", timeout=60),
+                ])
+
+
 class Publication(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
