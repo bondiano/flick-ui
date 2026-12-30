@@ -1,0 +1,194 @@
+/// One module-scoped MVU component. The typed update and view signatures
+/// keep authored handlers pure. No outputs or callbacks enter the Model.
+module Syntax.Component exposing (expand)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Actions as Actions
+import Syntax.Build as A exposing (Code)
+import Syntax.ClientMessages as M exposing (Messages, Variant)
+import Syntax.ComponentRead as C exposing (Field, Parts)
+import Syntax.Schema as SchemaCode
+import Syntax.Read as R exposing (Word)
+import Syntax.View as View
+import Syntax.Server as Server
+import Syntax.ServerRead as ServerRead
+import Bytes
+
+type alias Component = {
+  block : B.Block
+  name : Word
+  parts : Parts
+  props : List Field
+  state : List Field
+  view : View.View
+}
+
+fields : List Field -> List (String, Code)
+let fields = List.map (fun field -> (field.label, A.ty field.at field.ty)) _
+
+props_type : Component -> Code
+let props_type c =
+  if List.is_empty c.props then
+    A.ty c.name.span "Unit"
+  else
+    A.fields (R.span c.parts.props) (fields c.props)
+
+declarations : Component -> List Variant -> List Code
+let declarations c variants =
+  let at = c.name.span
+  let state = R.span c.parts.state
+  let classes = ["Eq", "Show"]
+  case_ : Variant -> (String, List Code)
+  let case_ v = (v.tag, List.map (A.ty v.at) v.payload)
+  let output =
+    match c.parts.output with
+    | None -> A.alias at "Output" (A.ty at "Unit")
+    | Some (tag, ty) -> A.adt tag.span "Output" [(tag.text, [A.ty ty.span ty.text])] classes
+  let cmd =
+    match c.view.refs with
+    | [] -> A.alias at "Cmd" (A.ty at "Unit")
+    | [(_, ref_at), ..._] -> A.adt ref_at "Cmd" [("Focus", [A.ty ref_at "String"])] classes
+  [
+    A.alias at "Props" (props_type c),
+    A.alias state "Model" (A.fields state (fields c.state)),
+    A.adt at "Msg" (List.map case_ variants) classes,
+    output,
+    cmd,
+  ]
+    ++ SchemaCode.record at "Model" (C.types c.state)
+    ++ SchemaCode.adt at "Msg" (List.map (fun v -> (v.tag, v.payload)) variants)
+
+update_body : Component -> Messages -> Code
+let update_body c msgs =
+  let at = c.name.span
+  let arms = List.map (fun arm -> (arm.pattern, arm.body)) msgs.arms
+  let body = A.cases at (A.name at "message") arms
+  if List.is_empty msgs.params then
+    body
+  else
+    // Authored branches bind authored props and model. The binding arms
+    // continue to use generated names in the outer scope.
+    let site = R.span c.parts.update
+    let explicit = A.lambda site msgs.params body
+    A.apply site explicit [A.name site "props", A.name site "model"]
+
+sources : Component -> Messages -> Code
+let sources c msgs =
+  site : Variant -> A.Site
+  let site v =
+    let branch = List.find_last (_.tag == v.tag) msgs.arms
+    let at = Option.with_default v.at (Option.map .at branch)
+    (v.tag, at, None, "")
+  A.locations c.block (List.map site msgs.variants)
+
+definitions : Component -> Messages -> List Code
+let definitions c msgs =
+  let at = c.name.span
+  let model = A.ty at "Model"
+  let msg = A.ty at "Msg"
+  let props = A.ty at "Props"
+  let action = A.type_app at "Ui.Component.Action" [A.ty at "Cmd", A.ty at "Output"]
+  let node = A.type_app at "Ui.Node.Node" [msg]
+  let next = A.type_app at "Ui.Core.Next" [model, action]
+  let update = A.arrow at props (A.arrow at model (A.arrow at msg next))
+  let program = A.type_app at "Ui.Core.Program" [model, msg, node, action]
+  let data =
+    A.record at [
+      ("name", A.text at c.name.text),
+      ("init", A.name at "init"),
+      ("update", A.call at "update" [A.name at "props"]),
+      ("view", A.call at "view" [A.name at "props"]),
+    ]
+  let state = R.span c.parts.state
+  let markup = R.span c.parts.markup
+  initial : Field -> Option (String, Code)
+  let initial field = Option.map (field.label, _) field.initial
+  let init = A.record state (List.filter_map initial c.state)
+  [
+    A.signature state "init" model,
+    A.binding state "init" [] init,
+    A.signature at "update" update,
+    A.binding at "update" (List.map (A.var at) ["props", "model", "message"]) (update_body c msgs),
+    A.signature markup "view" (A.arrow at props (A.arrow at model node)),
+    A.binding markup "view" [A.var at "props", A.var at "model"] c.view.node,
+    A.signature at "program" (A.arrow at props program),
+    A.binding at "program" [A.var at "props"] data,
+    sources c msgs,
+  ]
+
+client : List Field -> Word -> Word -> String -> List Code
+let client props tag ty event =
+  let at = tag.span
+  let wiring = A.name at "wiring"
+  field : Field -> (String, Code)
+  let field prop = (prop.label, A.get prop.at wiring prop.label)
+  let config =
+    if List.is_empty props then A.expr at B.ExprUnit else A.record at (List.map field props)
+  let input = A.ty at "input"
+  let callback = A.arrow at (A.ty ty.span ty.text) input
+  let options = A.fields at (fields props ++ [(event, callback)])
+  let action = A.type_app at "Ui.Component.Action" [A.ty at "Cmd", input]
+  let result = A.type_app at "Ui.Component.Client" [A.ty at "Model", A.ty at "Msg", action]
+  let pattern = A.con at tag.text [A.var at "payload"]
+  let body = A.apply at (A.get at wiring event) [A.name at "payload"]
+  let route = A.lambda at [pattern] body
+  let connected = A.call at "Ui.Component.connect" [A.call at "program" [config], route]
+  [
+    A.signature at "client" (A.arrow at options result),
+    A.binding at "client" [A.var at "wiring"] connected,
+  ]
+
+placement : Component -> Result B.Diagnostic (List Code)
+let placement c =
+  match c.parts.output with
+  | None -> Ok []
+  | Some (tag, _) when tag.text == "Focus" && not (List.is_empty c.view.refs) ->
+    Err (S.error "Output conflicts with Focus command" tag.span)
+  | Some (tag, ty) ->
+    let event = "on_" ++ R.snake tag.text
+    if List.any (_.label == event) c.props then
+      Err (S.error ("Output conflicts with prop " ++ event) tag.span)
+    else
+      Ok (client c.props tag ty event)
+
+assemble : Component -> List Code -> Result B.Diagnostic B.Arena
+let assemble c wiring =
+  let env : Actions.Env = {
+    block = c.block
+    fields = C.types c.state
+    props = C.types c.props
+    refs = c.view.refs
+    output = Option.map (fun (tag, _) -> tag.text) c.parts.output
+    argument = None
+  }
+  match M.read env c.parts c.view.bindings with
+  | Err err -> Err err
+  | Ok msgs ->
+    let defs = declarations c msgs.variants ++ definitions c msgs ++ wiring
+    Ok (A.finish (S.whole c.block) defs)
+
+lower : B.Block -> Word -> Parts -> Result B.Diagnostic B.Arena
+let lower block name parts =
+  match (C.record false parts.props, C.record true parts.state) with
+  | (Err e, _) -> Err e
+  | (_, Err e) -> Err e
+  | (Ok props, Ok state) ->
+    match View.lower block parts.markup (C.types state) with
+    | Err e -> Err e
+    | Ok view ->
+      let c = { block; name; parts; state; props; view }
+      placement c |> Result.bind (assemble c)
+
+expand : B.Block -> Bytes.Bytes -> Result B.Diagnostic B.Arena
+let expand block state =
+  let (args, body) = R.split block
+  match (args, R.siblings body) with
+  | (_, Err e) -> Err e
+  | ([name], Ok rows) when C.named name ->
+    if ServerRead.is_server rows then
+      ServerRead.read name rows |> Result.bind (Server.lower state)
+    else
+      C.parts block rows |> Result.bind (lower block name)
+  | ([_], _) -> Err (S.error "Expected a component name" (R.span args))
+  | _ -> Err (S.error "Expected component Name { ... }" (S.whole block))

@@ -1,0 +1,14 @@
+schema-version = 1
+
+[package]
+name = "ui-syntax"
+version = "0.1.0"
+flick = ">=0.5, <0.6"
+plugin = "plugin/component.wasm"
+
+[project]
+kind = "lib"
+source-dir = "src"
+
+[dependencies]
+std = "0.5.0"

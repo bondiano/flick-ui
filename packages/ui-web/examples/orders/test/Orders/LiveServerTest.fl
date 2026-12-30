@@ -1,0 +1,125 @@
+module Orders.LiveServerTest
+
+import Orders.LiveServer as Server exposing (Frame, StateOf)
+import Orders.Table as Table exposing (Input(..))
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Live as Live
+
+a : Live.Access
+let a = { owner = "customer-a"; allowed = true; now = 0 }
+
+b : Live.Access
+let b = { ...a; owner = "customer-b" }
+
+path : Core.InstancePath
+let path = Core.child_path (Core.root_path "OrdersPage") "OrdersTable" (Some "main")
+
+first : Live.Port
+let first = { epoch = "start"; path; generation = 1 }
+
+second : Live.Port
+let second = { ...first; generation = 2 }
+
+type alias Delivery = (Result Live.Error (List Frame), StateOf)
+
+pair : StateOf
+let pair =
+  let (_, one) = Server.attach a path None (Server.empty "start" 2)
+  let (_, both) = Server.attach b path None one
+  both
+
+frames : Result Live.Error (List Frame) -> List Frame
+let frames result = Option.with_default [] (Result.to_option result)
+
+outcome : Delivery -> Result Live.Error (List Frame)
+let outcome delivery =
+  let (result, _) = delivery
+  result
+
+only : Result Live.Error (List Frame) -> Option Frame
+let only result =
+  match frames result with
+  | [frame] -> Some frame
+  | _ -> None
+
+contains : String -> Frame -> Bool
+let contains text frame = String.contains text frame.html
+
+suite "orders live server" {
+  test "same key, distinct pages, independent filters and duplicate Apply events" {
+    let (left, current) = Server.send a first (GoTo 2) pair
+    expect (Option.map .props (only left)) |> to.equal (Some {
+      locked = false
+      counts = { total = 6; shipped = 1 }
+      page = 2
+      pages = 3
+    })
+    expect (Option.map (contains "#1040") (only left)) |> to.equal (Some true)
+    expect (Option.map (contains "#1042") (only left)) |> to.equal (Some false)
+    let (right, applied) = Server.send b second (Search "  вОЛКОВА  ") current
+    expect (Option.map .revision (only right)) |> to.equal (Some 1)
+    expect (Option.map (.props.counts) (only right)) |> to.equal (Some { total = 1; shipped = 0 })
+    expect (Option.map (contains "#1042") (only right)) |> to.equal (Some true)
+    let (again, _) = Server.send b second (Search "  вОЛКОВА  ") applied
+    expect (Option.map .revision (only again)) |> to.equal (Some 2)
+    expect (Option.map .props (only again)) |> to.equal (Option.map .props (only right))
+    expect (Option.map .html (only again)) |> to.equal (Option.map .html (only right))
+  }
+
+  test "one write publishes the matching summary and rows to each attached peer" {
+    let (_, applied) = Server.send b second (Search "1042") pair
+    let (result, changed) = Server.send a first (Ship "1042") applied
+    let commits = frames result
+    expect (List.length commits) |> to.equal 2
+    let left = List.find (_.port == first) commits
+    let right = List.find (_.port == second) commits
+    expect (Option.map .revision left) |> to.equal (Some 1)
+    expect (Option.map .revision right) |> to.equal (Some 2)
+    expect (Option.map (.props.counts) left) |> to.equal (Some { total = 6; shipped = 2 })
+    expect (Option.map (.props.counts) right) |> to.equal (Some { total = 1; shipped = 1 })
+    expect (Option.map (contains "Отправлен") right) |> to.equal (Some true)
+    expect (Option.map (contains "#1041") right) |> to.equal (Some false)
+    expect (List.any (contains "data-ship") commits) |> to.equal false
+    expect (String.contains "orders-private-operation:" (show commits)) |> to.equal false
+    expect (String.contains a.owner (show commits)) |> to.equal false
+    expect (outcome (Server.send b second (Ship "1042") changed)) |> to.equal (Err Live.Forbidden)
+    let (fresh, _) = Server.attach { ...a; owner = "new" } path None changed
+    expect (Result.map (.props.counts.shipped) fresh) |> to.equal (Ok 2)
+  }
+
+  test "detached peers advance, resume without a second mount, and expire at the deadline" {
+    let (_, applied) = Server.send b second (Search "1042") pair
+    let waiting = Server.detach b second applied
+    let (result, changed) = Server.send a first (Ship "1042") waiting
+    expect (List.map .port (frames result)) |> to.equal [first]
+    let (forbidden, _) = Server.attach a path (Some second) changed
+    expect forbidden |> to.equal (Err Live.Forbidden)
+    let (again, restored) = Server.attach { ...b; now = 29999 } path (Some second) changed
+    expect (Result.map .revision again) |> to.equal (Ok 2)
+    expect (Result.map .port again) |> to.equal (Ok second)
+    expect (Result.map (.props.counts) again) |> to.equal (Ok { total = 1; shipped = 1 })
+    expect (Result.map (contains "Отправлен") again) |> to.equal (Ok true)
+    let waiting_again = Server.detach { ...b; now = 30000 } second restored
+    let expired = Server.expire 60000 waiting_again
+    expect (Server.ports expired) |> to.equal [first]
+    let (late, _) = Server.attach { ...b; now = 60001 } path (Some second) expired
+    expect late |> to.equal (Err Live.Stale)
+    let closed = Server.close a first (Server.close a first expired)
+    expect (Server.ports closed) |> to.equal []
+  }
+
+  test "invalid pages, writes outside the current page and obsolete ports have no effect" {
+    let (invalid, unchanged) = Server.send a first (GoTo 4) pair
+    expect invalid |> to.equal (Err Live.Stale)
+    expect (outcome (Server.send a first (Ship "1039") unchanged)) |> to.equal (Err Live.Forbidden)
+    expect (outcome (Server.send a first (Ship "1041") unchanged)) |> to.equal (Err Live.Forbidden)
+    let (result, next) = Server.send a first (Search "missing") unchanged
+    expect (Option.map .revision (only result)) |> to.equal (Some 1)
+    expect (Option.map .props (only result)) |> to.equal (Some { ...Table.initial; locked = false })
+    expect (Option.map (contains "Заказы не найдены") (only result)) |> to.equal (Some true)
+    expect (outcome (Server.send a first (Ship "1042") next)) |> to.equal (Err Live.Forbidden)
+    let (_, replaced) = Server.attach a path None (Server.close a first next)
+    expect (outcome (Server.send a first (Ship "1042") replaced)) |> to.equal (Err Live.Stale)
+  }
+}

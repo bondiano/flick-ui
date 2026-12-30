@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Заказы · Flick UI Live</title>
+  <link rel="stylesheet" href="/style.css">
+  <!-- imports -->
+  <!-- source lines -->
+  <script type="module" src="/live.mjs"></script>
+</head>
+<body class="live">
+  <header>
+    <strong>Flick UI</strong>
+    <span>Заказы в реальном времени</span>
+    <output data-connection>Подключение…</output>
+  </header>
+  <main>
+    <section aria-label="Заказы">
+      <div data-ui-root="orders-page"></div>
+      <nav aria-label="Страницы" hidden>
+        <button id="prev" type="button">Назад</button>
+        <span id="current"></span>
+        <button id="next" type="button">Вперёд</button>
+      </nav>
+      <p id="notice" role="status"></p>
+    </section>
+    <aside aria-labelledby="journal">
+      <h2 id="journal">Журнал событий</h2>
+      <p>Откройте <a href="/live.html" target="_blank" rel="noopener">вторую вкладку</a> и отправьте заказ. Таблица обновится в обеих вкладках, а черновик останется в каждой свой.</p>
+      <div class="network">
+        <button id="toggle" type="button">Отключиться</button>
+        <span id="revision"></span>
+      </div>
+      <ol id="trace" aria-label="Последние события"></ol>
+    </aside>
+  </main>
+</body>
+</html>

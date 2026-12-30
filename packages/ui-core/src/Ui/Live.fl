@@ -1,0 +1,360 @@
+/// Transport-independent server instances. A host serializes these transitions
+/// (for example with Ref.modify), then publishes the projection and interprets
+/// command events only after committing the returned registry.
+module Ui.Live exposing (
+  Settings,
+  Access,
+  Port,
+  Spec,
+  Registry,
+  Error(..),
+  Commit,
+  Transaction,
+  Replay,
+  empty,
+  mount,
+  snapshot,
+  send,
+  push,
+  broadcast,
+  resolve,
+  detach,
+  resume,
+  expire,
+  close,
+  ports,
+  replay,
+)
+
+import Ui.Command as Cmd
+import Ui.Core as Core
+
+/// Supply a fresh epoch per host start. Time and grace use the caller's
+/// monotonic ticks. Detached instances still occupy their owner's quota.
+type alias Settings = { epoch : String; grace : Int; per_owner : Int }
+
+/// Authenticated by the embedding application for this specific operation.
+type alias Access = { owner : String; allowed : Bool; now : Int }
+
+/// A port routes an action, it grants no authority. The owner stays private.
+type alias Port = { epoch : String; path : Core.InstancePath; generation : Int }
+
+type alias Spec model msg cmd input projection = {
+  program : Core.Program model msg projection cmd
+  receive : input -> msg
+  mounted : List msg
+  policy : cmd -> (String, Core.Policy)
+}
+
+type Error = Forbidden | Limit | Occupied | Stale | Detached | Attached | Late
+  deriving Eq, Show
+
+/// Only the projection and revision belong in a public frame. The scheduler
+/// events are private host instructions. Never send a frame while detached.
+type alias Commit projection cmd = {
+  port : Port
+  revision : Int
+  projection : projection
+  attached : Bool
+  events : List (Cmd.Event cmd)
+}
+
+type alias Replay projection msg cmd = {
+  projection : projection
+  messages : List msg
+  starts : List (Cmd.Run cmd)
+}
+
+/// A receipt retires one run before the batch. Keep no intermediate Models.
+type alias Batch msg = { receipt : Option Int; messages : List msg }
+
+type alias Slot model msg cmd = {
+  owner : String
+  port : Port
+  until : Option Int
+  initial : model
+  model : model
+  revision : Int
+  batches : List (Batch msg)
+  scheduler : Cmd.StateOf cmd
+}
+
+type alias Pool model msg cmd = {
+  settings : Settings
+  next : Int
+  slots : List (Slot model msg cmd)
+}
+
+type Registry model msg cmd = Registry (Pool model msg cmd)
+
+type alias Transaction model msg cmd projection =
+  (
+    Result Error (Commit projection cmd),
+    Registry model msg cmd,
+  )
+
+empty : Settings -> Registry model msg cmd
+let empty settings = Registry { settings; next = 1; slots = [] }
+
+/// Hosts can diff the ports around a transition to release external resources.
+ports : Registry model msg cmd -> List Port
+let ports = fun
+  | Registry pool -> List.map .port pool.slots
+
+retained : Int -> Registry model msg cmd -> Pool model msg cmd
+let retained now = fun
+  | Registry pool ->
+    let keep = fun slot ->
+      match slot.until with
+      | None -> true
+      | Some deadline -> now < deadline
+    { ...pool; slots = List.filter keep pool.slots }
+
+expire : Int -> Registry model msg cmd -> Registry model msg cmd
+let expire now registry = Registry (retained now registry)
+
+lookup : Access -> Port -> Pool model msg cmd -> Result Error (Slot model msg cmd)
+let lookup access port pool =
+  if not access.allowed then
+    Err Forbidden
+  else
+    match List.find (_.port == port) pool.slots with
+    | None -> Err Stale
+    | Some slot when slot.owner != access.owner -> Err Forbidden
+    | Some slot -> Ok slot
+
+replace : Slot model msg cmd -> Pool model msg cmd -> Registry model msg cmd
+let replace slot pool =
+  let others = List.filter (_.port != slot.port) pool.slots
+  Registry { ...pool; slots = List.append [slot] others }
+
+advance :
+  Spec model msg cmd input projection ->
+  Core.InstanceScope ->
+  (model, Cmd.StateOf cmd) ->
+  msg ->
+  (model, Cmd.StateOf cmd)
+let advance spec owner state msg =
+  let (model, running) = state
+  let next = spec.program.update model msg
+  let submit = fun scheduler value ->
+    let (name, policy) = spec.policy value
+    Cmd.submit { owner; name; policy; value } scheduler
+  (Core.next_model next, List.fold_left submit running (Core.next_cmds next))
+
+reduce :
+  Spec model msg cmd input projection ->
+  Port ->
+  (model, Cmd.StateOf cmd) ->
+  Batch msg ->
+  (model, Cmd.StateOf cmd)
+let reduce spec port state batch =
+  let (model, running) = state
+  let ready =
+    match batch.receipt with
+    | None -> running
+    | Some id -> Cmd.finish id running
+  let scope_id = { path = port.path; generation = port.generation }
+  List.fold_left (advance spec scope_id) (model, ready) batch.messages
+
+publish :
+  Spec model msg cmd input projection ->
+  Slot model msg cmd ->
+  Batch msg ->
+  (Commit projection cmd, Slot model msg cmd)
+let publish spec slot batch =
+  let (model, running) = reduce spec slot.port (slot.model, slot.scheduler) batch
+  let (events, scheduler) = Cmd.take_events running
+  let changed = not (List.is_empty batch.messages)
+  let revision = if changed then slot.revision + 1 else slot.revision
+  let batches = if changed then List.append [batch] slot.batches else slot.batches
+  let commit = {
+    port = slot.port
+    revision
+    projection = spec.program.view model
+    attached = Option.is_none slot.until
+    events
+  }
+  (commit, { ...slot; model; scheduler; revision; batches })
+
+commit_batch :
+  Spec model msg cmd input projection ->
+  Pool model msg cmd ->
+  Slot model msg cmd ->
+  Batch msg ->
+  Transaction model msg cmd projection
+let commit_batch spec pool slot batch =
+  let (result, updated) = publish spec slot batch
+  (Ok result, replace updated pool)
+
+/// Call only after a successful attachment. A failed authorization or quota
+/// check acquires no lifetime. An existing owner/path must resume or close.
+mount :
+  Spec model msg cmd input projection ->
+  Access ->
+  Core.InstancePath ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let mount spec access path registry =
+  let pool = retained access.now registry
+  let owned = List.filter (_.owner == access.owner) pool.slots
+  if not access.allowed then
+    (Err Forbidden, Registry pool)
+  else if List.any (_.port.path == path) owned then
+    (Err Occupied, Registry pool)
+  else if List.length owned >= pool.settings.per_owner then
+    (Err Limit, Registry pool)
+  else
+    let port = { epoch = pool.settings.epoch; path; generation = pool.next }
+    let slot = {
+      owner = access.owner
+      port
+      until = None
+      initial = spec.program.init
+      model = spec.program.init
+      revision = 0
+      batches = []
+      scheduler = Cmd.empty
+    }
+    commit_batch spec { ...pool; next = pool.next + 1 } slot {
+      receipt = None
+      messages = spec.mounted
+    }
+
+type Delivery input msg = Client (List input) | Domain (List msg) | Completed Int msg | Resume
+
+apply_delivery :
+  Spec model msg cmd input projection ->
+  Pool model msg cmd ->
+  Slot model msg cmd ->
+  Delivery input msg ->
+  Transaction model msg cmd projection
+let apply_delivery spec pool slot delivery =
+  let commit = commit_batch spec pool slot
+  match delivery with
+  | Client _ when Option.is_some slot.until -> (Err Detached, Registry pool)
+  | Client values -> commit { receipt = None; messages = List.map spec.receive values }
+  | Domain messages -> commit { receipt = None; messages }
+  | Completed id _ when not (List.any (_.id == id) (Cmd.active slot.scheduler)) -> (
+    Err Late,
+    Registry pool,
+  )
+  | Completed id msg -> commit { receipt = Some id; messages = [msg] }
+  | Resume when Option.is_none slot.until -> (Err Attached, Registry pool)
+  | Resume -> commit_batch spec pool { ...slot; until = None } { receipt = None; messages = [] }
+
+deliver :
+  Spec model msg cmd input projection ->
+  Access ->
+  (Port, Delivery input msg) ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let deliver spec access request registry =
+  let (port, delivery) = request
+  let pool = retained access.now registry
+  match lookup access port pool with
+  | Err reason -> (Err reason, Registry pool)
+  | Ok slot -> apply_delivery spec pool slot delivery
+
+/// No messages, new revision, command starts or mount work on a read.
+snapshot :
+  Spec model msg cmd input projection ->
+  Access ->
+  Port ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let snapshot spec access port = deliver spec access (port, Client [])
+
+/// Only this entry point accepts decoded public actions from a peer.
+send :
+  Spec model msg cmd input projection ->
+  Access ->
+  (Port, List input) ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let send spec access request =
+  let (port, inputs) = request
+  deliver spec access (port, Client inputs)
+
+/// Server-only domain notifications can advance a detached lifetime.
+push :
+  Spec model msg cmd input projection ->
+  Access ->
+  (Port, List msg) ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let push spec access request =
+  let (port, messages) = request
+  deliver spec access (port, Domain messages)
+
+/// Use only for domain events shared by every owner in this registry.
+/// Deliver owner-specific data through push after checking access.
+broadcast :
+  Spec model msg cmd input projection ->
+  Int ->
+  List msg ->
+  Registry model msg cmd ->
+  (List (Commit projection cmd), Registry model msg cmd)
+let broadcast spec now messages registry =
+  let pool = retained now registry
+  let changed = List.map (fun slot -> publish spec slot { receipt = None; messages }) pool.slots
+  let commits = List.map (fun (item, _) -> item) changed
+  let slots = List.map (fun (_, slot) -> slot) changed
+  (commits, Registry { ...pool; slots })
+
+/// Completion IDs are local to the originating port. A late or repeated
+/// completion cannot release capacity or enter the domain update.
+resolve :
+  Spec model msg cmd input projection ->
+  Access ->
+  (Port, Int, msg) ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let resolve spec access completion =
+  let (port, id, msg) = completion
+  deliver spec access (port, Completed id msg)
+
+/// Repeated disconnects never extend the original deadline. Only the owner
+/// may release a connection, including after its action access was revoked.
+detach : Access -> Port -> Registry model msg cmd -> Registry model msg cmd
+let detach access port registry =
+  let pool = retained access.now registry
+  match lookup { ...access; allowed = true } port pool with
+  | Ok slot when Option.is_none slot.until ->
+    let until = Some (access.now + pool.settings.grace)
+    expire access.now (replace { ...slot; until } pool)
+  | _ -> Registry pool
+
+resume :
+  Spec model msg cmd input projection ->
+  Access ->
+  Port ->
+  Registry model msg cmd ->
+  Transaction model msg cmd projection
+let resume spec access port = deliver spec access (port, Resume)
+
+close : Access -> Port -> Registry model msg cmd -> Registry model msg cmd
+let close access port registry =
+  let pool = retained access.now registry
+  let keep = fun slot -> slot.port != port || slot.owner != access.owner
+  Registry { ...pool; slots = List.filter keep pool.slots }
+
+/// Private offline inspection. Rebuild policy admission and queue promotions
+/// from the retained initial snapshot, the message batches and their receipts.
+replay :
+  Spec model msg cmd input projection ->
+  Access ->
+  Port ->
+  Registry model msg cmd ->
+  Result Error (Replay projection msg cmd)
+let replay spec access port registry =
+  match lookup access port (retained access.now registry) with
+  | Err reason -> Err reason
+  | Ok slot ->
+    let batches = List.reverse slot.batches
+    let (model, scheduler) = List.fold_left (reduce spec port) (slot.initial, Cmd.empty) batches
+    Ok {
+      projection = spec.program.view model
+      messages = List.flat_map .messages batches
+      starts = Cmd.starts (Cmd.history scheduler)
+    }

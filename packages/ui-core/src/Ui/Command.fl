@@ -15,6 +15,7 @@ module Ui.Command exposing (
   active,
   waiting,
   history,
+  take_events,
   starts,
 )
 
@@ -57,6 +58,12 @@ let waiting = fun
 history : StateOf cmd -> List (Event cmd)
 let history = fun
   | Scheduler pool -> List.reverse pool.events
+
+/// Drain a host's private scheduler after a transition. The returned state
+/// keeps its running work, queue and next ID without retaining past payloads.
+take_events : StateOf cmd -> (List (Event cmd), StateOf cmd)
+let take_events = fun
+  | Scheduler pool -> (List.reverse pool.events, Scheduler { ...pool; events = [] })
 
 starts : List (Event cmd) -> List (Run cmd)
 let starts events =

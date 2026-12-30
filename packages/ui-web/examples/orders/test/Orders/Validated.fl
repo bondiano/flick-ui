@@ -1,0 +1,18 @@
+module Orders.Validated exposing (Props, Model, Msg(..), Output, Cmd, init, update, view, program)
+
+import Ui.Component
+import Ui.Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component OrderNumber {
+  state { draft = "" }
+
+  on Edit value =
+    if String.length value <= 4 then set { draft = value }
+    else stay
+
+  view = ui {
+    input { value = draft; on_input = Edit; label = "Номер заказа" }
+  }
+}

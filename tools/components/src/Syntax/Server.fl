@@ -1,0 +1,99 @@
+/// Each let is parsed by Flick in the author's scope. The signatures bind
+/// private model and message types to the declared public Input and Props.
+module Syntax.Server exposing (lower)
+
+import Bytes
+import Plugin.Bindings as B
+import Plugin.Quote as Q
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Ports as Ports
+import Syntax.Read as R
+import Syntax.ServerRead as Read exposing (Server)
+
+has : Server -> String -> Bool
+let has decl label = List.any (fun (key, _) -> key == label) decl.functions
+
+config : Server -> Code
+let config decl =
+  let at = decl.name.span
+  if List.is_empty decl.surface.config then
+    A.ty at "Unit"
+  else
+    A.fields at (Ports.options at decl.surface)
+
+command : Server -> Code
+let command decl = A.ty decl.name.span (if has decl "commands" then "Cmd" else "Unit")
+
+signature : Server -> String -> B.Span -> Code
+let signature decl label at =
+  let ty = A.ty at
+  let model = ty "Model"
+  let msg = ty "Msg"
+  let arrow = A.arrow at
+  let result =
+    match label with
+    | "init" -> arrow (config decl) model
+    | "receive" -> arrow (ty "Input") msg
+    | "update" -> arrow model (arrow msg (A.type_app at "Ui.Core.Next" [model, command decl]))
+    | "expose" -> arrow model (ty "Props")
+    | "mounted" -> A.type_app at "List" [msg]
+    | "commands" ->
+      let pair = fun b ->
+        let (ids, after) = A.many [ty "String", ty "Ui.Core.Policy"] b
+        Q.ty at (B.TyTuple ids) after
+      arrow (command decl) pair
+    | _ -> arrow model (ty "View")
+  A.signature at label result
+
+authored : Server -> (String, B.Span) -> Result B.Diagnostic (List Code)
+let authored decl (label, at) =
+  match B.compiler_parse_decl at.start at.end with
+  | Err err -> Err err
+  | Ok h when h.span.start == at.start && h.span.end == at.end ->
+    Ok [signature decl label at, A.decl at (B.DeclHole h.span)]
+  | Ok _ -> Err (S.error ("Expected one let " ++ label ++ " declaration") at)
+
+projection : B.Span -> Code
+let projection at =
+  let model = A.name at "model"
+  let body = A.record at [("props", A.call at "expose" [model]), ("view", A.call at "view" [model])]
+  A.lambda at [A.var at "model"] body
+
+spec : Server -> List Code
+let spec decl =
+  let at = decl.name.span
+  let name = A.name at
+  let ty = A.ty at
+  let out = A.fields at [("props", ty "Props"), ("view", ty "View")]
+  let live = A.type_app at "Ui.Live.Spec" [ty "Model", ty "Msg", command decl, ty "Input", out]
+  let program =
+    A.record at [
+      ("name", A.text at decl.name.text),
+      ("init", A.call at "init" [name "options"]),
+      ("update", name "update"),
+      ("view", projection at),
+    ]
+  let empty = A.tuple at [A.text at "unused", name "Ui.Core.Exhaust"]
+  let policy =
+    if has decl "commands" then name "commands" else A.lambda at [A.pat at B.PatWildcard] empty
+  let mounted = if has decl "mounted" then name "mounted" else A.items at []
+  let value =
+    A.record at [
+      ("program", program),
+      ("receive", name "receive"),
+      ("mounted", mounted),
+      ("policy", policy),
+    ]
+  [
+    A.signature at "spec" (A.arrow at (config decl) live),
+    A.binding at "spec" [A.var at "options"] value,
+  ]
+
+lower : Bytes.Bytes -> Server -> Result B.Diagnostic B.Arena
+let lower state decl =
+  let at = decl.name.span
+  let local = if Read.separate state decl.name then [] else Ports.declarations at decl.surface
+  match R.all (List.map (authored decl) decl.functions) with
+  | Err e -> Err e
+  | Ok defs -> Ok (A.finish at (local ++ List.concat defs ++ spec decl))

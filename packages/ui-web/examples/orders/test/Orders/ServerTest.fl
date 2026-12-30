@@ -1,0 +1,54 @@
+module Orders.ServerTest
+
+import Orders.Server as Server exposing (Msg(..), Status(..))
+import Test exposing (expect, to)
+import Ui.Host as Host
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+headings : List String
+let headings = ["Заказ", "Клиент", "Сумма", "Статус", "Действие"]
+
+suite "orders server" {
+  test "search by customer or number, ship through the rendered button and replay" {
+    let root = Host.mount Server.program
+    Story.send root (Search "  вОЛКОВА  ")
+    Scene.expect_text root (List.append headings [
+      "#1042", "Анна Волкова", "12 480 ₽", "К отправке", "Отправить",
+    ])
+    let button = Scene.Label "Отправить заказ 1042"
+    Scene.expect_attr root button "data-ship" (Some "1042")
+    let _ = Scene.click root button
+    Story.send root (Search "#1042")
+    Scene.expect_text root (List.append headings [
+      "#1042", "Анна Волкова", "12 480 ₽", "Отправлен",
+    ])
+    let frames = Replay.run Server.program (Host.log root)
+    expect (List.map .model.query frames) |> to.equal ["волкова", "волкова", "#1042"]
+    let statuses = (List.map .status _.model.orders)
+    expect (List.map statuses frames) |> to.equal [
+      [Ready, Pending, Shipped, Ready, Pending, Ready],
+      [Shipped, Pending, Shipped, Ready, Pending, Ready],
+      [Shipped, Pending, Shipped, Ready, Pending, Ready],
+    ]
+    Host.close root
+  }
+
+  test "a stale, ineligible, unknown or duplicate shipment leaves every order unchanged" {
+    let root = Host.mount Server.program
+    Story.send root (Search "missing")
+    Scene.expect_text root (List.append headings ["Заказы не найдены"])
+    Story.send root (Ship "1042")
+    expect (Host.model root).orders |> to.equal Server.program.init.orders
+    Story.send root (Search "")
+    Story.send root (Ship "1041")
+    Story.send root (Ship "9999")
+    expect (Host.model root).orders |> to.equal Server.program.init.orders
+    Story.send root (Ship "1042")
+    let sent = Host.model root
+    Story.send root (Ship "1042")
+    expect (Host.model root) |> to.equal sent
+    Host.close root
+  }
+}

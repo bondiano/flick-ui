@@ -1,0 +1,227 @@
+/// Composable syntax trees. Thread the SDK's arena once, preserving the
+/// original byte span at each node, including authored Flick holes.
+module Syntax.Build exposing (..)
+
+import Plugin.Bindings as B
+import Plugin.Quote as Q
+import Plugin.Source as S
+
+type alias Code = Q.Builder -> (B.NodeId, Q.Builder)
+
+many : List Code -> Q.Builder -> (List B.NodeId, Q.Builder)
+let many nodes builder =
+  let (rev, after) = List.fold_left push ([], builder) nodes
+  (List.reverse rev, after)
+
+push : (List B.NodeId, Q.Builder) -> Code -> (List B.NodeId, Q.Builder)
+let push (ids, builder) make =
+  let (id, after) = make builder
+  ([id] ++ ids, after)
+
+finish_expr : Code -> B.Arena
+let finish_expr make = Q.finish (make Q.empty)
+
+finish : B.Span -> List Code -> B.Arena
+let finish at nodes =
+  let (ids, after) = many nodes Q.empty
+  Q.finish (Q.group at ids after)
+
+expr : B.Span -> B.Expr -> Code
+let expr = Q.expr
+
+decl : B.Span -> B.Decl -> Code
+let decl = Q.decl
+
+pat : B.Span -> B.Pat -> Code
+let pat = Q.pat
+
+name : B.Span -> String -> Code
+let name = Q.name
+
+text : B.Span -> String -> Code
+let text = Q.text
+
+number : B.Span -> Int -> Code
+let number at n = expr at (B.ExprNumber (Int.to_float n))
+
+bool : B.Span -> Bool -> Code
+let bool at value = expr at (B.ExprBoolean value)
+
+hole : B.Span -> B.Span -> Code
+let hole at span = expr at (B.ExprHole span)
+
+var : B.Span -> String -> Code
+let var at label = pat at (B.PatVar label)
+
+con : B.Span -> String -> List Code -> Code
+let con at label args b =
+  let (ids, after) = many args b
+  pat at (B.PatCon { name = label; arguments = ids }) after
+
+apply : B.Span -> Code -> List Code -> Code
+let apply at callee args b =
+  let (fn_id, b1) = callee b
+  let (ids, b2) = many args b1
+  Q.apply at fn_id ids b2
+
+call : B.Span -> String -> List Code -> Code
+let call at label = apply at (name at label)
+
+get : B.Span -> Code -> String -> Code
+let get at base label b =
+  let (id, after) = base b
+  expr at (B.ExprGet { record = id; label }) after
+
+items : B.Span -> List Code -> Code
+let items at nodes b =
+  let (ids, after) = many nodes b
+  expr at (B.ExprItems ids) after
+
+concat : B.Span -> List Code -> Code
+let concat at nodes b =
+  let (ids, after) = many nodes b
+  expr at (B.ExprConcat ids) after
+
+tuple : B.Span -> List Code -> Code
+let tuple at nodes b =
+  let (ids, after) = many nodes b
+  expr at (B.ExprTuple ids) after
+
+member : (List B.Field, Q.Builder) -> (String, Code) -> (List B.Field, Q.Builder)
+let member (rev, b) (label, make) =
+  let (value, after) = make b
+  ([{ label; value }] ++ rev, after)
+
+members : List (String, Code) -> Q.Builder -> (List B.Field, Q.Builder)
+let members nodes b =
+  let (rev, after) = List.fold_left member ([], b) nodes
+  (List.reverse rev, after)
+
+record : B.Span -> List (String, Code) -> Code
+let record at nodes b =
+  let (values, after) = members nodes b
+  expr at (B.ExprRecord values) after
+
+spread : B.Span -> Code -> List (String, Code) -> Code
+let spread at base nodes b =
+  let (id, b1) = base b
+  let (values, b2) = members nodes b1
+  expr at (B.ExprRecordSpread { base = id; fields = values }) b2
+
+annot : B.Span -> Code -> Code -> Code
+let annot at body annotation b =
+  let (id, b1) = body b
+  let (t, b2) = annotation b1
+  expr at (B.ExprAnnot { expr = id; ty = t }) b2
+
+lambda : B.Span -> List Code -> Code -> Code
+let lambda at patterns body b =
+  let (params, b1) = many patterns b
+  let (id, b2) = body b1
+  expr at (B.ExprLambda { params; body = id }) b2
+
+branch : B.Span -> Code -> Code -> Code -> Code
+let branch at test yes no = fun b ->
+  let (condition, b1) = test b
+  let (then_, b2) = yes b1
+  let (otherwise, b3) = no b2
+  expr at (B.ExprIf { condition; then_; otherwise }) b3
+
+arm : (List B.Arm, Q.Builder) -> (Code, Code) -> (List B.Arm, Q.Builder)
+let arm (arms, b) (p, e) =
+  let (pattern, b1) = p b
+  let (body, b2) = e b1
+  ([{ pattern; guard = None; body }] ++ arms, b2)
+
+cases : B.Span -> Code -> List (Code, Code) -> Code
+let cases at value branches b =
+  let (scrutinee, b1) = value b
+  let (rev, b2) = List.fold_left arm ([], b1) branches
+  expr at (B.ExprMatch { scrutinee; arms = List.reverse rev }) b2
+
+ty : B.Span -> String -> Code
+let ty at label = Q.ty at (B.TyName label)
+
+type_app : B.Span -> String -> List Code -> Code
+let type_app at label args b =
+  let (function, b1) = ty at label b
+  let (arguments, b2) = many args b1
+  Q.ty at (B.TyApply { function; arguments }) b2
+
+fields : B.Span -> List (String, Code) -> Code
+let fields at nodes b =
+  let (values, after) = members nodes b
+  Q.ty at (B.TyRecord values) after
+
+arrow : B.Span -> Code -> Code -> Code
+let arrow at source target b =
+  let (input, b1) = source b
+  let (output, b2) = target b1
+  Q.ty at (B.TyFunction { input; output; services = None; errors = None }) b2
+
+alias : B.Span -> String -> Code -> Code
+let alias at label definition b =
+  let (id, after) = definition b
+  decl at (B.DeclAlias { name = label; params = []; ty = id }) after
+
+variant : (List B.Case, Q.Builder) -> (String, List Code) -> (List B.Case, Q.Builder)
+let variant (rev, b) (label, args) =
+  let (ids, after) = many args b
+  ([{ name = label; fields = ids }] ++ rev, after)
+
+adt : B.Span -> String -> List (String, List Code) -> List String -> Code
+let adt at label variants classes = fun b ->
+  let (rev, after) = List.fold_left variant ([], b) variants
+  decl
+    at
+    (B.DeclAdt {
+      name = label
+      params = []
+      cases = List.reverse rev
+      deriving_ = classes
+      unboxed = false
+    })
+    after
+
+signature : B.Span -> String -> Code -> Code
+let signature at label annotation b =
+  let (id, after) = annotation b
+  decl at (B.DeclSignature { name = label; ty = id }) after
+
+binding : B.Span -> String -> List Code -> Code -> Code
+let binding at label patterns body = fun b ->
+  let (params, b1) = many patterns b
+  let (value, b2) = body b1
+  Q.binding at { name = label; params; annotation = None; value } b2
+
+type alias Site = (String, B.Span, Option B.Span, String)
+
+line : B.Block -> B.Span -> Int
+let line block at =
+  let prefix = S.text_of block { start = 0u32; end = at.start }
+  List.length (String.split "\n" prefix) - 1
+
+site : B.Block -> Site -> Code
+let site block (tag, at, run, policy) =
+  let run_line = Option.with_default 0 (Option.map (line block) run)
+  record at [
+    ("tag", text at tag),
+    ("line", number at (line block at)),
+    ("run_line", number at run_line),
+    ("policy", text at policy),
+  ]
+
+locations : B.Block -> List Site -> Code
+let locations block sites = fun b ->
+  let at = S.whole block
+  let row =
+    fields at [
+      ("tag", ty at "String"),
+      ("line", ty at "Int"),
+      ("run_line", ty at "Int"),
+      ("policy", ty at "String"),
+    ]
+  let types = signature at "ui_sources" (type_app at "List" [row])
+  let data = binding at "ui_sources" [] (items at (List.map (site block) sites))
+  let (ids, after) = many [types, data] b
+  Q.group at ids after

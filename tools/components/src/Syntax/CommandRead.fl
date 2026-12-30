@@ -1,0 +1,237 @@
+/// Validate command, result and helper names together before emitting a service.
+module Syntax.CommandRead exposing (Command, Run, Item, Variant, Group, parse)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Read as R exposing (Word)
+
+type alias Command = {
+  tag : Word
+  input : Word
+  output : Word
+  policy : Word
+  limit : Option Int
+}
+
+type alias Run = {
+  tag : Word
+  helper : Word
+  result : Word
+  span : B.Span
+}
+
+type alias Item = { command : Command; run : Run }
+type alias Variant = { tag : Word; payload : Word }
+type alias Group = { items : List Item; results : List Variant }
+
+type alias State = {
+  commands : List Command
+  results : List Variant
+  runs : List Run
+  helpers : List String
+  explicit : Bool
+}
+
+type alias Parsed a = Result B.Diagnostic (a, List Word)
+
+let policy_error = "Expected Latest, Exhaust, Queue n or Concurrent n with an integer limit"
+let run_error = "Expected a typed command or let helper arg = run (Command arg) ResultTag"
+let decl_error = "Expected command Name Input -> Output using Policy"
+let result_error = "Expected a result constructor and a named payload type"
+
+constructor : Word -> Bool
+let constructor token =
+  match token.kind_ with
+  | B.TokenKindCon -> true
+  | _ -> false
+
+identifier : Word -> Bool
+let identifier token =
+  match token.kind_ with
+  | B.TokenKindIdent -> true
+  | _ -> false
+
+limit : Word -> List Word -> Parsed (Option Int)
+let limit policy tokens =
+  match policy.text with
+  | "Latest" | "Exhaust" -> Ok (None, tokens)
+  | "Queue" | "Concurrent" ->
+    match tokens with
+    | [number, ...rest] ->
+      match number.kind_ with
+      | B.TokenKindNumber ->
+        match R.natural number.text with
+        | Some 0 when policy.text == "Concurrent" ->
+          Err (S.error "Concurrent requires a positive limit" number.span)
+        | Some n when n >= 0 && Int.to_string n == number.text -> Ok (Some n, rest)
+        | _ -> Err (S.error policy_error number.span)
+      | _ -> Err (S.error policy_error policy.span)
+    | [] -> Err (S.error policy_error policy.span)
+  | _ -> Err (S.error policy_error policy.span)
+
+parse_policy : Command -> List Word -> Parsed Command
+let parse_policy cmd rest =
+  match limit cmd.policy rest with
+  | Err d -> Err d
+  | Ok (n, more) when List.is_empty more || List.contains (R.word 0 more) ["let", "command", "type"] ->
+    Ok ({ ...cmd; limit = n }, more)
+  | Ok _ -> Err (S.error policy_error cmd.policy.span)
+
+declaration : Word -> List Word -> Parsed Command
+let declaration head tokens =
+  match tokens with
+  | [tag, ..._] when not (constructor tag) -> Err (S.error decl_error tag.span)
+  | [_, input, arrow, ..._] when not (constructor input) || arrow.text != "->" ->
+    Err (S.error decl_error input.span)
+  | [_, _, _, output, using_, ..._] when not (constructor output) || using_.text != "using" ->
+    Err (S.error decl_error output.span)
+  | [tag, input, _, output, _, policy, ...rest] ->
+    parse_policy { tag; input; output; policy; limit = None } rest
+  | _ -> Err (S.error decl_error head.span)
+
+run_args : Word -> Word -> Word -> List Word -> Parsed Run
+let run_args helper param run tokens =
+  match tokens with
+  | [tag, ..._] when not (constructor tag) -> Err (S.error run_error tag.span)
+  | [_, arg, ..._] when not (identifier arg) -> Err (S.error run_error arg.span)
+  | [tag, arg, close, result, ...rest] ->
+    if close.text != ")" then
+      Err (S.error run_error helper.span)
+    else if not (constructor result) then
+      Err (S.error run_error result.span)
+    else if param.text != arg.text then
+      Err (S.error ("Pass " ++ param.text ++ " directly to " ++ tag.text) arg.span)
+    else
+      Ok ({ tag; helper; result; span = run.span }, rest)
+  | _ -> Err (S.error run_error helper.span)
+
+binding : Word -> List Word -> Parsed Run
+let binding head tokens =
+  match tokens with
+  | [helper, ..._] when not (identifier helper) -> Err (S.error run_error helper.span)
+  | [_, param, ..._] when not (identifier param) -> Err (S.error run_error param.span)
+  | [helper, param, eq, run, open_, ...rest] when eq.text == "="
+    && run.text == "run"
+    && open_.text == "(" ->
+    run_args helper param run rest
+  | [helper, ..._] -> Err (S.error run_error helper.span)
+  | [] -> Err (S.error run_error head.span)
+
+taken : State -> String -> Bool
+let taken state name =
+  List.any (_.tag.text == name) state.commands || List.any (_.tag.text == name) state.results
+
+variants : State -> Word -> List Word -> Parsed State
+let rec variants state previous tokens =
+  match tokens with
+  | [tag, ..._] when not (constructor tag) -> Err (S.error result_error tag.span)
+  | [_, payload, ..._] when not (constructor payload) -> Err (S.error result_error payload.span)
+  | [tag, payload, ...rest] ->
+    if taken state tag.text then
+      Err (S.error ("Duplicate constructor " ++ tag.text) tag.span)
+    else
+      let next = { ...state; results = [{ tag; payload }] ++ state.results }
+      match rest with
+      | [bar, ...more] when bar.text == "|" -> variants next bar more
+      | _ -> Ok (next, rest)
+  | _ -> Err (S.error result_error previous.span)
+
+messages : State -> Word -> List Word -> Parsed State
+let messages state head tokens =
+  match tokens with
+  | [msg, eq, ...rest] when List.is_empty state.results && msg.text == "Msg" && eq.text == "=" ->
+    let after = if R.word 0 rest == "|" then List.drop 1 rest else rest
+    variants { ...state; explicit = true } eq after
+  | _ -> Err (S.error "Declare type Msg once before run bindings" head.span)
+
+result_types : State -> Command -> Word -> Result B.Diagnostic (List Variant)
+let result_types state cmd tag =
+  match List.find (_.tag.text == tag.text) state.results with
+  | Some row when row.payload.text != cmd.output.text ->
+    let message =
+      cmd.tag.text
+        ++ " returns "
+        ++ cmd.output.text
+        ++ " but "
+        ++ tag.text
+        ++ " expects "
+        ++ row.payload.text
+    Err (S.error message tag.span)
+  | Some _ -> Ok state.results
+  | None when state.explicit -> Err (S.error ("Unknown result constructor " ++ tag.text) tag.span)
+  | None -> Ok ([{ tag; payload = cmd.output }] ++ state.results)
+
+register : State -> (Run, List Word) -> Parsed State
+let register state (run, rest) =
+  let helper = run.helper.text
+  let names = [helper, "complete_" ++ helper]
+  let name = run.tag.text
+  match List.find (_.tag.text == name) state.commands with
+  | _ when List.any (_.tag.text == run.result.text) state.commands ->
+    Err (S.error ("Result conflicts with command " ++ run.result.text) run.result.span)
+  | None -> Err (S.error ("Undeclared command " ++ name) run.tag.span)
+  | Some _ when List.any (_.tag.text == name) state.runs ->
+    Err (S.error ("Duplicate run binding for " ++ name) run.tag.span)
+  | Some _ when List.any (List.contains _ state.helpers) names ->
+    Err (S.error ("Duplicate helper " ++ helper) run.helper.span)
+  | Some cmd ->
+    match result_types state cmd run.result with
+    | Err d -> Err d
+    | Ok results ->
+      Ok ({ ...state; results; runs = [run] ++ state.runs; helpers = names ++ state.helpers }, rest)
+
+step : State -> Word -> List Word -> Parsed State
+let step state head tokens =
+  match head.text with
+  | "command" ->
+    match declaration head tokens with
+    | Err d -> Err d
+    | Ok (cmd, _) when taken state cmd.tag.text ->
+      Err (S.error ("Duplicate command or result " ++ cmd.tag.text) cmd.tag.span)
+    | Ok (cmd, rest) -> Ok ({ ...state; commands = [cmd] ++ state.commands }, rest)
+  | "type" -> messages state head tokens
+  | "let" -> binding head tokens |> Result.bind (register state)
+  | _ -> Err (S.error run_error head.span)
+
+read : State -> List Word -> Result B.Diagnostic State
+let rec read state tokens =
+  match tokens with
+  | [] -> Ok state
+  | [head, ...rest] ->
+    match step state head rest with
+    | Err d -> Err d
+    | Ok (next, more) -> read next more
+
+attach : State -> Command -> Result B.Diagnostic Item
+let attach state command =
+  match List.find (_.tag.text == command.tag.text) state.runs with
+  | Some run -> Ok { command; run }
+  | None -> Err (S.error ("Missing run binding for " ++ command.tag.text) command.tag.span)
+
+finish : B.Span -> State -> Result B.Diagnostic Group
+let finish at state =
+  let results = List.reverse state.results
+  missing : Variant -> Bool
+  let missing row = not (List.any (_.result.text == row.tag.text) state.runs)
+  match R.all (List.map (attach state) (List.reverse state.commands)) with
+  | Err d -> Err d
+  | Ok [] -> Err (S.error "Expected at least one command" at)
+  | Ok items ->
+    match List.find missing results with
+    | Some row -> Err (S.error ("No command delivers " ++ row.tag.text) row.tag.span)
+    | None -> Ok { items; results }
+
+parse : B.Block -> Result B.Diagnostic Group
+let parse block =
+  let start = {
+    commands = []
+    results = []
+    runs = []
+    helpers = ["perform", "policy"]
+    explicit = false
+  }
+  let (args, body) = R.split block
+  if List.is_empty args then
+    read start body |> Result.bind (finish (S.whole block))
+  else
+    Err (S.error "Expected commands { ... }" (S.whole block))

@@ -1,6 +1,8 @@
 /// Typed child programs for the in-memory MVU runtime.
 module Ui.Component exposing (
   Action(..),
+  Client,
+  connect,
   Message(..),
   Command(..),
   Part,
@@ -62,6 +64,23 @@ let map_output to_parent = fun
   | Run cmd -> Run cmd
   | Emit output -> Emit (to_parent output)
 
+/// A page can reconnect the same local state to a fresh public projection.
+/// Describing a client neither runs init nor sends its output.
+type alias Client model msg cmd = {
+  view : model -> Node msg
+  update : model -> msg -> Core.Next model cmd
+}
+
+connect :
+  Program model msg (Node msg) (Action work output) ->
+  (output -> input) ->
+  Client model msg (Action work input)
+let connect program route =
+  let update = fun model event ->
+    let next = program.update model event
+    Core.with_cmds (Core.next_model next) (List.map (map_output route) (Core.next_cmds next))
+  { view = program.view; update }
+
 /// Build the child program with the current props. Only a new lifetime uses init.
 child :
   String ->
@@ -69,11 +88,9 @@ child :
   (output -> msg) ->
   Part msg model event work
 let child key program to_parent =
-  let update = fun model event ->
-    let next = program.update model event
-    Core.with_cmds (Core.next_model next) (List.map (map_output to_parent) (Core.next_cmds next))
-  let view = fun current -> [program.view current]
-  Child key { ...program; update; view }
+  let client = connect program to_parent
+  let view = fun current -> [client.view current]
+  Child key { ...program; update = client.update; view }
 
 parent_model : Snapshot parent model -> parent
 let parent_model = fun

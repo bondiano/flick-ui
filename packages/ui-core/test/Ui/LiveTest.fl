@@ -1,0 +1,243 @@
+module Ui.LiveTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Command as Cmd
+import Ui.Core as C
+import Ui.Host as Host
+import Ui.Live as Live
+import Ui.Node as N
+
+type Input = Search String | GoTo Int
+type Msg = Mounted | Apply String | Page Int | Changed (List String) | Loaded String
+  deriving Eq, Show
+
+type Job = Load String | Audit Int
+  deriving Eq, Show
+
+type alias Model = {
+  query : String
+  page : Int
+  rows : List String
+  token : String
+  notice : String
+}
+
+type alias Public = { visible : List String; total : Int; notice : String }
+type alias Registry = Live.Registry Model Msg Job
+type alias Commit = Live.Commit Public Job
+type alias Transaction = Live.Transaction Model Msg Job Public
+
+view : Model -> Public
+let view model =
+  let matches = List.filter (String.contains model.query) model.rows
+  {
+    visible = List.take 1 (List.drop (model.page - 1) matches)
+    total = List.length matches
+    notice = model.notice
+  }
+
+update : Model -> Msg -> C.Next Model Job
+let update model = fun
+  | Mounted -> C.with_cmd model (Load "")
+  | Apply query -> C.with_cmd { ...model; query; page = 1 } (Load query)
+  | Page page -> C.with_cmd { ...model; page } (Audit page)
+  | Changed rows -> C.stay { ...model; rows }
+  | Loaded notice -> C.stay { ...model; notice }
+
+spec : Live.Spec Model Msg Job Input Public
+let spec = {
+  program = {
+    name = "Orders"
+    init = {
+      query = ""
+      rows = ["Anna 1", "Anna 2", "John 3"]
+      token = "private-sentinel"
+      page = 1
+      notice = ""
+    }
+    update
+    view
+  }
+  receive = fun
+    | Search value -> Apply value
+    | GoTo page -> Page page
+  mounted = [Mounted]
+  policy = fun
+    | Load _ -> ("load", C.Latest)
+    | Audit _ -> ("audit", C.Queue 1)
+}
+
+settings : Live.Settings
+let settings = { epoch = "boot"; grace = 10; per_owner = 1 }
+
+empty : Registry
+let empty = Live.empty settings
+
+a : Live.Access
+let a = { owner = "a"; allowed = true; now = 0 }
+
+b : Live.Access
+let b = { ...a; owner = "b" }
+
+denied : Live.Access
+let denied = { ...a; allowed = false }
+
+path : C.InstancePath
+let path = C.child_path (C.root_path "Page") "Orders" (Some "main")
+
+first : Live.Port
+let first = { epoch = "boot"; path; generation = 1 }
+
+second : Live.Port
+let second = { ...first; generation = 2 }
+
+mounted : Transaction
+let mounted = Live.mount spec a path empty
+
+outcome : Transaction -> Result Live.Error Commit
+let outcome pair =
+  let (result, _) = pair
+  result
+
+jobs : List (Cmd.Run Job) -> List Job
+let jobs = List.map (.request.value)
+
+started : Commit -> List Job
+let started commit = jobs (Cmd.starts commit.events)
+
+suite "live peer" {
+  test "an event batch has one projection, equal inputs still start independent reads" {
+    let (initial, registry) = mounted
+    expect (Result.map .port initial) |> to.equal (Ok first)
+    expect (Result.map started initial) |> to.equal (Ok [Load ""])
+    let batch = [Search "Anna", Search "Anna", GoTo 2]
+    let (sent, updated) = Live.send spec a (first, batch) registry
+    expect (Result.map .revision sent) |> to.equal (Ok 2)
+    expect (Result.map .projection sent) |> to.equal (Ok { visible = ["Anna 2"]; total = 2; notice = "" })
+    expect (Result.map started sent) |> to.equal (Ok [Load "Anna", Load "Anna", Audit 2])
+    let (same, _) = Live.snapshot spec a first updated
+    expect (Result.map .revision same) |> to.equal (Ok 2)
+    expect (Result.map started same) |> to.equal (Ok [])
+    expect (String.contains "private-sentinel" (show (Result.map .projection same))) |> to.equal false
+    let history = Live.replay spec a first updated
+    expect (Result.map .messages history) |> to.equal (Ok [Mounted, Apply "Anna", Apply "Anna", Page 2])
+  }
+
+  test "two owners share domain changes, never filters, pages, mounts or projections" {
+    let (_, one) = mounted
+    let (another, both) = Live.mount spec b path one
+    expect (Result.map .port another) |> to.equal (Ok second)
+    let (_, filtered) = Live.send spec a (first, [Search "Anna", GoTo 2]) both
+    let (_, ready) = Live.send spec b (second, [Search "John"]) filtered
+    let detached = Live.detach b second ready
+    let (frames, state) = Live.broadcast spec 4 [Changed ["Anna 5", "Anna 6", "John 4"]] detached
+    expect (List.length frames) |> to.equal 2
+    let left = List.find (_.port == first) frames
+    let right = List.find (_.port == second) frames
+    expect (Option.map .projection left) |> to.equal (Some { visible = ["Anna 6"]; total = 2; notice = "" })
+    expect (Option.map .projection right) |> to.equal (Some { visible = ["John 4"]; total = 1; notice = "" })
+    expect (Option.map .attached left) |> to.equal (Some true)
+    expect (Option.map .attached right) |> to.equal (Some false)
+    expect (List.map .revision frames) |> to.equal [3, 3]
+    let (resumed, _) = Live.resume spec { ...b; now = 9 } second state
+    expect (Result.map .projection resumed) |> to.equal (Ok { visible = ["John 4"]; total = 1; notice = "" })
+    expect (Result.map .revision resumed) |> to.equal (Ok 3)
+    expect (Result.map started resumed) |> to.equal (Ok [])
+  }
+
+  test "admission, ownership and current permission guard mount, action and resume" {
+    let (failure, failed) = Live.mount spec denied path empty
+    expect failure |> to.equal (Err Live.Forbidden)
+    expect (Live.ports failed) |> to.equal []
+    let (_, registry) = mounted
+    expect (outcome (Live.mount spec a path registry)) |> to.equal (Err Live.Occupied)
+    expect (outcome (Live.mount spec a (C.root_path "Other") registry)) |> to.equal (Err Live.Limit)
+    expect (outcome (Live.resume spec a first registry)) |> to.equal (Err Live.Attached)
+    expect (outcome (Live.send spec denied (first, [Search "Anna"]) registry)) |> to.equal (Err Live.Forbidden)
+    expect (outcome (Live.send spec b (first, [GoTo 3]) registry)) |> to.equal (Err Live.Forbidden)
+    let paused = Live.detach a first (Live.close b first registry)
+    expect (outcome (Live.snapshot spec a first paused)) |> to.equal (Err Live.Detached)
+    expect (outcome (Live.send spec a (first, [GoTo 3]) paused)) |> to.equal (Err Live.Detached)
+    expect (outcome (Live.resume spec denied first paused)) |> to.equal (Err Live.Forbidden)
+    expect (outcome (Live.resume spec b first paused)) |> to.equal (Err Live.Forbidden)
+    let (done, changed) = Live.resolve spec { ...a; now = 4 } (first, 0, Loaded "new") paused
+    expect (Result.map .attached done) |> to.equal (Ok false)
+    let (again, _) = Live.resume spec { ...a; now = 9 } first changed
+    expect (Result.map .port again) |> to.equal (Ok first)
+    expect (Result.map (.projection.notice) again) |> to.equal (Ok "new")
+    expect (Result.map started again) |> to.equal (Ok [])
+  }
+
+  test "expiry, restart and replacement cannot revive an old generation or its effects" {
+    let (_, registry) = mounted
+    let paused = Live.detach a first registry
+    let paused_again = Live.detach { ...a; now = 8 } first paused
+    expect (Live.ports (Live.expire 9 paused_again)) |> to.equal [first]
+    let (expired, swept) = Live.resume spec { ...a; now = 10 } first paused_again
+    expect expired |> to.equal (Err Live.Stale)
+    expect (Live.ports swept) |> to.equal []
+    let (replacement, next) = Live.mount spec { ...a; now = 11 } path swept
+    expect (Result.map .port replacement) |> to.equal (Ok second)
+    expect (outcome (Live.send spec a (first, [GoTo 3]) next)) |> to.equal (Err Live.Stale)
+    expect (outcome (Live.resolve spec a (first, 0, Loaded "late") next)) |> to.equal (Err Live.Stale)
+    let closed = Live.close a second (Live.close a second next)
+    expect (Live.ports closed) |> to.equal []
+    expect (outcome (Live.push spec a (second, [Loaded "late"]) closed)) |> to.equal (Err Live.Stale)
+    let (_, restarted) = Live.mount spec a path (Live.empty { ...settings; epoch = "other" })
+    expect (outcome (Live.resume spec a first restarted)) |> to.equal (Err Live.Stale)
+    expect (outcome (Live.snapshot spec a first restarted)) |> to.equal (Err Live.Stale)
+  }
+
+  test "completion receipts reproduce latest interruption and queue promotion exactly once" {
+    let (_, registry) = mounted
+    let (sent, active) = Live.send spec a (first, [Search "Anna", GoTo 1, GoTo 2]) registry
+    expect (Result.map started sent) |> to.equal (Ok [Load "Anna", Audit 1])
+    expect (outcome (Live.resolve spec a (first, 0, Loaded "stale") active)) |> to.equal (Err Live.Late)
+    let (promote, next) = Live.resolve spec a (first, 2, Loaded "ok") active
+    expect (Result.map started promote) |> to.equal (Ok [Audit 2])
+    expect (outcome (Live.resolve spec a (first, 2, Loaded "again") next)) |> to.equal (Err Live.Late)
+    let history = Live.replay spec a first next
+    expect (Result.map .projection history) |> to.equal (Ok { visible = ["Anna 2"]; total = 2; notice = "ok" })
+    expect (Result.map (jobs _.starts) history) |> to.equal (Ok [Load "", Load "Anna", Audit 1, Audit 2])
+    expect (Result.map (List.map .id _.starts) history) |> to.equal (Ok [0, 1, 2, 3])
+  }
+
+  test "a failed host attachment or repeated close releases peers, nodes, bindings and listeners" {
+    let registry = Ref.make empty
+    let peer = {
+      name = "Peer"
+      init = 0
+      view = fun _ -> N.button [N.on_click ()] [N.text "Apply"]
+      update = fun count _ -> C.stay (count + 1)
+    }
+    let attach = fun root ->
+      let _ = Ref.modify registry (Live.mount spec a path)
+      let _ = Host.on_close root (fun _ -> Ref.update registry (Live.close a first))
+      Err "attach"
+    let failure = Host.try_mount peer attach
+    expect (Result.map (fun _ -> ()) failure) |> to.equal (Err "attach")
+    expect (Live.ports (Ref.get registry)) |> to.equal []
+    let root = Host.mount peer
+    let _ = Ref.modify registry (Live.mount spec a path)
+    let _ = Host.on_close root (fun _ -> Ref.update registry (Live.close a second))
+    let owner = { path; generation = second.generation }
+    let driver = {
+      root = owner
+      describe = fun value -> { owner; value; name = "unused"; policy = C.Exhaust }
+      subscriptions = fun _ -> [{ owner; name = "domain" }]
+      perform = fun _ -> ()
+    }
+    expect (Host.manage root driver) |> to.equal true
+    expect (List.length (Host.activity root).sources) |> to.equal 1
+    expect (Host.stats root).live_bindings |> to.equal 1
+    Host.close root
+    Host.close root
+    expect (Host.activity root).sources |> to.equal []
+    expect (Host.stats root).live_bindings |> to.equal 0
+    expect (Host.stats root).live_nodes |> to.equal 0
+    expect (Host.dispatch root (Host.BindingId 0) N.ClickEvent) |> to.equal N.AllowDefault
+    expect (Host.emit_source root 0 ()) |> to.equal false
+    expect (Live.ports (Ref.get registry)) |> to.equal []
+  }
+}

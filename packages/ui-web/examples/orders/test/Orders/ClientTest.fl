@@ -1,0 +1,124 @@
+module Orders.ClientTest
+
+import Orders.Client as Client exposing (Cmd(..), Msg(..))
+import Orders.Explicit as Explicit
+import Orders.Filters as Filters
+import Orders.Requests as Requests
+import Orders.Validated as Validated
+import Ui.Component exposing (Action(..))
+import Ui.Log as Log
+import Ui.Test.Replay as Replay
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as N
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+/// Scene has no browser default actions. Exercise the committed form binding.
+submit : Host.MountedRoot m msg cmd ->{State; AssertionFailed} Unit
+let submit root =
+  let events = List.flat_map .events (Host.elements root)
+  match List.filter (fun (event, _) -> event == N.Submit) events with
+  | [(_, binding)] -> expect (Host.dispatch root binding N.SubmitEvent) |> to.equal N.PreventDefault
+  | _ -> Test.mismatch "expected one form submit binding"
+
+suite "orders client" {
+  test "an explicit Edit can reject a paste without a generated assignment" {
+    let app = Validated.program ()
+    let root = Host.mount app
+    let input = Scene.Label "Номер заказа"
+    let _ = Scene.type_text root input "1042"
+    let _ = Scene.type_text root input "10423"
+    Scene.expect_attr root input "value" (Some "1042")
+    let history = Replay.run app (Host.log root)
+    expect (List.map (.model.draft) history) |> to.equal ["1042", "1042"]
+    expect (Story.commands root (Core.root_path app.name)) |> to.equal []
+    Host.close root
+  }
+
+  test "short and explicit forms bind, submit, reset and replay the same user actions" {
+    let path = Core.root_path "Filters"
+    let input = Scene.Label "Поиск заказов"
+    let reset = Scene.Text "Сбросить"
+    let compact = Filters.program { disabled = false }
+    let long = Explicit.program { disabled = false }
+    let a = Host.mount compact
+    let b = Host.mount long
+    let _ = Scene.type_text a input "Анна"
+    let _ = Scene.type_text b input "Анна"
+    expect (Story.commands a path) |> to.equal []
+    expect (Story.commands b path) |> to.equal []
+    submit a
+    submit b
+    expect (Story.commands a path) |> to.equal [Emit (Filters.Apply "Анна")]
+    expect (Story.commands b path) |> to.equal [Emit (Explicit.Apply "Анна")]
+    let _ = Scene.click a reset
+    let _ = Scene.click b reset
+    expect (Story.commands a path) |> to.equal [Emit (Filters.Apply ""), Run (Filters.Focus "SearchField")]
+    expect (Story.commands b path) |> to.equal [Emit (Explicit.Apply ""), Run (Explicit.Focus "SearchField")]
+    Scene.expect_attr a input "value" (Some "")
+    Scene.expect_attr b input "value" (Some "")
+    let states = ["Анна", "Анна", ""]
+    expect (List.map (.model.draft) (Replay.run compact (Host.log a))) |> to.equal states
+    expect (List.map (.model.draft) (Replay.run long (Host.log b))) |> to.equal states
+    Host.close a
+    Host.close b
+  }
+
+  test "a batched submit sees the final edit, and a pending write locks actions only" {
+    let root = Host.mount Client.program
+    let path = Core.root_path Client.program.name
+    let _ = Host.enqueue root Log.FromHandler (Filter (Filters.DraftChanged "Анна"))
+    let _ = Host.enqueue root Log.FromHandler (Filter Filters.Search)
+    let _ = Host.flush root
+    expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "Анна" })]
+    Story.send root (Received (Requests.Loaded { count = 1 }))
+    Story.send root (Ship "1042")
+    let _ = Scene.type_text root (Scene.Label "Поиск заказов") "Илья"
+    submit root
+    expect (Story.commands root path) |> to.equal []
+    let _ = Scene.click root (Scene.Text "Сбросить")
+    expect (Story.commands root path) |> to.equal []
+    expect (Host.model root).filters.draft |> to.equal "Илья"
+    Host.close root
+  }
+
+  test "typing is local, submit reads, and shipping uses the displayed filter" {
+    let root = Host.mount Client.program
+    let path = Core.root_path Client.program.name
+    let input = Scene.Label "Поиск заказов"
+    let _ = Scene.type_text root input "Анна"
+    expect (Story.commands root path) |> to.equal []
+    submit root
+    expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "Анна" })]
+    let _ = Scene.type_text root input "Илья"
+    Story.send root (Received (Requests.Loaded { count = 1 }))
+    Scene.expect_attr root input "value" (Some "Илья")
+    Story.send root (Ship "1042")
+    expect (Story.commands root path) |> to.equal [Http (Requests.ShipOrder { query = "Анна"; id = "1042" })]
+    Story.send root (Ship "1042")
+    expect (Story.commands root path) |> to.equal []
+    Host.close root
+  }
+
+  test "a lost reply blocks another shipment until a successful read" {
+    let root = Host.mount Client.program
+    let path = Core.root_path Client.program.name
+    Story.send root (Ship "1042")
+    Story.send root Failed
+    expect (Host.model root).uncertain |> to.equal true
+    let _ = Scene.type_text root (Scene.Label "Поиск заказов") "new draft"
+    Story.send root Sync
+    expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "" })]
+    Story.send root Offline
+    Story.send root (Ship "1042")
+    expect (Story.commands root path) |> to.equal []
+    Story.send root Sync
+    expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "" })]
+    Story.send root (Received (Requests.Loaded { count = 1 }))
+    expect (Host.model root).uncertain |> to.equal false
+    expect (Host.model root).filters.draft |> to.equal "new draft"
+    Host.close root
+  }
+}

@@ -1,0 +1,120 @@
+/// Read siblings until the first dedent. Bindings and element references
+/// belong to the whole view, even when they occur in different subtrees.
+module Syntax.View exposing (View, lower)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Build as A exposing (Code)
+import Syntax.Read as R exposing (Word)
+import Syntax.View.Emit as Emit exposing (Env)
+import Syntax.View.Parse as Parse exposing (Element, get)
+
+type alias Binding = (String, String, B.Span)
+type alias RefSite = (String, B.Span)
+type alias View = { node : Code; bindings : List Binding; refs : List RefSite }
+type alias State = { rest : List Word; bindings : List Binding; refs : List RefSite }
+type alias Parsed a = Result B.Diagnostic (a, State)
+
+remember : Element -> State -> Result B.Diagnostic State
+let remember el state =
+  let bindings =
+    match get "bind" el.props with
+    | Some token when not (List.any (fun (key, _, _) -> key == token.text) state.bindings) ->
+      [(token.text, Emit.changed token.text, token.span)] ++ state.bindings
+    | _ -> state.bindings
+  match get "ref" el.props with
+  | Some token when List.any (fun (key, _) -> key == token.text) state.refs ->
+    Err (S.error ("Duplicate ref " ++ token.text) token.span)
+  | Some token -> Ok { ...state; bindings; refs = [(token.text, token.span)] ++ state.refs }
+  | None -> Ok { ...state; bindings }
+
+emit : Env -> Element -> List Code -> State -> Parsed Code
+let emit env el children state =
+  match Emit.emit env el children with
+  | Err err -> Err err
+  | Ok node -> Result.map (node, _) (remember el state)
+
+leaf : Env -> Element -> State -> Parsed Code
+let leaf env el state =
+  match state.rest with
+  | [next, ..._] when next.indent > el.tag.indent ->
+    Err (S.error (el.tag.text ++ " cannot have another child") next.span)
+  | _ ->
+    match el.inline_text with
+    | None -> emit env el [] state
+    | Some token ->
+      match Emit.text env token with
+      | Err err -> Err err
+      | Ok node when el.tag.text == "text" -> Ok (node, state)
+      | Ok node -> emit env el [node] state
+
+read_header : Env -> Word -> List Word -> Result B.Diagnostic (Element, List Word)
+let read_header env tag tail =
+  if env.depth >= 64 then
+    Err (S.error "View nesting is too deep" tag.span)
+  else
+    Parse.header tag tail
+
+rec {
+  siblings : Env -> Int -> State -> Parsed (List Code)
+  let siblings env parent state =
+    match state.rest with
+    | [] -> Ok ([], state)
+    | [tag, ..._] when tag.indent == -2 -> Err (S.error "Use spaces to indent the view" tag.span)
+    | [tag, ..._] when tag.indent <= parent -> Ok ([], state)
+    | [tag, ..._] -> row env (parent, tag.indent) [] state
+
+  row : Env -> (Int, Int) -> List Code -> State -> Parsed (List Code)
+  let row env (parent, indent) rev state =
+    match state.rest with
+    | [] -> Ok (List.reverse rev, state)
+    | [tag, ..._] when tag.indent == -2 -> Err (S.error "Use spaces to indent the view" tag.span)
+    | [tag, ..._] when tag.indent <= parent -> Ok (List.reverse rev, state)
+    | [tag, ..._] when tag.indent != indent ->
+      Err (S.error "Align siblings at the same indentation" tag.span)
+    | [tag, ...tail] ->
+      match read_header env tag tail with
+      | Err err -> Err err
+      | Ok (el, rest) ->
+        match element env el { ...state; rest } with
+        | Err err -> Err err
+        | Ok (node, next) -> row env (parent, indent) ([node] ++ rev) next
+
+  element : Env -> Element -> State -> Parsed Code
+  let element env el state =
+    if el.tag.text == "input" || Option.is_some el.inline_text then
+      leaf env el state
+    else
+      let inside = { ...env; in_form = env.in_form || el.tag.text == "form"; depth = env.depth + 1 }
+      let button = el.tag.text == "button"
+      match siblings inside el.tag.indent state with
+      | Err err -> Err err
+      | Ok (nodes, _) when button && (R.word 0 state.rest != "text" || List.length nodes != 1) ->
+        Err (S.error "A button requires a text child" el.tag.span)
+      | Ok (nodes, next) -> emit env el nodes next
+}
+
+root : List Word -> List Code -> Code
+let root words = fun
+  | [single] -> single
+  | roots ->
+    let at = R.span words
+    A.call at "Ui.Node.fragment" [A.items at roots]
+
+lower : B.Block -> List Word -> List (String, String) -> Result B.Diagnostic View
+let lower block words fields =
+  let env = { fields; in_form = false; depth = 0 }
+  let start = { rest = words; bindings = []; refs = [] }
+  match words with
+  | [] -> Err (S.error "Expected a view element" (S.whole block))
+  | [first, ...rest] ->
+    let indent = if first.indent == -1 then 0 else first.indent
+    let initial = { ...start; rest = [{ ...first; indent }] ++ rest }
+    match siblings env (-1) initial with
+    | Err err -> Err err
+    | Ok (nodes, state) ->
+      Ok {
+        node = root words nodes
+        bindings = List.reverse state.bindings
+        refs = List.reverse state.refs
+      }

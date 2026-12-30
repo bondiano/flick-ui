@@ -30,6 +30,47 @@ command error with `Host.reject root run.id reason (Tree.Failure owner reason)`.
 An exception in a driver's acquisition code is a host failure and ends the
 attachment.
 
+## Server lifetimes
+
+[Ui.Live](src/Ui/Live.fl) keeps private Models behind a transport-independent
+registry. The [orders adapter](../ui-web/examples/orders/src/Orders/LiveServer.fl)
+shows one application. A `Spec` combines an ordinary `Core.Program` whose view
+returns a public projection with a public input mapping, mount messages and
+command policies. Describing a component allocates no session.
+
+1. Create a registry with a fresh host epoch, a grace period in monotonic
+   ticks and an instance limit per owner. The application authenticates each
+   action, supplies `Access` and serializes transitions, e.g. with
+   `Ref.modify registry (Live.send spec access (port, [input]))`.
+2. Mount a committed placement once. A structured path is unique per owner.
+   The returned port identifies the generation and host epoch. Keep the port
+   on the server or validate it against the current owner on every use.
+3. Present only the committed revision and projection of an attached peer.
+   Never serialize the entire commit. Its scheduler events belong to the
+   host. Use the port and run ID together when interpreting those events and
+   returning a mapped completion through `resolve`. A message batch commits
+   once, while a snapshot does not replay inputs or start work.
+4. Deliver private notifications through `push`. Use `broadcast` only for
+   events visible to **every** owner in the registry. Partition tenants or
+   check individual access before forwarding each notification.
+5. On disconnect, `detach` blocks public sends. Until the deadline, private
+   updates and admitted work can finish. `resume` rechecks access and returns
+   the latest projection without repeating mount work. A lost host or an
+   expired generation requires a fresh mount and domain reconciliation.
+
+The host owns listener and worker handles. Call `expire` even during idle
+periods, compare `ports` before and after each transition, and release handles
+for removed lifetimes. Close on failed attachment or removal. Cancel and join
+abandoned reads. A dispatched write remains authoritative in the domain
+service. If its outcome is uncertain, consult the operation receipt before
+retrying. Never infer rollback from a disconnect. A stale completion cannot
+enter a replacement lifetime.
+
+`Live.replay` reconstructs policy-filtered starts and the projection from
+the initial snapshot, private input batches and completion IDs. The retained
+log grows with the lifetime, so applications should bound lifetime and input
+volume. See the [fake clock and two-peer tests](test/Ui/LiveTest.fl).
+
 ## Commands and subscriptions
 
 Attach [Host.manage](src/Ui/Host.fl) to a fresh root before its first message.

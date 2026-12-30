@@ -1,0 +1,2 @@
+# The path-only host extensions use the same locked packages as ../host.
+/flick.lock

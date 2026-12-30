@@ -1,0 +1,137 @@
+/// Executable model behind the proposed live table. The HTTP demo has its
+/// own request-scoped model in Orders.Server. This module owns no sockets.
+module Orders.Work exposing (
+  Filter,
+  Shipment,
+  Status(..),
+  Row,
+  Page,
+  Outcome(..),
+  Phase(..),
+  Model,
+  Cmd(..),
+  Msg(..),
+  initial,
+  policy,
+  locked,
+  update,
+  OrdersRepo,
+  perform,
+)
+
+import Ui.Core as Ui
+
+type alias Filter = { query : String; page : Int; size : Int }
+/// The authorized server issues an operation for a particular row version.
+/// This is private state. Only the public row and its action cross the wire.
+type alias Shipment = { id : String; version : Int; operation : String }
+type Status = AwaitingPayment | Ready Shipment | Shipped
+  deriving Eq, Show
+type alias Row = { id : String; customer : String; amount : String; status : Status }
+type alias Page = { rows : List Row; pages : Int; shipped : Int; total : Int }
+type Outcome = Committed | Rejected | Uncertain
+  deriving Eq, Show
+type Phase = Idle | Loading | ReadFailed | Writing Shipment | Checking Shipment | Unknown Shipment
+  deriving Eq, Show
+type alias Model = { filter : Filter; result : Option Page; phase : Phase; notice : String }
+type Cmd = Load Filter | ShipOrder Shipment | Receipt Shipment
+  deriving Eq, Show
+type Msg =
+  | Search String
+  | GoTo Int
+  | Refresh
+  | Loaded (Option Page)
+  | Ship String
+  | Resolved Shipment Outcome
+  | Sync
+  deriving Eq, Show
+
+initial : Int -> Model
+let initial size = {
+  filter = { query = ""; page = 1; size }
+  result = None
+  phase = Idle
+  notice = ""
+}
+
+policy : Cmd -> (String, Ui.Policy)
+let policy = fun
+  | Load _ -> ("load", Ui.Latest)
+  | ShipOrder _ -> ("ship", Ui.Exhaust)
+  | Receipt _ -> ("receipt", Ui.Exhaust)
+
+locked : Phase -> Bool
+let locked = fun
+  | Writing _ | Checking _ | Unknown _ -> true
+  | Idle | Loading | ReadFailed -> false
+
+load : Model -> Filter -> Ui.Next Model Cmd
+let load m filter =
+  if locked m.phase then
+    Ui.stay m
+  else
+    let keep = if filter == m.filter then m.result else None
+    Ui.with_cmd { ...m; filter; result = keep; phase = Loading } (Load filter)
+
+ready : String -> Row -> Option Shipment
+let ready id row =
+  match row.status with
+  | Ready op when row.id == id && op.id == id -> Some op
+  | Ready _ | AwaitingPayment | Shipped -> None
+
+ship : Model -> String -> Ui.Next Model Cmd
+let ship m id =
+  match (m.phase, m.result) with
+  | (Idle, Some page) ->
+    match List.head (List.filter_map (ready id) page.rows) with
+    | Some op -> Ui.with_cmd { ...m; phase = Writing op; notice = "" } (ShipOrder op)
+    | None -> Ui.stay m
+  | _ -> Ui.stay m
+
+resolve : Model -> Shipment -> Outcome -> Ui.Next Model Cmd
+let resolve m op outcome =
+  match m.phase with
+  | Writing active | Checking active when active == op ->
+    match outcome with
+    | Uncertain -> Ui.stay { ...m; phase = Unknown op; notice = "Исход отгрузки неизвестен" }
+    | Committed -> load { ...m; phase = Idle; notice = "Заказ отправлен" } m.filter
+    | Rejected -> load { ...m; phase = Idle; notice = "Отгрузка отклонена" } m.filter
+  | _ -> Ui.stay m
+
+change_page : Model -> Int -> Ui.Next Model Cmd
+let change_page m page =
+  match m.result with
+  | Some result when page >= 1 && page <= result.pages -> load m { ...m.filter; page }
+  | _ -> Ui.stay m
+
+/// The managed host accepts completions only for a live run. In particular
+/// Loaded must enter via Host.resolve, never through an untrusted client.
+update : Model -> Msg -> Ui.Next Model Cmd
+let update m = fun
+  | Search query -> load m { ...m.filter; query; page = 1 }
+  | GoTo page -> change_page m page
+  | Refresh -> load m m.filter
+  | Loaded result ->
+    if m.phase != Loading then
+      Ui.stay m
+    else
+      Ui.stay { ...m; result; phase = if Option.is_some result then Idle else ReadFailed }
+  | Ship id -> ship m id
+  | Resolved op outcome -> resolve m op outcome
+  | Sync ->
+    match m.phase with
+    | Unknown op -> Ui.with_cmd { ...m; phase = Checking op } (Receipt op)
+    | _ -> Ui.stay m
+
+/// Bind an implementation per authorized session. Expected failures are data.
+/// An ambiguous write must be reconciled by operation, never by list membership.
+service OrdersRepo =
+  list : Filter -> Option Page
+  ship_once : Shipment -> Outcome
+  lookup : Shipment -> Outcome
+
+perform : Cmd ->{OrdersRepo} Msg
+let perform = fun
+  | Load filter -> Loaded (OrdersRepo.list filter)
+  | ShipOrder op -> Resolved op (OrdersRepo.ship_once op)
+  | Receipt op -> Resolved op (OrdersRepo.lookup op)

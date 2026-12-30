@@ -61,6 +61,24 @@ start : Policy -> Int -> Change Int
 let start policy id = Start { id; request = request policy id }
 
 suite "managed commands" {
+  test "draining host events retains admission, queue and run identity" {
+    let first = request (Queue 1) 7
+    let second = request (Queue 1) 9
+    let state = Cmd.empty |> Cmd.submit first |> Cmd.submit second
+    let (events, next) = Cmd.take_events state
+    expect events |> to.equal [Cmd.Started { id = 0; request = first }]
+    expect (Cmd.history state) |> to.equal events
+    expect (Cmd.history next) |> to.equal []
+    expect (Cmd.waiting next) |> to.equal [second]
+    let (promoted, last) = Cmd.take_events (Cmd.finish 0 next)
+    expect promoted |> to.equal [
+      Cmd.Ended 0 Cmd.Completed,
+      Cmd.Started { id = 1; request = second },
+    ]
+    expect (Cmd.history last) |> to.equal []
+    expect (Cmd.active last) |> to.equal [{ id = 1; request = second }]
+  }
+
   test "exhaust applies both clicks, records one start, then accepts a fresh run" {
     let (root, trace) = launch Exhaust
     click root

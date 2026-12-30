@@ -1,0 +1,86 @@
+module Orders.RequestsTest
+
+import Orders.Client as Client exposing (Cmd(..), Msg(..))
+import Orders.Filters as Filters
+import Orders.Requests as Requests exposing (Handlers)
+import Ref
+import Test exposing (expect, to)
+import Ui.Command as Command
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Test.Play as Play
+import Ui.Test.Replay as Replay
+import Ui.Test.Story as Story
+
+policy : Cmd -> (String, Core.Policy)
+let policy = fun
+  | Http cmd -> Requests.policy cmd
+  | Focus _ -> ("Focus", Core.Latest)
+
+delayed : Ref (List String) -> Cmd -> Play.Command Msg
+let delayed calls cmd =
+  let (name, policy) = policy cmd
+  let execute = fun () ->
+    match cmd with
+    | Http request ->
+      let repo = {
+        load_orders = fun filter ->
+          Ref.update calls (List.append _ [filter.query])
+          { count = 1 }
+        ship_order = fun _ -> { count = 0 }
+      }
+      Received (provide Handlers repo { Requests.perform request })
+    | Focus _ -> Failed
+  { name; policy; delay_ms = 10; execute }
+
+suite "orders named commands" {
+  test "only the latest read reaches the repository and replay repeats no work" {
+    let calls = Ref.make []
+    let root = Host.mount Client.program
+    let player = Play.attach root Client.program.name (delayed calls)
+    let submit = fun query ->
+      Story.send root (Filter (Filters.DraftChanged query))
+      Story.send root (Filter Filters.Search)
+    submit "Анна"
+    submit "Илья"
+    let inputs = [
+      Http (Requests.LoadOrders { query = "Анна" }),
+      Http (Requests.LoadOrders { query = "Илья" }),
+    ]
+    let deliveries = Log.entries (Host.log root)
+    expect (List.flat_map .commands deliveries) |> to.equal inputs
+    let starts = Command.starts (Play.history player)
+    expect (List.map (.request.value) starts) |> to.equal inputs
+    expect (List.map .id starts) |> to.equal [0, 1]
+    expect (Host.reject root 0 "late" Failed) |> to.equal false
+    expect (Host.model root).pending |> to.equal (Some { query = "Илья"; order = None })
+    expect (Ref.get calls) |> to.equal []
+    Play.advance player 10
+    expect (Ref.get calls) |> to.equal ["Илья"]
+    expect (Host.model root).applied |> to.equal "Илья"
+    expect (Host.model root).count |> to.equal 1
+    let session = Replay.record root
+    Host.close root
+    let frames = Replay.managed Client.program policy session
+    expect (List.flat_map .commands frames) |> to.equal inputs
+    expect (List.map (.model.applied) frames) |> to.equal ["", "", "", "", "Илья"]
+    expect (Ref.get calls) |> to.equal ["Илья"]
+  }
+
+  test "a failed read clears pending and an explicit retry can succeed" {
+    let calls = Ref.make []
+    let root = Host.mount Client.program
+    let player = Play.attach root Client.program.name (delayed calls)
+    Story.send root (Filter (Filters.DraftChanged "Анна"))
+    Story.send root (Filter Filters.Search)
+    expect (Host.reject root 0 "unavailable" Failed) |> to.equal true
+    expect (Host.model root).pending |> to.equal None
+    expect (Host.model root).uncertain |> to.equal false
+    Story.send root Sync
+    expect (Host.resolve root 1 (Received (Requests.Loaded { count = 1 }))) |> to.equal true
+    expect (Host.model root).applied |> to.equal "Анна"
+    expect (List.map .id (Command.starts (Play.history player))) |> to.equal [0, 1]
+    Host.close root
+  }
+}

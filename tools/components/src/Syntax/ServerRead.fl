@@ -1,0 +1,152 @@
+/// Only the public configuration and input constructors cross module
+/// boundaries. In particular no expression or private type enters collect.
+module Syntax.ServerRead exposing (Surface, Server, is_server, read, collect, lookup, separate)
+
+import Bytes
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.ComponentRead as C
+import Syntax.Read as R exposing (Word)
+
+type alias Member = (String, String)
+type alias Surface = { config : List Member; inputs : List Member }
+type alias Server = {
+  name : Word
+  surface : Surface
+  functions : List (String, B.Span)
+}
+type alias Parts = {
+  props : List Word
+  inputs : List Member
+  functions : List (String, B.Span)
+}
+
+server_row : List Word -> Bool
+let server_row row = R.word 0 row == "input" || (R.word 0 row == "let" && R.word 1 row == "expose")
+
+is_server : List (List Word) -> Bool
+let is_server = List.any server_row
+
+input : Parts -> Word -> List Word -> Result B.Diagnostic Parts
+let input parts head args =
+  match args with
+  | [tag, ty] when C.named tag && C.named ty ->
+    let label = R.snake tag.text
+    if List.contains label ["key", "props"] then
+      Err (S.error ("Reserved input port " ++ label) tag.span)
+    else if List.any (fun (name, _) -> R.snake name == label) parts.inputs then
+      Err (S.error ("Duplicate input " ++ tag.text) tag.span)
+    else
+      Ok { ...parts; inputs = [(tag.text, ty.text)] ++ parts.inputs }
+  | _ -> Err (S.error "Expected input Name Payload" head.span)
+
+required : List String
+let required = ["init", "receive", "update", "expose", "view"]
+
+function : Parts -> Word -> List Word -> Result B.Diagnostic Parts
+let function parts name row =
+  if not (List.contains name.text (required ++ ["commands", "mounted"])) then
+    Err (S.error ("Invalid server member " ++ name.text) name.span)
+  else if List.any (fun (key, _) -> key == name.text) parts.functions then
+    Err (S.error ("Duplicate let " ++ name.text) name.span)
+  else
+    Ok { ...parts; functions = [(name.text, R.span row)] ++ parts.functions }
+
+member : Parts -> List Word -> Result B.Diagnostic Parts
+let member parts row =
+  match row with
+  | [head, ...rest] when head.text == "input" -> input parts head rest
+  | [head, ..._] when head.text == "props" ->
+    if List.is_empty parts.props then
+      Ok { ...parts; props = row }
+    else
+      Err (S.error "Duplicate props" head.span)
+  | [head, name, ..._] when head.text == "let" -> function parts name row
+  | [head, ..._] -> Err (S.error ("Invalid server member " ++ head.text) head.span)
+  | [] -> Ok parts
+
+step : Result B.Diagnostic Parts -> List Word -> Result B.Diagnostic Parts
+let step parts row = Result.bind (member _ row) parts
+
+validate : Word -> Parts -> Result B.Diagnostic Server
+let validate name parts =
+  let functions = List.reverse parts.functions
+  let inputs = List.reverse parts.inputs
+  let missing key = not (List.any (fun (label, _) -> key == label) functions)
+  match (List.find missing required, C.record false parts.props) with
+  | (Some key, _) -> Err (S.error ("Server component requires let " ++ key) name.span)
+  | (_, Err e) -> Err e
+  | (None, Ok props) ->
+    match List.find (_.label == "key") props with
+    | Some field -> Err (S.error "The placement supplies key" field.at)
+    | None when List.is_empty inputs ->
+      Err (S.error "Declare an input for this component" name.span)
+    | None -> Ok { name; functions; surface = { config = C.types props; inputs } }
+
+read : Word -> List (List Word) -> Result B.Diagnostic Server
+let read name rows =
+  initial : Result B.Diagnostic Parts
+  let initial = Ok { props = []; inputs = []; functions = [] }
+  List.fold_left step initial rows |> Result.bind (validate name)
+
+/// The grammar admits only identifiers here. Spaces, colons, pipes and
+/// newlines cannot occur in a label or its single named payload type.
+encode : List Member -> String
+let encode members = List.map (fun (key, ty) -> key ++ ":" ++ ty) members |> String.join " "
+
+decode : String -> List Member
+let decode source = String.split " " source |> List.filter_map pair
+
+pair : String -> Option Member
+let pair field =
+  match String.split ":" field with
+  | [key, ty] -> Some (key, ty)
+  | _ -> None
+
+surface_line : Server -> String
+let surface_line decl =
+  String.join "|" [decl.name.text, encode decl.surface.config, encode decl.surface.inputs]
+
+describe : B.Block -> Option String
+let describe block =
+  if block.head != "ports" && block.head != "component" then
+    None
+  else
+    let (args, body) = R.split block
+    match args with
+    | [name] when block.head == "ports" -> Some ("ports|" ++ name.text)
+    | [name] when C.named name ->
+      match R.siblings body with
+      | Ok rows when is_server rows -> read name rows |> Result.to_option |> Option.map surface_line
+      | _ -> None
+    | _ -> None
+
+collect : List B.Block -> Bytes.Bytes
+let collect blocks = List.filter_map describe blocks |> String.join "\n" |> Bytes.encode_utf8
+
+lines : Bytes.Bytes -> List String
+let lines bytes = Bytes.decode_utf8 bytes |> Option.with_default "" |> String.split "\n"
+
+separate : Bytes.Bytes -> Word -> Bool
+let separate bytes name = List.contains ("ports|" ++ name.text) (lines bytes)
+
+lookup : Bytes.Bytes -> Word -> Result B.Diagnostic Surface
+let lookup bytes name =
+  let find line =
+    match String.split "|" line with
+    | [label, props, inputs] when label == name.text ->
+      Some { config = decode props; inputs = decode inputs }
+    | _ -> None
+  let group = lines bytes
+  let ports = List.filter (== "ports|" ++ name.text) group
+  match List.filter_map find group with
+  | [surface] when List.length ports == 1 -> Ok surface
+  | [_] -> Err (S.error ("Duplicate ports for " ++ name.text) name.span)
+  | [] ->
+    Err
+      (S.error
+        ("Missing server component "
+          ++ name.text
+          ++ ". Include both files in the same compiler invocation")
+        name.span)
+  | _ -> Err (S.error ("Ambiguous server component " ++ name.text) name.span)

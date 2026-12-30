@@ -1,0 +1,14 @@
+/// A stateless client consumes just two public numbers from the same commit.
+module Orders.Summary exposing (client)
+
+import Orders.Table exposing (Counts)
+import Ui.Component exposing (Client)
+import Ui.Node as N
+import Ui.Page as Page
+
+client : { counts : Counts } -> Client model msg cmd
+let client props =
+  let counts = props.counts
+  let label = "Отправлено: " ++ show counts.shipped ++ " из " ++ show counts.total
+  let attrs = [{ name = "data-summary"; value = "" }]
+  Page.content (fun _ -> N.element (N.Html "p") attrs [] [N.text label])

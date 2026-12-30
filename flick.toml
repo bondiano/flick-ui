@@ -7,11 +7,27 @@ schema-version = 1
 members = ["packages/ui-core", "packages/ui-web", "packages/ui-router", "packages/ui-test", "packages/ui-kit"]
 
 [scripts]
-fix = ["flick fmt", "flick fmt packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src"]
+fix = [
+  "flick fmt",
+  "flick fmt --project tools/components",
+  "flick fmt --project packages/ui-syntax",
+  "flick fmt --project packages/ui-web/examples/orders",
+  "flick fmt packages/ui-web/examples/orders/http/src packages/ui-web/examples/orders/host/src",
+  "flick fmt packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src",
+]
 lint = [
   "flick fmt --check",
+  "flick fmt --check --project tools/components",
+  "flick fmt --check --project packages/ui-syntax",
+  "flick fmt --check --project packages/ui-web/examples/orders",
+  "flick fmt --check packages/ui-web/examples/orders/http/src packages/ui-web/examples/orders/host/src",
   "flick fmt --check packages/ui-web/fixtures packages/ui-core/fixtures formal/runner/src tools/devtools/src",
   "flick check --warnings-as-errors",
+  "flick check --project tools/components --warnings-as-errors",
+  "flick check --project packages/ui-syntax --warnings-as-errors",
+  "flick check --project packages/ui-web/examples/orders --warnings-as-errors",
+  "flick check --project packages/ui-web/examples/orders/http --warnings-as-errors",
+  "flick check --project packages/ui-web/examples/orders/host --warnings-as-errors",
   "flick check --project tools/devtools --warnings-as-errors",
 ]
 build = [
@@ -28,6 +44,7 @@ test-go = "flick test --target go --forbid-only --warnings-as-errors"
 test = ["@test-vm", "@test-js", "@test-go"]
 test-web = [
   "flick build --project tools/devtools --target js --warnings-as-errors",
+  "node --test packages/ui-web/test/driver.test.mjs tools/components/plugin.test.mjs tools/components/page.test.mjs tools/components/server.test.mjs",
   "node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs",
   "node --test tools/devtools/test/devtools.test.mjs tools/devtools/test/kit.test.mjs",
 ]

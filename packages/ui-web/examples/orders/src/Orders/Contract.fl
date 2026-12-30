@@ -1,0 +1,11 @@
+/// The current filter travels with the command. No client can replace the server's orders.
+module Orders.Contract exposing (Request, Filter, Shipment, Page)
+
+type alias Request = { query : String; order : Option String }
+  deriving Schema
+
+type alias Filter = { query : String }
+type alias Shipment = { query : String; id : String }
+
+/// Keep the returned HTML at the host. Replay needs only the public row count.
+type alias Page = { count : Int }

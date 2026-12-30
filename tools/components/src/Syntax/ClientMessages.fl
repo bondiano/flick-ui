@@ -1,0 +1,147 @@
+/// Build message declarations and handlers together. Only user expressions
+/// and patterns cross back into the compiler's original scope.
+module Syntax.ClientMessages exposing (Variant, Messages, read)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Actions as Actions
+import Syntax.Build as A exposing (Code)
+import Syntax.ComponentRead as C exposing (Parts)
+import Syntax.Read as R exposing (Word)
+
+type alias Variant = { tag : String; at : B.Span; payload : List String }
+type alias Arm = { tag : String; at : B.Span; pattern : Code; body : Code }
+type alias Handler = { variant : Variant; arm : Arm }
+type alias Messages = { variants : List Variant; arms : List Arm; params : List Code }
+
+binding : (String, String, B.Span) -> Handler
+let binding (field, tag, at) =
+  let pattern = A.con at tag [A.var at "value"]
+  let updated = A.spread at (A.name at "model") [(field, A.name at "value")]
+  let body = A.call at "Ui.Core.stay" [updated]
+  { variant = { tag; at; payload = ["String"] }; arm = { tag; at; pattern; body } }
+
+pat : B.Span -> Result B.Diagnostic Code
+let pat at =
+  match B.compiler_parse_pat at.start at.end with
+  | Err err -> Err err
+  | Ok hole when hole.span.end == at.end -> Ok (A.pat at (B.PatHole hole.span))
+  | Ok _ -> Err (S.error "Expected a single Flick pattern" at)
+
+parameter : Actions.Env -> Word -> Result B.Diagnostic Code
+let parameter env arg =
+  let name = arg.text
+  if name == "model" || name == "props" || List.any (fun (key, _) -> key == name) env.fields then
+    Err (S.error ("Argument shadows " ++ name) arg.span)
+  else
+    pat arg.span
+
+handler : Actions.Env -> Word -> List Code -> List Word -> Result B.Diagnostic Handler
+let handler env action args rhs =
+  let tag = action.text
+  let at = action.span
+  let payload = if List.is_empty args then [] else ["String"]
+  let pattern = A.con at tag args
+  Actions.lower env rhs
+  |> Result.map (fun body -> { variant = { tag; at; payload }; arm = { tag; at; pattern; body } })
+
+short : Actions.Env -> List Word -> Result B.Diagnostic Handler
+let short env row =
+  match row with
+  | [_, tag, eq, ...body] when C.named tag && eq.text == "=" && not (List.is_empty body) ->
+    handler env tag [] body
+  | [_, tag, arg, eq, ...body] when C.named tag
+    && C.ident arg
+    && eq.text == "="
+    && not (List.is_empty body) ->
+    parameter env arg
+    |> Result.bind (fun p -> handler { ...env; argument = Some arg } tag [p] body)
+  | _ -> Err (S.error "Expected on Action [value] = transition" (R.span row))
+
+variant : Word -> List Word -> Result B.Diagnostic Variant
+let variant name fields =
+  if not (C.named name) then
+    Err (S.error "Expected message constructor" name.span)
+  else
+    match List.head (List.drop_while C.named fields) with
+    | Some word -> Err (S.error "Expected a named message payload type" word.span)
+    | None -> Ok { tag = name.text; at = name.span; payload = List.map .text fields }
+
+variants : List Variant -> List Word -> Result B.Diagnostic (List Variant)
+let rec variants rev = fun
+  | [] -> Ok (List.reverse rev)
+  | [bar, ...rest] when bar.text == "|" ->
+    if List.is_empty rest || R.word 0 rest == "|" then
+      Err (S.error "Expected message constructor after |" bar.span)
+    else
+      variants rev rest
+  | [name, ...tail] ->
+    let (fields, rest) = List.span (_.text != "|") tail
+    match variant name fields with
+    | Err err -> Err err
+    | Ok item -> variants ([item] ++ rev) rest
+
+branch : List Word -> Result B.Diagnostic Arm
+let branch row =
+  let invalid = S.error "Expected | Message -> body" (R.span row)
+  match row with
+  | [bar, name, ...tail] when bar.text == "|" && name.text != "->" ->
+    let (args, after) = List.span (_.text != "->") tail
+    if List.length after < 2 then
+      Err invalid
+    else
+      let rhs = R.span (List.drop 1 after)
+      match (pat (R.span ([name] ++ args)), B.compiler_parse_body rhs.start rhs.end) with
+      | (Err e, _) -> Err e
+      | (_, Err e) -> Err e
+      | (Ok pattern, Ok hole) when hole.span.end == rhs.end ->
+        Ok { tag = name.text; at = name.span; pattern; body = A.hole rhs hole.span }
+      | _ -> Err invalid
+  | _ -> Err invalid
+
+explicit : List Variant -> List Word -> Result B.Diagnostic Messages
+let explicit declared update =
+  let header = ["let", "update", "props", "model", "=", "fun"]
+  let rows = List.drop 6 update
+  if List.is_empty rows || List.map .text (List.take 6 update) != header then
+    Err (S.error "Expected let update props model = fun" (R.span update))
+  else
+    let params = List.drop 2 update |> List.take 2 |> List.map (pat _.span) |> R.all
+    let arms = R.siblings rows |> Result.bind (fun lines -> R.all (List.map branch lines))
+    match (params, arms) with
+    | (Err e, _) -> Err e
+    | (_, Err e) -> Err e
+    | (Ok ps, Ok cases) -> Ok { variants = declared; arms = cases; params = ps }
+
+from_handlers : List Handler -> Messages
+let from_handlers all = { variants = List.map .variant all; arms = List.map .arm all; params = [] }
+
+unique : List String -> List Variant -> Result B.Diagnostic Unit
+let rec unique seen = fun
+  | [] -> Ok ()
+  | [v, ...rest] ->
+    if List.contains v.tag seen then
+      Err (S.error ("Conflicting message constructor " ++ v.tag) v.at)
+    else
+      unique ([v.tag] ++ seen) rest
+
+combine : Actions.Env -> List Handler -> Messages -> Result B.Diagnostic Messages
+let combine env bindings user =
+  let tags = if List.is_empty env.refs then [] else ["Focus"]
+  let reserved = tags ++ List.get_somes [env.output]
+  let generated = from_handlers bindings
+  let all = generated.variants ++ user.variants
+  if List.is_empty all then
+    Err (S.error "Component needs a message or binding" (S.whole env.block))
+  else
+    unique reserved all
+    |> Result.map (fun _ -> { ...user; variants = all; arms = generated.arms ++ user.arms })
+
+read : Actions.Env -> Parts -> List (String, String, B.Span) -> Result B.Diagnostic Messages
+let read env parts bindings =
+  let user =
+    if List.is_empty parts.update then
+      List.map (short env) parts.handlers |> R.all |> Result.map from_handlers
+    else
+      variants [] parts.messages |> Result.bind (explicit _ parts.update)
+  user |> Result.bind (combine env (List.map binding bindings))

@@ -1,0 +1,126 @@
+/// A view header consumes its own attributes and optional inline text. Leave
+/// indentation of the next element to the tree reader.
+module Syntax.View.Parse exposing (Element, Props, get, header)
+
+import Plugin.Bindings as B
+import Plugin.Source as S
+import Syntax.Read exposing (Word)
+
+type alias Props = List (String, Word)
+type alias Element = { tag : Word; props : Props; inline_text : Option Word }
+type alias Parsed a = Result B.Diagnostic (a, List Word)
+
+get : String -> Props -> Option Word
+let get name props =
+  List.find (fun (key, _) -> key == name) props |> Option.map (fun (_, value) -> value)
+
+allowed : Word -> Result B.Diagnostic (List String)
+let allowed tag =
+  match tag.text with
+  | "row" | "stack" -> Ok ["gap"]
+  | "form" -> Ok ["on_submit"]
+  | "input" ->
+    Ok ["bind", "value", "on_input", "ref", "label", "placeholder", "maxlength", "disabled"]
+  | "button" -> Ok ["type", "on_click", "label", "disabled"]
+  | "text" -> Ok []
+  | _ -> Err (S.error ("Unsupported view element " ++ tag.text) tag.span)
+
+field_base : Word -> Bool
+let field_base token =
+  match token.kind_ with
+  | B.TokenKindIdent | B.TokenKindCon | B.TokenKindKeyword -> true
+  | _ -> false
+
+field_name : Word -> Bool
+let field_name token =
+  match token.kind_ with
+  | B.TokenKindIdent -> true
+  | _ -> false
+
+path : Word -> List Word -> Parsed Word
+let rec path base words =
+  match words with
+  | [dot, ..._] when dot.text == "." && not (field_base base) ->
+    Err (S.error "Invalid field access on a literal" dot.span)
+  | [dot, field, ...rest] when dot.text == "." ->
+    if field_name field then
+      let span = { start = base.span.start; end = field.span.end }
+      path { ...base; text = base.text ++ "." ++ field.text; span } rest
+    else
+      Err (S.error "Expected a field name" field.span)
+  | [dot] when dot.text == "." -> Err (S.error "Expected a value in view" dot.span)
+  | _ -> Ok (base, words)
+
+value : Word -> List Word -> Parsed Word
+let value prev words =
+  match words with
+  | [first, ...rest] -> path first rest
+  | [] -> Err (S.error "Expected a value in view" prev.span)
+
+expected : String -> Word -> List Word -> Result B.Diagnostic a
+let expected name prev words =
+  let at = Option.with_default prev.span (Option.map .span (List.head words))
+  Err (S.error ("Expected " ++ name ++ " in view") at)
+
+entry : Word -> List Word -> Parsed Word
+let entry key words =
+  match words with
+  | [eq, ...rest] when eq.text == "=" -> value eq rest
+  | _ -> expected "=" key words
+
+separator : List Word -> Result B.Diagnostic (List Word)
+let separator words =
+  match words with
+  | [next, ...rest] when next.text == ";" -> Ok rest
+  | [next, ..._] when next.text != "}" && next.indent == -1 ->
+    Err (S.error "Separate attributes with a semicolon or a newline" next.span)
+  | _ -> Ok words
+
+attributes : Word -> List String -> Props -> List Word -> Parsed Props
+let rec attributes tag keys props words =
+  match words with
+  | [] -> expected "}" tag words
+  | [key, ...rest] when key.text == "}" -> Ok (props, rest)
+  | [key, ..._] when not (List.contains key.text keys) ->
+    Err (S.error ("Unknown " ++ tag.text ++ " attribute " ++ key.text) key.span)
+  | [key, ..._] when Option.is_some (get key.text props) ->
+    Err (S.error ("Duplicate " ++ tag.text ++ " attribute " ++ key.text) key.span)
+  | [key, ...rest] ->
+    match entry key rest with
+    | Err reason -> Err reason
+    | Ok (item, tail) ->
+      separator tail |> Result.bind (attributes tag keys ([(key.text, item)] ++ props))
+
+properties : Word -> List Word -> List String -> Parsed Props
+let properties tag words keys =
+  match words with
+  | [brace, ...rest] when brace.text == "{" && brace.line == tag.line -> attributes tag keys [] rest
+  | _ -> Ok ([], words)
+
+button_text : Word -> List Word -> Parsed (Option Word)
+let button_text left words =
+  match words with
+  | [label, ...rest] when label.text == "text" ->
+    match value label rest with
+    | Err reason -> Err reason
+    | Ok (text, [close, ...tail]) when close.text == ")" -> Ok (Some text, tail)
+    | Ok (text, tail) -> expected ")" text tail
+  | _ -> expected "text" left words
+
+content : Word -> List Word -> Parsed (Option Word)
+let content tag words =
+  match (tag.text, words) with
+  | ("text", _) -> Result.map (fun (text, rest) -> (Some text, rest)) (value tag words)
+  | ("button", [left, ...rest]) when left.text == "(" && left.indent == -1 -> button_text left rest
+  | _ -> Ok (None, words)
+
+header : Word -> List Word -> Parsed Element
+let header tag words =
+  match allowed tag |> Result.bind (properties tag words) with
+  | Err reason -> Err reason
+  | Ok (props, rest) ->
+    match content tag rest with
+    | Err reason -> Err reason
+    | Ok (_, [next, ..._]) when next.indent == -1 ->
+      Err (S.error "Put each child on a new line" next.span)
+    | Ok (inline_text, tail) -> Ok ({ tag; props; inline_text }, tail)

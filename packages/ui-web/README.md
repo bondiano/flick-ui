@@ -107,6 +107,58 @@ returns the same model by identity, the host commits its log and starts the
 commands without overwriting the user's draft or selection. Send a model
 transition to accept or reject the draft. The default keeps inputs controlled.
 
+## Live server components
+
+The [orders page](examples/orders/src/Orders/LivePage.fl) connects a local
+form to a server table. The [browser adapter](examples/orders/live.mjs)
+waits for a committed `data-server` slot before opening its WebSocket.
+Only the contents of that preserved element are owned by the server.
+An incoming frame supplies both the escaped HTML and the public props
+used by the client summary. The browser checks the connection, generation
+and revision before updating either. Typing updates only the field.
+
+Use `just orders` and open `/live.html` or run [the Void host](examples/orders/void/README.md)
+with `just orders-void`. The latter verifies a session and origin before
+upgrading. In either host, the server adapter receives the authenticated
+identity from the application. The [portable registry](../ui-core/README.md#server-lifetimes)
+uses it to check access to the matching lifetime.
+
+## Asynchronous commands
+
+[createDriver](js/driver.mjs) owns one mounted lifetime. Use a fresh driver
+for every mount. The [orders client](examples/orders/client.mjs) submits
+commands in the DOM host's post-commit sink. It passes the compiled
+`Ui.Command` module as `scheduler` and the application's pure
+`Cmd -> (String, Core.Policy)` as `describe`.
+
+- `submit(cmd)` requests admission. The scheduler assigns a run ID only
+  for an admitted command. `Latest` interrupts previous work of that
+  name. `Exhaust` ignores a duplicate. `Queue n` buffers at most n
+  requests behind one worker. `Concurrent n` allows n active workers.
+- `execute(cmd, signal, run)` returns a value or a promise. Settle it
+  **after cleanup**, including on abort. Never wait for the UI callback
+  from inside the worker. Synchronous returns and exceptions also cross
+  a promise boundary. An interrupted worker cannot deliver a result.
+  Its replacement waits for cleanup.
+- The driver checks the run ID with `Ui.Command.finish` or `fail` before
+  calling `resolve(value, run)` or `reject(error, run)`. Deliver the typed
+  message synchronously to that mount here. A queued successor starts
+  after this callback. `observe` receives the name, request ID, optional
+  run ID and decision without application payloads. An ignored or
+  overflowing request has no result callback.
+- Call `close()` on the root's abort signal. It stops admission immediately
+  and returns a promise for pending cleanup. Await it from the owner
+  before releasing resources. `idle()` waits without closing admission.
+  The host uses JS timers for the cleanup deadline (`joinTimeoutMs`,
+  default 5000). On timeout the driver fences the entire owner and
+  calls `onError`. A timeout cannot stop an uncooperative promise.
+  The supervisor must quarantine any resources that worker might still
+  access. Cancellation also cannot establish whether a remote write ran.
+
+The [driver tests](test/driver.test.mjs) use deferred promises and a
+virtual timer. The [portable tests](examples/orders/test/Orders/RequestsTest.fl)
+exercise the same policies with `Ui.Host`, `Ui.Test.Play` and replay.
+
 ## Infer dependencies from an ordinary view
 
 The web build compiles a supported `Web.application` directly from its

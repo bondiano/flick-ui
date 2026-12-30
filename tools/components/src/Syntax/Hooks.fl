@@ -1,0 +1,73 @@
+module Syntax.Hooks exposing (metadata, expand, collect, hover)
+
+import Bytes
+import Syntax.Component as Component
+import Syntax.ServerRead as ServerRead
+import Syntax.Ports as Ports
+import Syntax.Commands as Commands
+import Syntax.Page as Page
+import Plugin.Bindings as B
+import Plugin.Defaults as Defaults
+import Plugin.Source as S
+
+head : String -> B.HeadSpec
+let head name = {
+  head = name
+  module_ = "Ui.Syntax"
+  bare = false
+  declarations = []
+  named = false
+  top = name != "ui"
+  bracket_args = false
+}
+
+metadata : Unit -> B.PluginMetadata
+let metadata () = {
+  ...(Defaults.metadata ())
+  heads = List.map head ["component", "commands", "ui", "ports"]
+}
+
+collect : List B.Block -> Bytes.Bytes
+let collect = ServerRead.collect
+
+expand : B.Block -> Bytes.Bytes -> Result (List B.Diagnostic) B.Arena
+let expand block state =
+  let result =
+    match block.head with
+    | "component" -> Component.expand block state
+    | "ports" -> Ports.expand block state
+    | "commands" -> Commands.expand block
+    | "ui" -> Page.expand block
+    | _ -> Err (S.error "Unsupported UI declaration" (S.whole block))
+  Result.map_err ([_]) result
+
+placement : String -> Option String
+let placement = fun
+  | "server" ->
+    Some "Describe a server component. Its lifetime starts when the host mounts its slot."
+  | "client" -> Some "Render locally. Connect on_* to public inputs and read data through props."
+  | "props" -> Some "Read the public projection from the server's last committed revision."
+  | _ -> None
+
+help : String -> String -> Option String
+let help head_name word =
+  match word with
+  | "bind" -> Some "A local String field. Each edit delivers one message and starts no commands."
+  | "batch" -> Some "All actions read the incoming model and retain their order."
+  | "on" -> Some "A pure message handler. Use let update for explicit pattern matching."
+  | "command" -> Some "Declare a command's input, result and admission policy."
+  | "run" -> Some "Request work after commit. Only an admitted run may invoke its service."
+  | "input" -> Some "Declare a typed public event or render an input inside a view."
+  | "expose" -> Some "Project the private server model into the public Props record."
+  | _ when head_name == "ui" -> placement word
+  | _ -> None
+
+hover : B.Block -> Bytes.Bytes -> UInt32 -> List B.Fact -> Option B.Hover
+let hover block _ offset _ =
+  covers : B.Token -> Bool
+  let covers token = token.span.start <= offset && offset < token.span.end
+  match List.find covers block.tokens with
+  | None -> None
+  | Some token ->
+    help block.head (S.text_of block token.span)
+    |> Option.map (fun markdown -> { span = token.span; markdown })

@@ -1,0 +1,131 @@
+/// Compose the generated filters and named requests with the HTTP table.
+module Orders.Client exposing (
+  Model,
+  Msg(..),
+  Cmd(..),
+  program,
+  app,
+  event_name,
+  request,
+  completion,
+)
+
+import Orders.Contract exposing (Request)
+import Orders.Filters as Filters
+import Orders.Requests as Requests
+import Ui.Component exposing (Action(..))
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Model = {
+  filters : Filters.Model
+  applied : String
+  pending : Option Request
+  uncertain : Bool
+  count : Int
+} deriving Schema
+
+type Msg = Filter Filters.Msg | Sync | Ship String | Received Requests.Msg | Offline | Failed
+  deriving Eq, Show
+
+type Cmd = Http Requests.Cmd | Focus String
+  deriving Eq, Show
+
+/// Stable tags link the demo inspector to the authored source without logging payloads.
+event_name : Msg -> String
+let event_name = fun
+  | Filter Filters.Search -> "Search"
+  | Filter Filters.Reset -> "Reset"
+  | Filter (Filters.DraftChanged _) -> "DraftChanged"
+  | Sync -> "Sync"
+  | Ship _ -> "Ship"
+  | Received (Requests.Loaded _) -> "Loaded"
+  | Received (Requests.Shipped _) -> "Shipped"
+  | Offline -> "Offline"
+  | Failed -> "Failed"
+
+request : Requests.Cmd -> Request
+let request = fun
+  | Requests.LoadOrders filter -> { query = filter.query; order = None }
+  | Requests.ShipOrder shipment -> { query = shipment.query; order = Some shipment.id }
+
+completion : Requests.Cmd -> Int -> Msg
+let completion cmd count =
+  match cmd with
+  | Requests.LoadOrders _ -> Received (Requests.complete_load_orders { count })
+  | Requests.ShipOrder _ -> Received (Requests.complete_ship_order { count })
+
+/// Reads may supersede reads. A pending or uncertain write locks submission, never typing.
+props : Model -> Filters.Props
+let props model = {
+  disabled = model.uncertain || Option.is_some (Option.bind .order model.pending)
+}
+
+route : Action Filters.Cmd Filters.Output -> Cmd
+let route = fun
+  | Emit (Filters.Apply query) -> Http (Requests.load_orders { query })
+  | Run (Filters.Focus target) -> Focus target
+
+requested : Cmd -> Option Request
+let requested = fun
+  | Http cmd -> Some (request cmd)
+  | Focus _ -> None
+
+filters : Model -> Filters.Msg -> Core.Next Model Cmd
+let filters model msg =
+  let next = Filters.update (props model) model.filters msg
+  let commands = List.map route (Core.next_cmds next)
+  let pending =
+    match List.head (List.filter_map requested commands) with
+    | None -> model.pending
+    | Some input -> Some input
+  Core.with_cmds { ...model; filters = Core.next_model next; pending } commands
+
+start : Model -> Requests.Cmd -> Core.Next Model Cmd
+let start model cmd = Core.with_cmd { ...model; pending = Some (request cmd) } (Http cmd)
+
+received : Model -> Request -> Requests.Msg -> Core.Next Model Cmd
+let received model input response =
+  match (input.order, response) with
+  | (None, Requests.Loaded page) | (Some _, Requests.Shipped page) ->
+    Core.stay {
+      ...model
+      applied = input.query
+      pending = None
+      uncertain = false
+      count = page.count
+    }
+  | _ -> Core.stay model
+
+update : Model -> Msg -> Core.Next Model Cmd
+let update model msg =
+  match (msg, model.pending, model.uncertain) with
+  | (Filter event, _, _) -> filters model event
+  | (Sync, None, _) ->
+    let query = if model.uncertain then model.applied else model.filters.draft
+    start model (Requests.load_orders { query })
+  | (Ship id, None, false) -> start model (Requests.ship_order { query = model.applied; id })
+  | (Received response, Some input, _) -> received model input response
+  | (Failed, Some input, _) ->
+    Core.stay {
+      ...model
+      pending = None
+      uncertain = model.uncertain || Option.is_some input.order
+    }
+  | (Offline, _, _) -> Core.stay { ...model; pending = None }
+  | _ -> Core.stay model
+
+view : Model -> N.Node Msg
+let view model = N.fragment (N.map_nodes Filter [Filters.view (props model) model.filters])
+
+program : Core.Program Model Msg (N.Node Msg) Cmd
+let program = {
+  name = "Orders"
+  init = { filters = Filters.init; applied = ""; pending = None; uncertain = false; count = 0 }
+  update
+  view
+}
+
+app : Web.Application Model Msg Cmd
+let app = Web.application Model.schema program

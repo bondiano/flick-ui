@@ -1,0 +1,45 @@
+/// Generated fields have no authored type hole for the stock derive hook.
+/// Keep the companions and declarations on the same field and case lists.
+module Syntax.Schema exposing (adt, record)
+
+import Plugin.Bindings as B
+import Syntax.Build as A exposing (Code)
+
+witness : B.Span -> String -> Code
+let witness at ty =
+  let name =
+    match ty with
+    | "String" -> "Schema.string"
+    | "Bool" -> "Schema.bool"
+    | "Int" -> "Schema.int"
+    | "Float" -> "Schema.number"
+    | "Unit" -> "Schema.unit"
+    | _ -> ty ++ ".schema"
+  A.name at name
+
+companion : B.Span -> String -> Code -> List Code
+let companion at name value =
+  let binding = name ++ ".schema"
+  [
+    A.signature at binding (A.type_app at "Schema" [A.ty at name]),
+    A.binding at binding [] value,
+  ]
+
+record : B.Span -> String -> List (String, String) -> List Code
+let record at name fields =
+  field : (String, String) -> Code
+  let field (label, ty) = A.call at "Schema.field" [A.text at label, witness at ty]
+  by_label : (String, String) -> (String, String) -> Ordering
+  let by_label (l, _) (r, _) = if l < r then LT else if l == r then EQ else GT
+  let members = A.items at (List.map field (List.sort_by by_label fields))
+  companion at name (A.call at "Schema.unsafe_record" [members])
+
+adt : B.Span -> String -> List (String, List String) -> List Code
+let adt at name variants =
+  item : String -> Code
+  let item ty = A.call at "Schema.item" [witness at ty]
+  variant : (String, List String) -> Code
+  let variant (tag, types) =
+    A.call at "Schema.unsafe_case" [A.name at tag, A.items at (List.map item types)]
+  let cases = A.items at (List.map variant variants)
+  companion at name (A.call at "Schema.unsafe_adt" [A.text at name, cases])

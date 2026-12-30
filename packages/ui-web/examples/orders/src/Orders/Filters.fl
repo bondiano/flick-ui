@@ -1,0 +1,46 @@
+module Orders.Filters exposing (
+  Props,
+  Model,
+  Msg(..),
+  Output(..),
+  Cmd(..),
+  init,
+  update,
+  view,
+  program,
+  client,
+  ui_sources,
+)
+
+import Ui.Component
+import Ui.Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component Filters {
+  props { disabled : Bool }
+  state { draft = "" }
+  output Apply String
+
+  on Search =
+    if props.disabled then stay else emit (Apply draft)
+
+  on Reset =
+    if props.disabled then stay
+    else batch [set { draft = "" }, emit (Apply ""), run (Focus SearchField)]
+
+  view = ui {
+    form { on_submit = Search }
+      row
+        input {
+          ref = SearchField
+          bind = draft
+          label = "Поиск заказов"
+          placeholder = "Поиск по номеру или клиенту"
+          maxlength = "100"
+        }
+        button { type = Submit; disabled = props.disabled } (text "Найти")
+        button { type = Button; on_click = Reset; disabled = props.disabled }
+          text "Сбросить"
+  }
+}
