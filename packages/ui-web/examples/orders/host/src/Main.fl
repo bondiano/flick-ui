@@ -9,7 +9,7 @@ import Http.Server as Server
 import Http.ServerError
 import Http.ServerRequest as Request exposing (ServerRequest)
 import Http.ServerResponse as Response exposing (ServerResponse)
-import Http.StaticServer as Static
+import Orders.Static as Static
 import Orders.Contract as Contract
 import Orders.LiveRoutes as LiveRoutes
 import Orders.Routes as Routes
@@ -50,8 +50,7 @@ let main () =
   let store = Ref.make Orders.program.init.orders
   try
     scope {
-      let files =
-        Static.route (Static.static_options "packages/ui-web/examples/orders/dist/public") ""
+      let files = Static.route ()
       let live = LiveRoutes.create authorize
       let received = Http.Router.route (Some Method.POST) "/api/orders/received" live.receive_order
       let routes = Routes.routes (demo store) ++ live.routes ++ [received, files]

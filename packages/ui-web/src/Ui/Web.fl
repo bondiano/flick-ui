@@ -3,8 +3,10 @@ module Ui.Web exposing (
   Binding,
   Element,
   Renderer,
+  Client,
   Application,
   project,
+  client,
   application,
   Memo,
   Template,
@@ -132,6 +134,17 @@ let project renderer node =
     }
     node
 
+/// Browser-only roots have no snapshot transport. Their models do not
+/// need to derive Schema, including when adopting markup without state.
+type alias Client model msg cmd = {
+  name : String
+  init : model
+  view : model -> N.Node msg
+  update : model -> msg -> (model, List cmd)
+  log : Log.MessageLog msg cmd
+  record : msg -> List cmd -> Log.MessageLog msg cmd -> Log.MessageLog msg cmd
+}
+
 /// A root with typed state transport. The host never constructs a message
 /// or inspects the representation of a Model.
 type alias Application model msg cmd = {
@@ -173,10 +186,8 @@ let decode codec name root text =
     else
       Err "incompatible root snapshot"
 
-/// Require a Schema for precisely the Model used by the program.
-application : Schema model -> Core.Program model msg (N.Node msg) cmd -> Application model msg cmd
-let application schema program =
-  let codec = Codec.json (Envelope.schema schema)
+client : Core.Program model msg (N.Node msg) cmd -> Client model msg cmd
+let client program =
   let path = Core.root_path program.name
   {
     name = program.name
@@ -188,6 +199,20 @@ let application schema program =
     log = Log.empty
     record = fun msg cmds log ->
       Log.record { path; source = Log.FromHandler; msg; commands = cmds } log
+  }
+
+/// Require a Schema for precisely the Model used by the program.
+application : Schema model -> Core.Program model msg (N.Node msg) cmd -> Application model msg cmd
+let application schema program =
+  let codec = Codec.json (Envelope.schema schema)
+  let base = client program
+  {
+    name = program.name
+    init = program.init
+    view = program.view
+    update = base.update
+    log = base.log
+    record = base.record
     encode = encode codec program.name
     decode = decode (Codec.json schema) program.name
   }

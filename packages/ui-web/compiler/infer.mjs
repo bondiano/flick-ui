@@ -227,9 +227,9 @@ export function infer(module, source, program) {
     if (!identifier.test(app) || !source.includes('export const ' + app + ' = ')) continue;
     try {
       const init = call(body);
-      if (init.name !== 'Ui.Web.application') continue;
+      if (init.name !== 'Ui.Web.application' && init.name !== 'Ui.Web.client') continue;
       requireShape(!/^(?:export )?const globalThis = /m.test(source), 'shadowed globalThis');
-      const fields = init.args[1]?.kind.Record;
+      const fields = init.args[init.name === 'Ui.Web.client' ? 0 : 1]?.kind.Record;
       const view = fields?.find(([key]) => key === 'view')?.[1];
       const global = view?.kind.Global;
       const fn = global?.module === module.name ? values.get(global.name) : view;

@@ -1,3 +1,4 @@
+import { staticDeliveryCases } from '../static-delivery.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -17,6 +18,8 @@ async function server(t) {
   }
   throw new Error('Void host failed to start');
 }
+
+staticDeliveryCases(server, { voidHost: true });
 
 test('Void owns the API, headers, session issuance and revocation', { timeout: 10000 }, async t => {
   const url = await server(t);

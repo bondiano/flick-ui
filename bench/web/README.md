@@ -16,6 +16,40 @@ Archive the JSON outside `dist` before rebuilding. The Flick compiler replaces
 the output directory. With no RESULTS override, the runner writes
 `bench/web/dist/results.json` or `bench/web/dist/smoke.json`.
 
+## Release size and transfer
+
+`just bundle-size` measures each page's complete JavaScript, including the
+Flick runtime, std, application and DOM host. The keyed example uses the
+compiler plan in [web.config.json](web.config.json) and a `Web.client` root.
+To exercise that release in Chromium without building Elm, run
+
+```sh
+just build-web bench/web
+NAMES=main BUNDLES=bench/web/dist/public RESULTS=bench/web/dist/rows.json node bench/web/run.mjs --smoke
+```
+
+These are bytes per cold navigation with Flick 0.5.0, esbuild 0.28.2 and
+Node 24.22.3 on macOS arm64. HTTP and Live are separate pages. Each loads
+one script. HTML, CSS, HTTP headers and WebSocket frames are excluded.
+
+| Page | Minified | gzip level 9 | Brotli | CI limit (gzip) |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 keyed rows | 27,757 | 11,201 | 10,249 | 11,620 |
+| Orders HTTP | 43,769 | 16,705 | 14,892 | 23,186 |
+| Orders Live | 42,527 | 15,476 | 13,762 | 30,825 |
+
+CI checks the published files against the byte limits and verifies that
+both compressed variants decode to the original script. A second script
+or an external import also fails the check. The rows and HTTP builds omit
+runtime schemas. Live keeps the wire decoder for incoming updates.
+The Orders browser tests check the downloaded script count and encoded
+body size after first render.
+
+The longer-term gzip targets are 10 KiB for rows, 20 KiB for HTTP and
+25 KiB for Live. Both Orders examples currently fit within those targets.
+
+## Comparing frameworks
+
 The default comparison is Flick and Elm. To include [SolidJS](solid.jsx),
 point `SOLID_TOOLS` at a separate, absolute project directory containing
 `solid-js@1.9.21`, `babel-preset-solid@1.9.19`, `@babel/core@7.29.21` and

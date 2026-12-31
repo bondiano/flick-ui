@@ -1,3 +1,4 @@
+import { checkScriptTransfer, staticDeliveryCases } from './static-delivery.test.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -28,6 +29,8 @@ async function server(t) {
   throw new Error('Orders host failed to start');
 }
 
+staticDeliveryCases(server);
+
 test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
   const url = await server(t);
   const post = (path, body = '') => fetch(url + path, {
@@ -48,6 +51,7 @@ test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
     if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
   });
   await rows.nth(5).waitFor();
+  await checkScriptTransfer(page, 'client.mjs');
   requests.length = 0;
   if (process.env.ORDERS_SCREENSHOT) await page.screenshot({ path: process.env.ORDERS_SCREENSHOT });
   await input.fill('Анна');
@@ -195,12 +199,24 @@ test('a failed read can be retried and an in-flight write preserves the editor',
 test('the public release omits the private server, receipt keys and server runtime', async () => {
   const root = new URL('./dist/public/', import.meta.url);
   const files = await readdir(root, { recursive: true });
-  assert.ok(files.includes('Orders/LivePage.js'));
+  const assets = ['index.html', 'live.html', 'style.css', 'client.mjs', 'live.mjs'];
+  const expected = [...assets, 'br', 'gzip', ...assets.flatMap(file => ['br/' + file, 'gzip/' + file])];
+  assert.deepEqual(files.sort(), expected.sort());
+  for (const name of ['client.mjs', 'live.mjs']) {
+    const meta = JSON.parse(await readFile(new URL('../' + name + '.meta.json', root), 'utf8'));
+    const output = meta.outputs['dist/public/' + name];
+    assert.deepEqual(output.imports, []);
+    if (name === 'live.mjs') assert.ok(output.inputs['dist/modules/Orders/LivePage.js'].bytesInOutput > 0);
+    for (const path of Object.keys(meta.inputs)) {
+      assert.doesNotMatch(path, /\/(Orders\/(LiveServer|Work|Server|Repository|Feed|Generated)|Ui\/(Live|Life))\.js$/);
+    }
+  }
   for (const path of files) {
     assert.doesNotMatch(path, /^(Orders\/(LiveServer|Work|Server|Repository|Feed|Generated)|Ui\/(Live|Life)\.js)|\.(map|iface|wasm)$/);
     if (!/\.(js|mjs|html)$/.test(path)) continue;
     const source = await readFile(new URL(path, root), 'utf8');
     assert.equal(source.includes('orders-private-operation:'), false, path);
+    if (path.endsWith('.html')) assert.doesNotMatch(source, /importmap/);
   }
 });
 

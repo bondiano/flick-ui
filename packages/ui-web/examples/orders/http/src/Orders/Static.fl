@@ -1,0 +1,86 @@
+/// The production build writes the same paths below each encoding root.
+/// Http.StaticServer handles MIME types, byte ranges and per-file validators.
+module Orders.Static exposing (route)
+
+import Http.Headers as Headers
+import Http.Method as Method
+import Http.Router as Router
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest as Request
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Http.StaticServer as Static
+import PlatformError
+
+type Encoding = Brotli | Gzip | Identity
+
+quality : String -> Float
+let quality parameter =
+  match List.map String.trim (String.split "=" parameter) with
+  | ["q", value] ->
+    match Float.parse value with
+    | Some q when q >= 0.0 && q <= 1.0 -> q
+    | _ -> 0.0
+  | _ -> 0.0
+
+preference : String -> (String, Float)
+let preference item =
+  match List.map String.trim (String.split ";" item) with
+  | [name] -> (name, 1.0)
+  | [name, parameter] -> (name, quality parameter)
+  | [name, ..._] -> (name, 0.0)
+  | [] -> ("", 0.0)
+
+/// An unlisted identity is a fallback unless *;q=0 excludes it.
+/// Prefer Brotli when several acceptable encodings have the same weight.
+negotiate : String -> Option Encoding
+let negotiate header =
+  let values = String.to_lower header |> String.split "," |> List.map preference
+  let weight = fun name fallback ->
+    match List.find (fun (key, _) -> key == name) values with
+    | Some (_, q) -> q
+    | None -> fallback
+  let wildcard = weight "*" (-1.0)
+  let br = weight "br" wildcard
+  let gzip = weight "gzip" wildcard
+  let identity = weight "identity" (if wildcard == 0.0 then 0.0 else -1.0)
+  if br > 0.0 && br >= gzip && br >= identity then
+    Some Brotli
+  else if gzip > 0.0 && gzip >= identity then
+    Some Gzip
+  else if identity != 0.0 then
+    Some Identity
+  else
+    None
+
+encoded : String -> ServerResponse -> ServerResponse
+let encoded name response =
+  if List.contains (Response.status response) [200, 206, 304] then
+    Response.set_header "content-encoding" name response
+  else
+    response
+
+options : String -> Static.StaticOptions
+let options suffix =
+  let defaults = Static.static_options ("packages/ui-web/examples/orders/dist/public" ++ suffix)
+  { ...defaults; cacheControl = Some "no-cache" }
+
+route : Unit ->{Async; PlatformError.PlatformError} Router.Route {Async | r} {HttpServerError | e}
+let route () =
+  let plain = Static.make (options "")
+  let gzip = Static.make (options "/gzip")
+  let br = Static.make (options "/br")
+  let paths = ["/", "/index.html", "/live.html", "/style.css", "/client.mjs", "/live.mjs"]
+  Router.route (Some Method.GET) "/*" (fun request ->
+    let path = List.head (String.split "?" (Request.url request)) |> Option.with_default ""
+    if List.contains path paths then
+      let accept = Headers.get "accept-encoding" (Request.headers request)
+      let response =
+        match negotiate (Option.with_default "" accept) with
+        | Some Brotli -> br request |> encoded "br"
+        | Some Gzip -> gzip request |> encoded "gzip"
+        | Some Identity -> plain request
+        | None -> Response.empty { ...Response.defaults; status = Some 406 }
+      Response.set_header "vary" "Accept-Encoding" response
+    else
+      Response.empty { ...Response.defaults; status = Some 404 }
+  )

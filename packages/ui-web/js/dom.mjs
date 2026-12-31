@@ -57,12 +57,24 @@ export function mount(container, app, {
   project, validate, template, plan, hydrate = false, onError = console.error,
   onCommand, onCommit, onRestart, deferCommandPaint = false,
 }) {
+  // Keep the flags local so esbuild can discard imported helpers before linking.
+  const HYDRATE = typeof __FLICK_DOM_HYDRATE__ === 'undefined' || __FLICK_DOM_HYDRATE__;
+  const OVERLAYS = typeof __FLICK_DOM_OVERLAYS__ === 'undefined' || __FLICK_DOM_OVERLAYS__;
+  const TEMPLATES = typeof __FLICK_DOM_TEMPLATES__ === 'undefined' || __FLICK_DOM_TEMPLATES__;
+  const PLAN = typeof __FLICK_DOM_PLAN__ === 'undefined' || __FLICK_DOM_PLAN__;
+
   if (live.has(container)) throw new Error('Root already mounted');
+  if ((!HYDRATE && hydrate) || (!TEMPLATES && template) || (!PLAN && plan)) {
+    throw new Error('Requested DOM feature disabled in this build');
+  }
+  if (HYDRATE && hydrate && hydrate !== 'markup' && typeof app.decode !== 'function') {
+    throw new Error('Snapshot hydration requires an application decoder');
+  }
   const id = container.getAttribute('data-ui-root');
   let present;
   const scope = new container.ownerDocument.defaultView.AbortController();
   const pending = [];
-  const syncCommands = attachCommands(container, scope.signal);
+  const syncCommands = OVERLAYS && attachCommands(container, scope.signal);
   let model = app.init;
   let log = app.log;
   let bindings = bindingsForRoot();
@@ -100,7 +112,7 @@ export function mount(container, app, {
         listening.add(name);
       }
     }
-    syncCommands(plan ? bindings : undefined);
+    if (OVERLAYS) syncCommands(plan ? bindings : undefined);
     active = true;
     commits++;
     onCommit?.(model);
@@ -108,7 +120,7 @@ export function mount(container, app, {
 
   function paint(next, nextLog) {
     active = false;
-    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], edits)) {
+    if (!PLAN || !present.point || slots[0].item.controls || !present.point(next, slots[0], edits)) {
       const tree = present(next);
       slots = patch(container, slots, tree, bindings);
     }
@@ -184,7 +196,7 @@ export function mount(container, app, {
     const target = event.target;
     const item = bindings.events.get(target)?.item;
     if (!item || event.relatedTarget) return handle(event);
-    if (item.inline) return dispatch(null, item.message, target);
+    if (PLAN && item.inline) return dispatch(null, item.message, target);
     const handler = eventHandler(item, 'click');
     if (!handler) return handle(event);
     const [prevent, msg] = handler('');
@@ -194,7 +206,7 @@ export function mount(container, app, {
 
   function handle(event) {
     if (!active) return;
-    if (event.type === 'mousedown') {
+    if (OVERLAYS && event.type === 'mousedown') {
       // Keep the text cursor on a combobox while clicking one of its options.
       if (event.button !== 0) return;
       const owner = container.ownerDocument.activeElement;
@@ -217,16 +229,16 @@ export function mount(container, app, {
       if (msg._tag === 'Some') dispatch(null, msg.value, node);
       break;
     }
-    if (key) trapTab(container, event);
+    if (OVERLAYS && key) trapTab(container, event);
   }
 
   function attach() {
-    if (template && plan) throw new Error('Choose one view compiler');
-    if (!template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
+    if (TEMPLATES && PLAN && template && plan) throw new Error('Choose one view compiler');
+    if (PLAN && !template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
     const render = projector(project, validate);
-    const view = template ? bindTemplate(template) : app.view;
-    present = plan ? compileView(plan, render) : model => render(view(model));
-    if (hydrate && hydrate !== 'markup') {
+    const view = TEMPLATES && template ? bindTemplate(template) : app.view;
+    present = PLAN && plan ? compileView(plan, render) : model => render(view(model));
+    if (HYDRATE && hydrate && hydrate !== 'markup') {
       try {
         model = readSnapshot(container, app, id);
         streaming = true;
@@ -235,12 +247,12 @@ export function mount(container, app, {
       }
     }
     const tree = present(model);
-    const inputs = [];
+    const inputs = HYDRATE && [];
     let listeners = bindingsForRoot();
     const adopting = streaming || hydrate === 'markup';
-    const matched = adopting && adopt(container, tree, listeners, inputs);
+    const matched = HYDRATE && adopting && adopt(container, tree, listeners, inputs);
     if (matched) slots = matched;
-    if (adopting && !matched) {
+    if (HYDRATE && adopting && !matched) {
       streaming = false;
       listeners = bindingsForRoot();
       inputs.length = 0;
@@ -252,6 +264,7 @@ export function mount(container, app, {
       container.replaceChildren(fragment);
     }
     commit(model, listeners);
+    if (!HYDRATE) return;
     if (hydrate && !matched) onRestart?.();
     const messages = [];
     for (const [handler, value, node] of inputs) {
@@ -293,7 +306,7 @@ export function mount(container, app, {
     throw error;
   }
   return {
-    close, send, applyChunk,
+    close, send, applyChunk: HYDRATE ? applyChunk : () => false,
     get model() { return model; },
     get log() { return log; },
     get commits() { return commits; },

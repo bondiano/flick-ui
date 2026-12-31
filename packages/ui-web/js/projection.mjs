@@ -21,6 +21,7 @@ export function siblings(items) {
 }
 
 export function projector(project, validate) {
+  const OVERLAYS = typeof __FLICK_DOM_OVERLAYS__ === 'undefined' || __FLICK_DOM_OVERLAYS__;
   // An attribute-free element only depends on the tag and the void-child rule.
   // Never reuse a validation result for user attributes, especially URLs.
   const empty = [new Set(), new Set()];
@@ -49,7 +50,7 @@ export function projector(project, validate) {
         tag, key: key.value, events, attrs: attributes,
         ui: generated[0]?.name === 'data-ui' ? generated[0].value : undefined,
         children: siblings(children),
-        modal: attrs.length > 0 && attrs.some(a => a.name === 'aria-modal' && a.value === 'true'),
+        modal: OVERLAYS && attrs.length > 0 && attrs.some(a => a.name === 'aria-modal' && a.value === 'true'),
         controls: tag === 'input' || tag === 'textarea' || tag === 'details' ||
           tag === 'canvas' || children.some(child => child.controls),
       };

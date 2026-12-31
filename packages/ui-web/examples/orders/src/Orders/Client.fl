@@ -24,7 +24,7 @@ type alias Model = {
   pending : Option Request
   uncertain : Bool
   count : Int
-} deriving Schema
+}
 
 type Msg = Filter Filters.Msg | Sync | Ship String | Received Requests.Msg | Offline | Failed
   deriving Eq, Show
@@ -127,5 +127,5 @@ let program = {
   view
 }
 
-app : Web.Application Model Msg Cmd
-let app = Web.application Model.schema program
+app : Web.Client Model Msg Cmd
+let app = Web.client program

@@ -1,3 +1,4 @@
+import { checkScriptTransfer } from './static-delivery.test.mjs';
 import assert from 'node:assert/strict';
 import { open } from '../../../../tools/devtools/test/browser.mjs';
 
@@ -8,6 +9,7 @@ const at = (page, revision) => page.locator('[data-server="main"][data-revision=
 export async function exerciseLive(t, url) {
   const page = await open(t, url + '/live.html');
   await at(page, 0);
+  await checkScriptTransfer(page, 'live.mjs');
   assert.match(await page.locator('#trace').innerText(), /Life\.mounted/);
   assert.equal(await page.locator('tbody tr').count(), 6);
   assert.equal(await page.locator('[data-summary]').innerText(), 'Отправлено: 1 из 6');

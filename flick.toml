@@ -44,7 +44,7 @@ test-go = "flick test --target go --forbid-only --warnings-as-errors"
 test = ["@test-vm", "@test-js", "@test-go"]
 test-web = [
   "flick build --project tools/devtools --target js --warnings-as-errors",
-  "node --test packages/ui-web/test/driver.test.mjs tools/components/plugin.test.mjs tools/components/page.test.mjs tools/components/server.test.mjs",
+  "node --test packages/ui-web/test/driver.test.mjs packages/ui-web/test/lean-dom.test.mjs packages/ui-web/test/schema-client.test.mjs tools/components/plugin.test.mjs tools/components/page.test.mjs tools/components/server.test.mjs",
   "node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs",
   "node --test tools/devtools/test/devtools.test.mjs tools/devtools/test/kit.test.mjs",
 ]

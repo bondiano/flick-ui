@@ -42,7 +42,7 @@ type alias Model = {
   props : OrdersTable.Props
   revision : Int
   online : Bool
-} deriving Schema
+}
 
 type Msg = Filter Filters.Msg | Projected Int OrdersTable.Props | Disconnected
   deriving Eq, Show
@@ -82,8 +82,8 @@ let program = {
   view
 }
 
-app : Web.Application Model Msg Cmd
-let app = Web.application Model.schema program
+app : Web.Client Model Msg Cmd
+let app = Web.client program
 
 command : Cmd -> { op : String; value : String }
 let command = fun

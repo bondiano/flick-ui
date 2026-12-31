@@ -1,5 +1,7 @@
+const OVERLAYS = typeof __FLICK_DOM_OVERLAYS__ === 'undefined' || __FLICK_DOM_OVERLAYS__;
+
 // Root-local lookups keep commands from moving focus into a neighboring app.
-const anchors = new WeakMap();
+const anchors = OVERLAYS && new WeakMap();
 
 function byId(container, id) {
   return id && container.querySelector('#' + CSS.escape(id));
@@ -32,6 +34,10 @@ export function hostCommand(container, { op, target, value }) {
     node.focus();
     return node.ownerDocument.activeElement === node;
   }
+  return OVERLAYS && position(container, node, value);
+}
+
+function position(container, node, value) {
   const anchor = byId(container, value);
   if (!anchor) return false;
   if (!anchors.has(container)) anchors.set(container, new Map());
@@ -74,7 +80,7 @@ function reposition(container) {
 }
 
 const modal = '[aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
-const documents = new WeakMap();
+const documents = OVERLAYS && new WeakMap();
 
 function stops(dialog) {
   return Array.from(dialog.querySelectorAll('button, input, a[href], [tabindex]'))

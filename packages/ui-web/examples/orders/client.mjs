@@ -10,8 +10,8 @@ import { hostCommand } from './web/commands.mjs';
 
 const locations = {};
 const lines = JSON.parse(document.querySelector('#lines').textContent);
-for (const [name, module] of Object.entries({ Filters, Requests })) {
-  for (const { tag, line, run_line, policy } of module.ui_sources) {
+for (const [name, sources] of Object.entries({ Filters: Filters.ui_sources, Requests: Requests.ui_sources })) {
+  for (const { tag, line, run_line, policy } of sources) {
     locations[tag] = { file: name + '.fl', line: lines[name] + line, runLine: lines[name] + run_line, policy };
   }
 }

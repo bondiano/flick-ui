@@ -7,7 +7,8 @@ and the JS `rt` backend.
 
 ## Define the application
 
-Give the program's model a derived `Schema` and call
+Call `Ui.Web.client program` for a browser-only root. To transfer a model
+from the server, derive `Schema` and call
 `Ui.Web.application Model.schema program`. The program uses
 [`Ui.Core.Program`](../ui-core/src/Ui/Core.fl) with a pure view returning
 `Ui.Node.Node Msg`. The schema must describe exactly that model. A function
@@ -161,7 +162,7 @@ exercise the same policies with `Ui.Host`, `Ui.Test.Play` and replay.
 
 ## Infer dependencies from an ordinary view
 
-The web build compiles a supported `Web.application` directly from its
+The web build compiles a supported `Web.client` or `Web.application` directly from its
 Flick view. The same definition still renders the complete tree for SSR.
 For example, the [acceptance fixture](fixtures/auto-view/src/AutoExample.fl)
 has two independent lists and a captured prefix.
@@ -185,6 +186,7 @@ commands for an installed application using the default output directory are
 ```sh
 flick build --project my-app --target js --profile release --emit-ir=json
 node packages/ui-web/compiler/compile.mjs my-app/dist
+node packages/ui-web/compiler/bundle.mjs my-app release
 ```
 
 Run this pass before bundling. Keep `program.ir.json` in the build directory.
@@ -206,12 +208,47 @@ directly. Other row builders use the regular validated projector.
 An unsupported view, such as a match over the whole layout, keeps the
 ordinary renderer. The build prints which applications it compiled.
 
+## Browser releases
+
+Run `just setup` to install the pinned web tools. Put the browser entry in
+`main.mjs` next to the project's `flick.toml`, as in [the keyed rows example](../../bench/web/main.mjs).
+`just build-web bench/web` follows its imports, removes unused exports and
+minifies for ES2022 browsers. Deploy `dist/public/main.js` with its
+`br/main.js` and `gzip/main.js` variants. Serve just one representation per
+request with the matching `Content-Encoding` and `Vary: Accept-Encoding`.
+The esbuild input graph in `dist/main.js.meta.json` stays outside the web root.
+Debug builds and libraries without `main.mjs` keep the module workflow.
+
+Use `Web.client program` for client-only roots. Their models need no
+`Schema`. Use `Web.application Model.schema program` when a server snapshot
+has to be encoded or restored. Browser-only roots can still adopt markup
+with `hydrate: 'markup'`. A state snapshot requires an application decoder.
+The release pass groups generated derived schema initializers for tree
+shaking. Any codec used for actual data exchange stays in the graph.
+
+The default DOM host supports all capabilities. Optionally add a sibling
+`web.config.json` with an explicit feature list. Keyed rows uses
+`{"features":["PLAN"]}`. An empty list selects the basic renderer. The mount
+function rejects options disabled by the build.
+
+| Feature | Use |
+| --- | --- |
+| `PLAN` | Compiler-generated views and explicit plans |
+| `TEMPLATES` | Manually memoized view templates |
+| `HYDRATE` | Adopt HTML or restore snapshots |
+| `OVERLAYS` | Modal focus, popup positioning and overlay commands |
+
+`just bundle-size` measures the complete script including the Flick runtime,
+verifies both compressed representations and reports the retained runtime
+schema code separately. The earlier library measurements exclude std and
+the runtime, so use the application rows for transfer budgets.
+
 ## Automatic list storage in web builds
 
 The [JS pass](compiler/lists.mjs) specializes the native `List.Core.set`
 binding in debug and release builds, including applications whose views
 use the ordinary renderer. Both direct and curried calls use that binding.
-This applies to `just build-web` and the equivalent two commands above.
+This applies to `just build-web` and the compiler pass above.
 Standalone `flick build`, VM and Go keep their usual list implementations.
 
 Lists start as ordinary dense arrays. Up to 32 elements, `List.set` copies
