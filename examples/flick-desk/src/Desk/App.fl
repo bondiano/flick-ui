@@ -54,9 +54,14 @@ let draw model =
     N.stack [
       N.text "Flick Desk",
       N.row (List.map (row model.selection) ordered),
-      N.row [reverse, close],
-      N.fragment (N.map_nodes Read [transcript]),
-      N.fragment (N.map_nodes Compose [composer]),
+      reverse,
+      N.keyed
+        item.key.id
+        (N.stack [
+          close,
+          N.fragment (N.map_nodes Read [transcript]),
+          N.fragment (N.map_nodes Compose [composer]),
+        ]),
     ]
 
 compose : Model -> Session -> C.Msg -> Core.Next Model Command

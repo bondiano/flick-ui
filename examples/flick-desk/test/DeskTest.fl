@@ -6,6 +6,7 @@ import Desk.Sessions as D exposing (Change(..), Command(..), ResultEvent(..))
 import Test exposing (expect, to)
 import Ui.Core as Core
 import Ui.Host as Host
+import Ui.Node as Node
 import Ui.Store as Store
 import Ui.Test.Scene as Scene exposing (Selector(..))
 import Ui.Test.Story as Story
@@ -78,6 +79,31 @@ suite "Session lifetime" {
     expect (Story.commands root (Core.root_path "Desk")) |> to.equal [Cancel key]
     Story.send root (Changed (Deliver key (Output "late")))
     Scene.expect_text root ["Flick Desk", "Beta", "Reorder", "Beta · transcript", "", "Send", "Stop"]
+    Host.close root
+  }
+}
+
+suite "Selection bindings" {
+  test "a switch revokes all actions from the old session" {
+    let root = Host.mount (App.program D.definition.init)
+    let selectors = [
+      Label "Prompt",
+      Text "Send",
+      Text "Stop",
+      Text "Close session",
+      Text "Alpha · transcript",
+    ]
+    let old = List.flat_map (fun selector -> (Scene.find root selector).events) selectors
+    expect (List.length old) |> to.equal 5
+    ignore (Scene.click root (Text "Beta"))
+    let before = (Host.stats root).commits
+    List.each (fun (event, id) ->
+      let snapshot = if event == Node.InputChanged then Node.InputEvent "old" else Node.ClickEvent
+      ignore (Host.dispatch root id snapshot)
+    ) old
+    expect (Host.stats root).commits |> to.equal before
+    Scene.expect_attr root (Label "Prompt") "value" (Some "")
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal []
     Host.close root
   }
 }

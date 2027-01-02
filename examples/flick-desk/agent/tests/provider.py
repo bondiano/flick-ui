@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A local JSONL child. No Codex installation, network, shell or display."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,16 @@ def emit(message):
 
 if prompt == "silent":
     time.sleep(120)
+elif prompt == "fork":
+    leader = os.getpid()
+    if os.fork():
+        os._exit(0)
+    while os.getppid() == leader:
+        time.sleep(0.005)
+    with open("descendant.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        emit("holding stdout")
+        time.sleep(30)
 elif prompt == "stderr":
     while True:
         os.write(2, b"x" * 32768)

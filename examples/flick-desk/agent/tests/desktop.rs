@@ -182,3 +182,65 @@ fn desktop_stop_and_close_reap_the_child() {
         assert!(!alive(pid));
     }
 }
+
+#[test]
+fn switching_sessions_revokes_edits_and_actions_queued_before_ack() {
+    let mut desk = Desk::launch(None);
+    let alpha = desk.nodes.iter().find(|node| node.tag == "input").unwrap();
+    let stale = Input {
+        binding: alpha.events[0].1,
+        event: "input".into(),
+        value: "private to Alpha".into(),
+    };
+
+    desk.click("Beta");
+    desk.events.recv_timeout(TIMEOUT).unwrap();
+    let frame = desk.runner.try_frame().unwrap();
+    assert!(
+        frame
+            .nodes
+            .iter()
+            .any(|node| node.text == "Beta · transcript")
+    );
+    // The renderer still displays Alpha until this frame is accepted.
+    desk.runner.send(stale.clone()).unwrap();
+    for label in ["Send", "Stop", "Close session", "Alpha · transcript"] {
+        desk.click(label);
+    }
+    assert_eq!(frame.pending_edit(stale.binding), Some(stale.value.clone()));
+    desk.nodes = frame.nodes.clone();
+    frame.accept();
+    assert_eq!(
+        desk.runner.send(stale),
+        Err(flick_desktop_runner::SendError::Revoked)
+    );
+
+    // The first acknowledged action after switching must be our barrier.
+    desk.click("Reorder");
+    desk.events.recv_timeout(TIMEOUT).unwrap();
+    let reordered = desk.runner.try_frame().unwrap();
+    desk.nodes = reordered.nodes.clone();
+    reordered.accept();
+    let labels: Vec<_> = desk
+        .nodes
+        .iter()
+        .filter(|node| node.tag == "text")
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Flick Desk",
+            "Beta",
+            "Alpha",
+            "Reorder",
+            "Close session",
+            "Beta · transcript",
+            "",
+            "Send",
+            "Stop"
+        ]
+    );
+    assert!(desk.draft(""));
+    desk.close();
+}

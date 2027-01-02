@@ -25,16 +25,22 @@ fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
-struct Session(Child);
+struct Session {
+    child: Child,
+    reaped: bool,
+}
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Ok(None) = self.0.try_wait() {
-            // SAFETY: process_group(0) below gives the unreaped child its own
-            // group. Never signal the desktop's group or a recycled pid.
-            unsafe { libc::killpg(self.0.id() as i32, libc::SIGKILL) };
-            let _ = self.0.wait();
+        if self.reaped {
+            return;
         }
+        // Never try_wait here. Even an exited leader pins the process group ID
+        // until wait, while descendants can keep the output pipe open.
+        // SAFETY: process_group(0) created this group and its leader has not
+        // been reaped. We cannot target the desktop or a reused group ID.
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        let _ = self.child.wait();
     }
 }
 
@@ -99,8 +105,9 @@ pub(super) fn run(
     if stop.load(Ordering::Acquire) {
         return Err(Error::other("Cancelled"));
     }
-    let mut child = Session(
-        Command::new(provider.executable)
+    let mut session = Session {
+        reaped: false,
+        child: Command::new(provider.executable)
             .args([
                 "exec",
                 "--json",
@@ -117,10 +124,10 @@ pub(super) fn run(
             .stderr(Stdio::piped())
             .process_group(0)
             .spawn()?,
-    );
-    let mut input = child.0.stdin.take();
-    let mut output = child.0.stdout.take().unwrap();
-    let mut errors = child.0.stderr.take().unwrap();
+    };
+    let mut input = session.child.stdin.take();
+    let mut output = session.child.stdout.take().unwrap();
+    let mut errors = session.child.stderr.take().unwrap();
     nonblocking(input.as_ref().unwrap())?;
     nonblocking(&output)?;
     nonblocking(&errors)?;
@@ -149,7 +156,8 @@ pub(super) fn run(
             Err(error) if error.kind() == ErrorKind::WouldBlock => (),
             Err(error) => return Err(error),
         }
-        if eof && let Some(status) = child.0.try_wait()? {
+        if eof && let Some(status) = session.child.try_wait()? {
+            session.reaped = true;
             stream.line(emit)?;
             return Ok(status.code().unwrap_or(-1));
         }

@@ -100,3 +100,36 @@ fn failures_are_typed_and_bounded() {
     service.request("start", "A\t1\tprompt").unwrap();
     assert!(next(&mut service).starts_with("A\t1\tfail\t"));
 }
+
+#[test]
+fn cancellation_kills_pipe_holders_after_the_group_leader_exits() {
+    for stop in [true, false] {
+        let project = Project::new();
+        let mut service = Service::new(project.provider(), None);
+        service.request("start", "A\t1\tfork").unwrap();
+        assert_eq!(next(&mut service), "A\t1\toutput\tholding stdout");
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(project.0.join("descendant.lock"))
+            .unwrap();
+        // An orphan may remain a zombie until init reaps it. A released file
+        // lock proves it has exited even when kill(pid, 0) still succeeds.
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        if stop {
+            service.request("stop", "A\t1").unwrap();
+        } else {
+            drop(service);
+        }
+        let start = Instant::now();
+        while let Err(error) = lock.try_lock() {
+            assert!(matches!(error, fs::TryLockError::WouldBlock));
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "pipe holder survived cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!alive(project.pid()));
+    }
+}
