@@ -1,0 +1,11 @@
+{
+  "identity": {
+    "id": "ui_desktop",
+    "version": "0.1.0"
+  },
+  "sha256": "4d5a3a74a69e14a3929256b1021e7c2069864a5bca7103dd5398ddefa745fec9",
+  "vm_plugin_api": {
+    "minimum": "0.2.0",
+    "maximum_exclusive": "0.3.0"
+  }
+}
