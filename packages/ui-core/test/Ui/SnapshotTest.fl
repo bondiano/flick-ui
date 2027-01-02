@@ -57,12 +57,28 @@ suite "committed view" {
     expect (Ref.get observed) |> to.equal (Some [])
   }
 
+  test "initial batch is ordered before acknowledgement and failed attach returns no root" {
+    let staged = Ref.make []
+    let result = Host.try_attach program (fun nodes ->
+      Ref.set staged nodes
+      Err "renderer refused"
+    )
+    expect (Ref.get staged) |> to.equal (expected false)
+    match result with
+    | Err reason -> expect reason |> to.equal "renderer refused"
+    | Ok root ->
+      Host.close root
+      Test.mismatch "failed attachment published a root"
+  }
+
   test "text order, attributes and live bindings survive keyed moves until close" {
     let root = Host.mount program
+    expect (Host.set_focus root (Some (NodeId 5))) |> to.equal true
     let original = Host.snapshot root
     expect original |> to.equal (expected false)
     let _ = Host.dispatch root (BindingId 0) N.ClickEvent
     expect (Host.snapshot root) |> to.equal (expected true)
+    expect (Host.focused root) |> to.equal (Some (NodeId 5))
     expect original |> to.equal (expected false)
     let _ = Host.dispatch root (BindingId 2) N.ClickEvent
     expect (Host.snapshot root) |> to.equal (expected false)

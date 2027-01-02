@@ -98,6 +98,28 @@ let left = {
 }
 
 suite "nested component scopes" {
+  test "rebinding refreshes definitions and resets only incompatible owners" {
+    let root = T.mount app
+    click root 1
+    click root 2
+    let changed = {
+      ...app
+      define = fun
+        | Counter label -> counter ("new " ++ label)
+        | props -> app.define props
+    }
+    let old = H.model root
+    match T.rebind changed [left] old with
+    | Err reason -> Test.mismatch reason
+    | Ok state ->
+      let replayed = H.mount { name = "Rebound"; init = state; update = fun m _ -> C.stay m; view = T.render }
+      expect (H.texts replayed) |> to.equal ["11", "new L0", "new R1"]
+      expect (List.map (.owner.generation) (T.subscriptions state)) |> to.equal [4, 3]
+      expect (H.texts root) |> to.equal ["11", "L1", "R1"]
+      H.close replayed
+    H.close root
+  }
+
   test "identical keys under different parents isolate state and map outputs once per level" {
     let root = T.mount app
     expect (H.texts root) |> to.equal ["0", "L0", "R0"]

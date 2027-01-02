@@ -23,6 +23,7 @@ module Ui.Host exposing (
   enqueue,
   flush,
   try_mount,
+  try_attach,
   ViewElement,
   ViewNode(..),
   snapshot,
@@ -1013,3 +1014,17 @@ let try_mount program attach =
             (true, { ...st; ready = true; commits = 1; patch = commit st.patch })
         )
       if live then Ok root else Err "attachment closed"
+
+/// Stage the initial batch for a fallible renderer. The callback receives
+/// no root or handler closures. IDs become dispatchable only on success.
+try_attach :
+  Program model msg (Node msg) cmd ->
+  (List ViewNode ->{State} Result String Unit) ->{Alloc, State}
+  Result String (MountedRoot model msg cmd)
+let try_attach program attach =
+  try_mount program (fun root ->
+    match root with
+    | MountedRoot cell ->
+      let st = Ref.get cell
+      attach (view_nodes st.patch.bindings st.tree)
+  )
