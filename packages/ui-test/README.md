@@ -73,3 +73,15 @@ input regenerates the parent deliveries. Replay checks those derived messages
 against the captured entries and returns the final tree snapshot and command
 starts. The [tree suite](test/Ui/Test/TreeTest.fl) covers two child emissions,
 one admitted run and detection of a changed emission or extra receipt.
+
+
+## Two peers on a virtual clock
+
+[Simulation](src/Ui/Test/Simulation.fl) schedules typed packets in both
+directions. Supply the delay or named fault to `offer`, then call `advance`
+to obtain due deliveries in order. A seed fixes jitter. A disconnected
+sender rejects new work while a dropped packet was already sent.
+[Recording](src/Ui/Test/Recording.fl) counts widget lifetimes and rejects
+late callbacks after disposal or key reuse. Run `just orders-scenario`
+to try the [Orders example](../ui-web/examples/orders/SCENARIO.ru.md)
+without a browser or server.
