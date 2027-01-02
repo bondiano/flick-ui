@@ -29,7 +29,7 @@ The in-memory host declares `Alloc` when mounting a root and `State` when readin
 | - | - | - |
 | [#17](https://github.com/bondiano/flick-ui/issues/17) (formerly flick-lang#476) | DOM, server markup, state and adoption in `packages/ui-web/` | [DOM and HTML](https://github.com/bondiano/flick-ui/issues/20), [recovery](https://github.com/bondiano/flick-ui/issues/21), [streaming](https://github.com/bondiano/flick-ui/issues/22), [compiled holes](https://github.com/bondiano/flick-ui/issues/23) |
 | [#18](https://github.com/bondiano/flick-ui/issues/18) | Go server rendering with the shared Flick writer | Two-root HTML, browser consumption and HTTP/1.1 disconnect checks in `just test-web` |
-| [#19](https://github.com/bondiano/flick-ui/issues/19) | Terminal renderer | Pseudo-terminal input, resize, release |
+| [#19](https://github.com/bondiano/flick-ui/issues/19) | [Terminal renderer](../packages/ui-terminal/README.md) | ANSI cell diffs, PTY input, resize and release in `just test-terminal` |
 
 The browser host receives a portable view from Flick. `Ui.Web` projects elements and event handlers. `Ui.Html` writes escaped HTML and supplies the attribute checks used by both hosts. Server HTTP routing, identity and API handlers stay with Void. Each request owns its snapshot. A server must project only public data into it.
 
@@ -64,18 +64,26 @@ The panel and MCP share one dispatcher per connected root. Applications supply
 the projected props and store reads for each child and derive message codecs
 from their Flick types.
 
+[Preview (#46)](../tools/devtools/README.md#preview-and-hot-reload) separates
+the compiler process from the tab. A build holds its module graph while a
+client imports it. Owners stage a checked snapshot, compare pure replay and
+validate the proposed view before publishing handlers. Each incompatible
+owner starts a fresh segment. Receipts for uncertain writes belong to the
+story fixture and survive owner replacement. Development transport is absent
+from the release graph.
+
 ### Track 3: Desktop VM host, Flick Desk & performance
 
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#3](https://github.com/bondiano/flick-ui/issues/3) | Flick GUI apps on the VM with a native zgui desktop host | `desktop/` | Planned |
-| [#5](https://github.com/bondiano/flick-ui/issues/5) | External Rust `zgui` runner over `flick_vm::embed` (bounded mailbox, close wakeups) | `desktop/runner/` | Planned |
-| [#4](https://github.com/bondiano/flick-ui/issues/4) | `zgui` retained-node renderer, IME, keyboard focus, accessibility | `desktop/renderer/` | Planned |
-| [#28](https://github.com/bondiano/flick-ui/issues/28) | [`Gpu.surface`](#gpu-surfaces-on-the-desktop-vm) for custom wgpu drawing inside `ui {}` | `desktop/renderer/` | Planned |
-| [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | Planned |
-| [#7](https://github.com/bondiano/flick-ui/issues/7) | Flick Desk reference desktop app (Flick-only UI + session store) | `examples/flick-desk/` | Planned |
-| [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Planned |
-| [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | Planned |
+| [#3](https://github.com/bondiano/flick-ui/issues/3) | Flick GUI apps on the VM with a native zgui desktop host | `desktop/` | External window only. [Stock CLI gap](../desktop/README.md#stock-vm-boundary-for-3) |
+| [#5](https://github.com/bondiano/flick-ui/issues/5) | External Rust `zgui` runner over `flick_vm::embed` (bounded mailbox, close wakeups) | `desktop/runner/` | [External runner](../desktop/runner/README.md) |
+| [#4](https://github.com/bondiano/flick-ui/issues/4) | `zgui` retained-node renderer, IME, keyboard focus, accessibility | `desktop/renderer/` | Keyed zgui adapter. Manual IME and VoiceOver gate |
+| [#28](https://github.com/bondiano/flick-ui/issues/28) | [`Gpu.surface`](#gpu-surfaces-on-the-desktop-vm) for custom wgpu drawing inside `ui {}` | `desktop/renderer/` | [Bounded scenes](../desktop/renderer/GPU.md) |
+| [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | [Stock CLI memory host](../packages/ui-desktop-wasm/README.md) |
+| [#7](https://github.com/bondiano/flick-ui/issues/7) | Flick Desk reference desktop app (Flick-only UI + session store) | `examples/flick-desk/` | [Local Desk](../examples/flick-desk/README.md) |
+| [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Opt-in process and scripted provider tests |
+| [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | [Report only](../bench/desktop/README.md) |
 
 #### Native wgpu host
 
@@ -91,34 +99,14 @@ layout and input use the original geometry. The renderer is independent of the p
 
 #### GPU surfaces on the desktop VM
 
-The native VM already exposes [`Vm.Graphics`](https://github.com/bondiano/flick-lang/blob/v0.5.0/docs/src/content/docs/reference/vm-graphics.md).
-[`Gpu.surface` (#28)](https://github.com/bondiano/flick-ui/issues/28) is a planned
-UI element for the `client` and `dev` builds. In the [README example](../README.md#drawing-inside-a-desktop-view),
-the view describes a scene from the Model. When the user presses **Clear**,
-`update` empties the vertex list. The next view still draws the background.
-
-```text
-Gpu.surface {
-  key = "plot"
-  width = 320
-  height = 180
-  scene = Gpu.scene [
-    Gpu.clear model.background,
-    Gpu.triangles model.vertices,
-  ]
-  on_pointer = Pointer
-}
-```
-
-The zgui host lays out, clips and composites the surface. It owns GPU resources,
-uploads and draw submissions on the active wgpu device and queue. Models,
-messages, logs and snapshots contain no GPU handles, so replay can reconstruct
-the scene without submitting work. Unrelated UI updates leave a static surface idle.
-
-After commit, `on_pointer` maps a snapshot in surface-local logical coordinates
-to a typed message. Moving a keyed surface preserves its owner. Removing it
-revokes input, drops late frames and releases its resources once. A host that
-lacks GPU support must report a reachable `Gpu.surface` at its use site.
+[Ui.Gpu](../desktop/renderer/flick/src/Ui/Gpu.fl) encodes a pure, bounded
+scene for a stack with a keyed owner. The [zgui renderer](../desktop/renderer/GPU.md)
+validates it before accepting a frame. It owns the vertex buffer, selected
+WGSL pipeline, target view and redraw request. Invalidated surfaces repaint
+on demand. A pointer press produces a copied, local point. Replay evaluates
+only the pure update. This uses zgui's device, separate from the standalone
+`Vm.Graphics` window. The [example](../desktop/renderer/flick/example/src/Triangle.fl)
+requires the external runner on Flick 0.5.0.
 
 ### Track 4: Native mobile targets
 
