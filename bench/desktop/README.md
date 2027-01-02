@@ -121,6 +121,32 @@ highest p99 for each workload. No frames were discarded after warmup.
 выделений памяти на кадр. Для каждого сценария в бюджете сохранены данные
 запуска с наибольшим p99. Все 120 кадров каждого запуска вошли в расчёт.
 
+### Repeatability · Повторные замеры
+
+A [second Linux runner](https://github.com/bondiano/flick-ui/actions/runs/53279085705)
+(Xeon Platinum 8370C) ran the enforced gate on UI
+`cb6e5c18c88690f4dfa191813b06ca22048e4047` with the same VM. Worst p99
+across three fresh processes was 0.440 / 0.069 / 0.059 ms for list,
+widgets and stream.
+
+The same revision ran on an M4 Max, Darwin 25.6.0 arm64, Rust 1.100.0,
+Flick 0.5.0. All four reports retain the full series. The first run
+overlapped builds and failed the list budget. The next three ran after
+the builds finished. Each cell gives p50 / p99 in ms. The allocation counts
+for the three workloads were identical to the Linux runs.
+
+| M4 Max | List | Widgets | Stream | Gate |
+| --- | ---: | ---: | ---: | --- |
+| [Concurrent builds](m4-max-columns/1.json) | 0.532 / 15.328 | 0.051 / 5.396 | 0.030 / 0.185 | Fail |
+| [Repeat 1](m4-max-columns/2.json) | 0.354 / 0.496 | 0.051 / 0.140 | 0.029 / 0.109 | Pass |
+| [Repeat 2](m4-max-columns/3.json) | 0.349 / 0.475 | 0.050 / 0.086 | 0.029 / 0.070 | Pass |
+| [Repeat 3](m4-max-columns/4.json) | 0.414 / 1.962 | 0.054 / 0.138 | 0.029 / 0.072 | Pass |
+
+Ещё три прогона на втором Linux-раннере прошли с включённым порогом.
+На M4 Max при параллельной сборке проверка отклонила список с p99
+15,328 мс. Все три повтора после окончания сборок прошли. Ссылки в таблице
+ведут на полные данные, включая неудачный запуск.
+
 ### Profiling · Профилирование
 
 Before changing the representation, a separate Samply profile on an M4 Max
@@ -138,7 +164,22 @@ for executor in reference-list vm-int-columns; do
     "${CARGO_TARGET_DIR:-desktop/target}/release/desktop-perf" \
     bench/desktop/dist/library.fvm 1 36 desktop/runner/examples/dist/library.fvm 3 "$executor"
 done
+samply record -s --unstable-presymbolicate -r 500 -o bench/desktop/dist/columns.json.gz \
+  "${CARGO_TARGET_DIR:-desktop/target}/release/desktop-perf" bench/desktop/dist/library.fvm 5 1200
 ```
+
+A follow-up profile of 1,200 frames per workload (five warmups, no history
+probe) attributed 44.5% of the benchmark thread's weighted samples to
+`EmbeddedVm::step` and 32.1% to `Screen::verify`. The latter runs outside
+the timed region. The sampled workload mix changed. Use these percentages
+to locate remaining costs. Running the control
+on the new release binary still took 2,736,959 allocations per list frame
+on average over three measured frames, against 203 with columns.
+
+Повторный профиль на 1 200 кадрах каждого сценария отнёс 44,5% выборок к
+шагу ВМ и 32,1% к проверке результата за пределами таймера. На том же
+бинарном файле исходный вариант списка потребовал в среднем 2 736 959
+выделений памяти на кадр, вариант со столбцами — 203.
 
 Профиль исходного варианта на M4 Max показал, что основное время уходит
 на выполнение шагов интерпретатора. Поэтому новый вариант передаёт целые
