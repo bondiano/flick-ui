@@ -84,6 +84,19 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// An older frame must not overwrite more recent typing in a native
+    /// control. The worker cannot dequeue another event until this receipt
+    /// has been answered. Keep the queue ordered and the guest frame intact.
+    pub fn pending_edit(&self, binding: i32) -> Option<String> {
+        let state = self.receipt.as_ref()?.state.lock().unwrap();
+        state
+            .queue
+            .iter()
+            .rev()
+            .find(|event| event.binding == binding && event.event == "input")
+            .map(|event| event.value.clone())
+    }
+
     pub fn accept(mut self) {
         let bindings: HashSet<_> = self
             .nodes

@@ -224,3 +224,32 @@ fn service_poll_waits_for_commit_and_preserves_input_order() {
     assert_closed(&runner);
     assert_eq!(runner.poll(), Err(SendError::Closed));
 }
+
+#[test]
+fn rapid_typing_cannot_be_rolled_back_by_an_older_frame() {
+    let (mut runner, events) = launch("Editors");
+    let first = next(&mut runner, &events);
+    let field = first.nodes.iter().find(|node| node.tag == "input").unwrap();
+    let binding = field.events[0].1;
+    first.accept();
+    for value in ["あ", "あい", "あいう"] {
+        runner
+            .send(Input {
+                binding,
+                event: "input".into(),
+                value: value.into(),
+            })
+            .unwrap();
+    }
+    for value in ["あ", "あい", "あいう"] {
+        let frame = next(&mut runner, &events);
+        let field = frame.nodes.iter().find(|node| node.tag == "input").unwrap();
+        assert!(field.attrs.contains(&("value".into(), value.into())));
+        assert_eq!(
+            frame.pending_edit(binding).as_deref(),
+            (value != "あいう").then_some("あいう")
+        );
+        frame.accept();
+    }
+    runner.close().unwrap();
+}
