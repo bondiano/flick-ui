@@ -1,0 +1,122 @@
+/// Optional, loopback-only browser fixtures. No request chooses a role,
+/// resource, operation key, order payload or mutation version.
+module Fixtures exposing (Group, create, access, policy, routes)
+
+import Codec
+import Host
+import Http.Headers as Headers
+import Http.Method as Method
+import Http.Router as Router
+import Http.ServerError exposing (HttpServerError)
+import Http.ServerRequest as Request exposing (ServerRequest)
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Json
+import Orders.Feed as Feed
+import Orders.LiveRoutes as Live
+import Orders.LiveServer as Server
+import Orders.Server as Orders
+import Platform
+import Ref
+
+type alias Group = {
+  scoped : Bool
+  fixtures : Bool
+  editor : String
+  reader : String
+  revoked : Ref Bool
+}
+type alias Check = ServerRequest ->{Async, State, Host.Clock} Result ServerResponse String
+
+create : Unit ->{Host.Environment, State} Group
+let create () =
+  let editor = Platform.env "FLICK_ORDERS_EDITOR"
+  let reader = Platform.env "FLICK_ORDERS_READER"
+  {
+    scoped = Option.is_some editor || Option.is_some reader
+    fixtures = Platform.env "FLICK_ORDERS_FIXTURES" == Some "1"
+    editor = Option.with_default "" editor
+    reader = Option.with_default "" reader
+    revoked = Ref.make false
+  }
+
+empty : Int -> ServerResponse
+let empty status = Response.empty { ...Response.defaults; status = Some status }
+
+access : Group -> Check -> Check
+let access group local request =
+  match local request with
+  | Ok _ when group.scoped ->
+    let cookie = Headers.get "cookie" (Request.headers request)
+    if group.editor == "" || group.reader == "" || group.editor == group.reader then
+      Err (empty 403)
+    else if cookie == Some ("orders_scope=" ++ group.editor) then
+      Ok "editor"
+    else if cookie == Some ("orders_scope=" ++ group.reader) && not (Ref.get group.revoked) then
+      Ok "reader"
+    else
+      Err (empty 403)
+  | other -> other
+
+policy : String -> Server.Policy
+let policy owner =
+  if owner == "reader" then {
+    can_ship = false
+    show_amount = false
+    hidden = ["1038"]
+  } else
+    Server.full
+
+type alias Snapshot = {
+  feed : { version : Int; listeners : Int; starts : Int; stops : Int; fanout : Int }
+  peaks : List Live.Peak
+  peers : Int
+} deriving Schema
+
+measure : Live.Observed none ->{State} ServerResponse
+let measure live =
+  let report = { feed = live.feed (); peaks = live.peaks (); peers = (live.inspect ()).peers }
+  match Codec.encode_result (Codec.json Snapshot.schema) report with
+  | Ok value -> Response.text (Json.stringify value) Response.defaults
+  | Err _ -> empty 500
+
+type Action = Inspect | Revoke | Change Feed.Change
+
+run : Group -> Live.Observed none -> Action ->{Async, State, Host.Clock} ServerResponse
+let run group live = fun
+  | Inspect -> measure live
+  | Revoke ->
+    Ref.set group.revoked true
+    live.revoke "reader"
+    empty 204
+  | Change event -> empty (if live.change event then 204 else 500)
+
+routes :
+  Group ->
+  Check ->
+  Live.Observed none ->
+  List (Router.Route {Async, State, Host.Clock} {HttpServerError})
+let routes group check live =
+  let route = fun path action ->
+    let handle = fun request ->
+      match check request with
+      | Err response -> response
+      | Ok "reader" -> empty 403
+      | Ok _ -> run group live action
+    Router.route (Some Method.POST) ("/api/orders/" ++ path) handle
+  let order = {
+    id = "1042"
+    customer = "Анна Волкова"
+    amount = "restricted-amount-1042"
+    status = Orders.Ready
+  }
+  let scoped =
+    if group.scoped then
+      [
+        route "measure" Inspect,
+        route "revoke" Revoke,
+        route "update" (Change (Feed.Upsert order)),
+        route "remove" (Change (Feed.Remove "1037")),
+      ]
+    else
+      []
+  if group.fixtures then [route "reorder" (Change (Feed.MoveFirst "1037"))] ++ scoped else []

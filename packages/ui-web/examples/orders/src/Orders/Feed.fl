@@ -1,11 +1,49 @@
-/// An application-owned signal, shared by viewers of this one repository.
-/// No rows or user input travel with a notification.
-module Orders.Feed exposing (changes, invalidated)
+/// A single upstream subscription per authorized repository. Table listeners
+/// receive only an invalidation and always read under their own policy.
+module Orders.Feed exposing (changes, invalidated, Change(..), Resource, empty, sync, ticket)
 
+import Orders.Server exposing (Order)
+import Ui.Core as Core
+import Ui.Effects as Effects
 import Ui.Life as Life
+
+type Change = Upsert Order | Remove String | MoveFirst String
 
 changes : Life.Source
 let changes = Life.source "orders.invalidated"
 
 invalidated : msg -> Life.Subscription msg
 let invalidated = Life.on changes
+
+type alias Resource = {
+  epoch : String
+  activity : Effects.Activity Unit
+  starts : Int
+  stops : Int
+  fanout : Int
+}
+
+empty : String -> Resource
+let empty epoch = { epoch; activity = Effects.empty; starts = 0; stops = 0; fanout = 0 }
+
+ticket : Resource -> Option Effects.Source
+let ticket resource = List.head (Effects.sources resource.activity)
+
+/// Rejoining a retained instance reuses its ticket. Discard the old activity
+/// on teardown and fence callbacks by the next owner's generation.
+sync : Bool -> Resource -> Resource
+let sync active resource =
+  if active == Option.is_some (ticket resource) then
+    resource
+  else
+    let owner = { path = Core.root_path resource.epoch; generation = resource.starts + 1 }
+    let key = { owner; name = "orders.invalidated" }
+    let next =
+      if active then
+        Effects.reconcile 0 [owner] [key] resource.activity
+      else
+        Effects.shutdown 1 resource.activity
+    match Effects.since resource.activity next with
+    | [Effects.Listen _] -> { ...resource; activity = next; starts = resource.starts + 1 }
+    | [Effects.Unlisten _] -> { ...resource; activity = Effects.empty; stops = resource.stops + 1 }
+    | _ -> resource

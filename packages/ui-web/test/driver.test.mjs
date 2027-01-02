@@ -189,3 +189,51 @@ test('a stuck worker fences its owner at the cleanup deadline and cannot complet
   assert.match(d.errors[0].message, /cleanup timed out/);
   assert.deepEqual(d.results, []);
 });
+
+test('a late worker holds its provider after the deadline until actual cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sequence = [];
+  const d = fixture(Queue(1), {
+    joinTimeoutMs: 40,
+    release: () => sequence.push('provider released'),
+  });
+  d.submit('private');
+  d.submit('queued');
+  const first = d.close();
+  const second = d.close();
+  assert.equal(d.calls[0].signal.aborted, true);
+  assert.deepEqual(d.stats(), { closed: true, workers: 1, joining: 1, quarantined: 0 });
+  t.mock.timers.tick(40);
+  await Promise.all([first, second]);
+  assert.deepEqual(d.stats(), { closed: true, workers: 0, joining: 0, quarantined: 1 });
+  assert.deepEqual(sequence, []);
+  assert.deepEqual(d.events.filter(e => e.type === 'discarded').map(e => e.requestId), [1]);
+  assert.equal(d.errors.length, 1);
+  sequence.push('worker cleaned up');
+  d.calls[0].resolve('late');
+  await setImmediate();
+  await d.close();
+  assert.deepEqual(sequence, ['worker cleaned up', 'provider released']);
+  assert.deepEqual(d.stats(), { closed: true, workers: 0, joining: 0, quarantined: 0 });
+  assert.deepEqual(d.events.map(e => e.type), [
+    'requested', 'admitted', 'started', 'requested', 'queued', 'discarded',
+    'interrupted', 'timeout', 'stale', 'joined',
+  ]);
+  assert.equal(d.calls.length, 1);
+  assert.deepEqual(d.results, []);
+});
+
+test('two blocked concurrent workers require two cleanup confirmations', async () => {
+  const d = fixture(Concurrent(2));
+  d.submit('first');
+  d.submit('second');
+  const done = d.close();
+  assert.equal(d.stats().joining, 2);
+  d.calls[0].reject(d.calls[0].signal.reason);
+  await setImmediate();
+  assert.equal(d.stats().joining, 1);
+  d.calls[1].resolve(null);
+  await done;
+  assert.equal(d.stats().joining, 0);
+  assert.deepEqual(d.results, []);
+});

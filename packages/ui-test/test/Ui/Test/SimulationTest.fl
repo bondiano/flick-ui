@@ -1,0 +1,62 @@
+module Ui.Test.SimulationTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Test.Simulation as Sim exposing (Packet(..), Fault(..))
+
+type alias Link = Sim.Link Int Int
+
+send : Fault -> Packet Int Int -> Link -> Link
+let send fault packet link =
+  let (_, next) = Sim.offer fault packet link
+  next
+
+schedule : Int -> Link
+let schedule seed =
+  let enqueue = fun link n ->
+    link
+    |> send (Jitter 16) (ToServer n)
+    |> send (Jitter 16) (ToClient n)
+  List.fold_left enqueue (Sim.start seed) [1, 2, 3, 4]
+
+suite "scheduled peers" {
+  test "delivery order, loss and disconnection are explicit in both directions" {
+    let offered =
+      Sim.start 52
+      |> send (After 8) (ToServer 1)
+      |> send (Duplicate 2 3) (ToServer 2)
+      |> send (Duplicate 2 9) (ToClient 1)
+      |> send (After 1) (ToClient 2)
+      |> send Drop (ToClient 3)
+      |> send Drop (ToServer 3)
+    let (due, waiting) = Sim.advance 3 offered
+    expect due |> to.equal [ToClient 2, ToServer 2, ToClient 1, ToServer 2]
+    expect (Sim.pending waiting) |> to.equal 2
+    let broken = send Disconnect (ToClient 4) waiting
+    let (sent, late) = Sim.offer (After 0) (ToServer 4) broken
+    expect sent |> to.equal false
+    let (empty, retry) = Sim.advance 20 (Sim.connect late)
+    expect empty |> to.equal []
+    let closed = send Disconnect (ToServer 5) retry
+    let (accepted, _) = Sim.offer (After 0) (ToClient 5) closed
+    expect accepted |> to.equal false
+    expect (Sim.now closed) |> to.equal 23
+  }
+
+  test "a fixed seed gives a reproducible deadline order and an identifiable first mismatch" {
+    let (due, _) = Sim.advance 16 (schedule 52)
+    let (second, _) = Sim.advance 16 (schedule 52)
+    let (other, _) = Sim.advance 16 (schedule 53)
+    expect due |> to.equal second
+    expect (other == due) |> to.equal false
+    expect due |> to.equal [
+      ToClient 1, ToClient 3, ToClient 4, ToServer 1,
+      ToServer 3, ToServer 2, ToServer 4, ToClient 2,
+    ]
+    let path = Core.child_path (Core.root_path "Page") "Table" (Some "SECRET")
+    let owner = { path; generation = 9 }
+    let point = { owner; step = 3; sequence = 7; revision = 2; pending = 1 }
+    expect (Sim.divergence point)
+      |> to.equal "step=3 path=Page/Table generation=9 sequence=7 revision=2 pending=1"
+  }
+}

@@ -12,6 +12,13 @@ module Ui.Live exposing (
   Notification,
   Transaction,
   Replay,
+  Limits,
+  Window,
+  Inspection,
+  DeliveryRecord,
+  bounded,
+  window,
+  replay_at,
   empty,
   mount,
   snapshot,
@@ -19,6 +26,7 @@ module Ui.Live exposing (
   push,
   broadcast,
   notify,
+  listeners,
   resolve,
   detach,
   resume,
@@ -28,6 +36,7 @@ module Ui.Live exposing (
   replay,
 )
 
+import Bytes
 import Ui.Command as Cmd
 import Ui.Core as Core
 import Ui.Life as Life
@@ -50,7 +59,18 @@ type alias Spec model msg cmd input projection = {
   policy : cmd -> (String, Core.Policy)
 }
 
-type Error = Forbidden | Limit | Occupied | Stale | Detached | Attached | Late
+type Error =
+  | Forbidden
+  | Limit
+  | Occupied
+  | Stale
+  | Detached
+  | Attached
+  | Late
+  | Evicted Int
+  | Future Int
+  | Incompatible Int
+  | RecordingStopped
   deriving Eq, Show
 
 /// Only the projection and revision belong in a public frame. The scheduler
@@ -76,18 +96,76 @@ type alias Replay projection msg cmd = {
 /// A receipt retires one run before the batch. Keep no intermediate Models.
 type alias Batch msg = { receipt : Option Int; messages : List msg }
 
+/// Per port. Size functions account for encoded payloads only. Return a
+/// negative value to stop recording when a payload cannot be measured.
+type alias Limits model msg cmd = {
+  entries : Int
+  bytes : Int
+  checkpoint_bytes : Int
+  model_size : (model -> Int)^{}
+  message_size : (msg -> Int)^{}
+  command_size : (cmd -> Int)^{}
+}
+
+type alias Window = {
+  schema : Int
+  earliest : Int
+  latest : Int
+  entries : Int
+  bytes : Int
+  checkpoint_bytes : Int
+  oversized : Int
+  last_oversized_bytes : Int
+  stopped : Bool
+}
+
+type alias DeliveryRecord msg = {
+  port : Port
+  revision : Int
+  receipt : Option Int
+  messages : List msg
+}
+
+type alias Inspection projection msg cmd = {
+  projection : projection
+  deliveries : List (DeliveryRecord msg)
+  events : List (Cmd.Event cmd)
+  active : List (Cmd.Run cmd)
+  waiting : List (Cmd.Request cmd)
+}
+
+type alias Checkpoint model cmd = {
+  schema : Int
+  revision : Int
+  model : model
+  scheduler : Cmd.StateOf cmd
+  bytes : Int
+}
+
+type alias Entry msg = { revision : Int; batch : Batch msg; bytes : Int }
+
+/// FIFO of atomic commits. A checkpoint belongs to its slot's exact port.
+type alias Journal model msg cmd = {
+  base : Checkpoint model cmd
+  front : List (Entry msg)
+  rear : List (Entry msg)
+  bytes : Int
+  oversized : Int
+  last_oversized_bytes : Int
+}
+
 type alias Slot model msg cmd = {
   owner : String
   port : Port
   until : Option Int
-  initial : model
   model : model
   revision : Int
-  batches : List (Batch msg)
+  journal : Option (Journal model msg cmd)
   scheduler : Cmd.StateOf cmd
 }
 
 type alias Pool model msg cmd = {
+  limits : (Option (Limits model msg cmd))^{}
   settings : Settings
   next : Int
   slots : List (Slot model msg cmd)
@@ -102,14 +180,18 @@ type alias Transaction model msg cmd projection =
   )
 
 empty : Settings -> Registry model msg cmd
-let empty settings = Registry { settings; next = 1; slots = [] }
+let empty settings = Registry { settings; limits = None; next = 1; slots = [] }
+
+/// Explicit diagnostic mode. The default empty registry records every batch.
+bounded : Settings -> (Limits model msg cmd)^{} -> Registry model msg cmd
+let bounded settings limits = Registry { settings; limits = Some limits; next = 1; slots = [] }
 
 /// Hosts can diff the ports around a transition to release external resources.
 ports : Registry model msg cmd -> List Port
 let ports = fun
   | Registry pool -> List.map .port pool.slots
 
-retained : Int -> Registry model msg cmd -> Pool model msg cmd
+retained : Int -> Registry model msg cmd -> (Pool model msg cmd)^{}
 let retained now = fun
   | Registry pool ->
     let keep = fun slot ->
@@ -165,17 +247,121 @@ let reduce spec port state batch =
   let scope_id = { path = port.path; generation = port.generation }
   List.fold_left (advance spec scope_id) (model, ready) batch.messages
 
+schema : Int
+let schema = 1
+
+charge : Int -> Int -> Int
+let charge total size =
+  if size < 0 || total < 0 || total > 2147483647 - size then -1 else total + size
+
+request_bytes : Limits model msg cmd -> Int -> Cmd.Request cmd -> Int
+let request_bytes limits total request =
+  let name = Bytes.length (Bytes.encode_utf8 request.name)
+  charge (charge total (32 + name)) (limits.command_size request.value)
+
+measure : Limits model msg cmd -> Checkpoint model cmd -> Int
+let measure limits base =
+  let runs = List.map .request (Cmd.active base.scheduler)
+  let requests = runs ++ Cmd.waiting base.scheduler
+  let size = charge 32 (limits.model_size base.model)
+  List.fold_left (request_bytes limits) size requests
+
+checked : Option (Limits model msg cmd) -> Journal model msg cmd -> Option (Journal model msg cmd)
+let checked policy journal =
+  match policy with
+  | None -> Some journal
+  | Some limits ->
+    let bytes = measure limits journal.base
+    if bytes < 0 || bytes > limits.checkpoint_bytes then
+      None
+    else
+      Some { ...journal; base = { ...journal.base; bytes } }
+
+initial : Option (Limits model msg cmd) -> model -> Option (Journal model msg cmd)
+let initial limits model =
+  let base = { schema; revision = 0; model; scheduler = Cmd.empty; bytes = -1 }
+  checked limits {
+    base
+    front = []
+    rear = []
+    bytes = 0
+    oversized = 0
+    last_oversized_bytes = 0
+  }
+
+/// Fold each discarded batch exactly once. Discard its historical scheduler
+/// events immediately, retaining only admission state and completion IDs.
+trim :
+  Limits model msg cmd ->
+  ((model, Cmd.StateOf cmd) -> Batch msg -> (model, Cmd.StateOf cmd)) ->
+  Int ->
+  Journal model msg cmd ->
+  Option (Journal model msg cmd)
+let rec trim limits step revision journal =
+  let base = journal.base
+  if journal.bytes <= limits.bytes && revision - base.revision <= limits.entries then
+    checked (Some limits) journal
+  else
+    match journal.front with
+    | [] when List.is_empty journal.rear -> None
+    | [] -> trim limits step revision { ...journal; front = List.reverse journal.rear; rear = [] }
+    | [entry, ...front] ->
+      let (model, running) = step (base.model, base.scheduler) entry.batch
+      let (_, scheduler) = Cmd.take_events running
+      let moved = { ...base; model; scheduler; revision = entry.revision }
+      trim limits step revision {
+        ...journal
+        base = moved
+        front
+        bytes = journal.bytes - entry.bytes
+      }
+
+record :
+  Option (Limits model msg cmd) ->
+  ((model, Cmd.StateOf cmd) -> Batch msg -> (model, Cmd.StateOf cmd)) ->
+  (Int, Batch msg) ->
+  Journal model msg cmd ->
+  Option (Journal model msg cmd)
+let record policy step position journal =
+  let (revision, batch) = position
+  match policy with
+  | None ->
+    let entry = { revision; batch; bytes = 0 }
+    Some { ...journal; rear = [entry] ++ journal.rear }
+  | Some limits ->
+    let add = fun total msg -> charge (charge total 8) (limits.message_size msg)
+    let bytes = List.fold_left add 16 batch.messages
+    let entry = { revision; batch; bytes }
+    let next = { ...journal; rear = [entry] ++ journal.rear; bytes = charge journal.bytes bytes }
+    if next.bytes < 0 then
+      None
+    else if bytes > limits.bytes then
+      trim limits step revision {
+        ...next
+        oversized = journal.oversized + 1
+        last_oversized_bytes = bytes
+      }
+    else if next.bytes > limits.bytes || revision - journal.base.revision > limits.entries then
+      trim limits step revision next
+    else
+      Some next
+
 publish :
+  Option (Limits model msg cmd) ->
   Spec model msg cmd input projection ->
   Slot model msg cmd ->
   Batch msg ->
   (Commit projection cmd, Slot model msg cmd)
-let publish spec slot batch =
+let publish limits spec slot batch =
   let (model, running) = reduce spec slot.port (slot.model, slot.scheduler) batch
   let (events, scheduler) = Cmd.take_events running
   let changed = not (List.is_empty batch.messages)
   let revision = if changed then slot.revision + 1 else slot.revision
-  let batches = if changed then List.append [batch] slot.batches else slot.batches
+  let journal =
+    if changed then
+      Option.bind (record limits (reduce spec slot.port) (revision, batch)) slot.journal
+    else
+      slot.journal
   let commit = {
     port = slot.port
     revision
@@ -183,7 +369,7 @@ let publish spec slot batch =
     attached = Option.is_none slot.until
     events
   }
-  (commit, { ...slot; model; scheduler; revision; batches })
+  (commit, { ...slot; model; scheduler; revision; journal })
 
 commit_batch :
   Spec model msg cmd input projection ->
@@ -192,7 +378,7 @@ commit_batch :
   Batch msg ->
   Transaction model msg cmd projection
 let commit_batch spec pool slot batch =
-  let (result, updated) = publish spec slot batch
+  let (result, updated) = publish pool.limits spec slot batch
   (Ok result, replace updated pool)
 
 /// Call only after a successful attachment. A failed authorization or quota
@@ -218,15 +404,14 @@ let mount spec access path registry =
       owner = access.owner
       port
       until = None
-      initial = spec.program.init
+      journal = initial pool.limits spec.program.init
       model = spec.program.init
       revision = 0
-      batches = []
       scheduler = Cmd.empty
     }
     commit_batch spec { ...pool; next = pool.next + 1 } slot {
       receipt = None
-      messages = spec.mounted ++ Life.initial (spec.subscriptions slot.initial)
+      messages = spec.mounted ++ Life.initial (spec.subscriptions slot.model)
     }
 
 type Delivery input msg = Client (List input) | Domain (List msg) | Completed Int msg | Resume
@@ -307,7 +492,7 @@ let distribute spec pool select =
     match select slot.model with
     | None -> (None, slot)
     | Some messages ->
-      let (commit, updated) = publish spec slot { receipt = None; messages }
+      let (commit, updated) = publish pool.limits spec slot { receipt = None; messages }
       (Some { owner = slot.owner; commit }, updated)
   let (results, slots) = List.unzip (List.map deliver_to pool.slots)
   (List.get_somes results, Registry { ...pool; slots })
@@ -323,6 +508,15 @@ broadcast :
 let broadcast spec now messages registry =
   let (results, next) = distribute spec (retained now registry) (fun _ -> Some messages)
   (List.map .commit results, next)
+
+/// Inspect the same bindings as notify, without dispatching even a
+/// synthetic message or replaying the log. Expire the registry first
+/// when advancing the host clock. A detached slot retains its binding.
+listeners :
+  Spec model msg cmd input projection -> Life.Source -> Registry model msg cmd -> List Port
+let listeners spec source (Registry pool) =
+  let listening = fun slot -> Option.is_some (Life.message source (spec.subscriptions slot.model))
+  List.map .port (List.filter listening pool.slots)
 
 /// Notify listeners of an application-owned source shared by all owners.
 /// Detached listeners remain active until expiry. The host can resolve their
@@ -374,8 +568,79 @@ let close access port registry =
   let keep = fun slot -> slot.port != port || slot.owner != access.owner
   Registry { ...pool; slots = List.filter keep pool.slots }
 
-/// Private offline inspection. Rebuild policy admission and queue promotions
-/// from the retained initial snapshot, the message batches and their receipts.
+/// Absolute, inclusive replay interval. A stopped recorder has no valid
+/// cursor. Full recording does not measure bytes and reports -1.
+window : Access -> Port -> Registry model msg cmd -> Result Error Window
+let window access port registry =
+  let pool = retained access.now registry
+  let describe slot =
+    let latest = slot.revision
+    match slot.journal with
+    | None -> {
+      schema
+      earliest = latest + 1
+      latest
+      entries = 0
+      bytes = 0
+      checkpoint_bytes = 0
+      oversized = 0
+      last_oversized_bytes = 0
+      stopped = true
+    }
+    | Some journal -> {
+      schema = journal.base.schema
+      earliest = journal.base.revision
+      latest
+      entries = latest - journal.base.revision
+      bytes = if Option.is_none pool.limits then -1 else journal.bytes
+      checkpoint_bytes = journal.base.bytes
+      oversized = journal.oversized
+      last_oversized_bytes = journal.last_oversized_bytes
+      stopped = false
+    }
+  Result.map describe (lookup access port pool)
+
+ordered : Journal model msg cmd -> List (Entry msg)
+let ordered journal = journal.front ++ List.reverse journal.rear
+
+/// Private offline inspection. No driver, acquisition or registry is returned.
+replay_at :
+  Spec model msg cmd input projection ->
+  Access ->
+  (Port, Int, Int) ->
+  Registry model msg cmd ->
+  Result Error (Inspection projection msg cmd)
+let replay_at spec access cursor registry =
+  let (port, version, revision) = cursor
+  match lookup access port (retained access.now registry) with
+  | Err reason -> Err reason
+  | Ok slot ->
+    match slot.journal with
+    | None -> Err RecordingStopped
+    | Some journal when version != journal.base.schema -> Err (Incompatible journal.base.schema)
+    | Some journal when revision < journal.base.revision -> Err (Evicted journal.base.revision)
+    | Some _ when revision > slot.revision -> Err (Future slot.revision)
+    | Some journal ->
+      let base = journal.base
+      let entries = List.take (revision - base.revision) (ordered journal)
+      let batches = List.map .batch entries
+      let (model, scheduler) =
+        List.fold_left (reduce spec port) (base.model, base.scheduler) batches
+      let delivery = fun entry -> {
+        port
+        revision = entry.revision
+        receipt = entry.batch.receipt
+        messages = entry.batch.messages
+      }
+      Ok {
+        projection = spec.program.view model
+        deliveries = List.map delivery entries
+        events = Cmd.history scheduler
+        active = Cmd.active scheduler
+        waiting = Cmd.waiting scheduler
+      }
+
+/// Complete replay never presents a truncated suffix as a recording.
 replay :
   Spec model msg cmd input projection ->
   Access ->
@@ -386,10 +651,15 @@ let replay spec access port registry =
   match lookup access port (retained access.now registry) with
   | Err reason -> Err reason
   | Ok slot ->
-    let batches = List.reverse slot.batches
-    let (model, scheduler) = List.fold_left (reduce spec port) (slot.initial, Cmd.empty) batches
-    Ok {
-      projection = spec.program.view model
-      messages = List.flat_map .messages batches
-      starts = Cmd.starts (Cmd.history scheduler)
-    }
+    match slot.journal with
+    | None -> Err RecordingStopped
+    | Some journal when journal.base.revision > 0 -> Err (Evicted journal.base.revision)
+    | Some journal ->
+      let batches = List.map .batch (ordered journal)
+      let (model, scheduler) =
+        List.fold_left (reduce spec port) (journal.base.model, Cmd.empty) batches
+      Ok {
+        projection = spec.program.view model
+        messages = List.flat_map .messages batches
+        starts = Cmd.starts (Cmd.history scheduler)
+      }

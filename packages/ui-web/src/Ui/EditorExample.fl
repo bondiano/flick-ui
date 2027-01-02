@@ -1,0 +1,112 @@
+/// The two editors own their drafts. Only a submitted value reaches the
+/// page and the dialog. Both kinds of child require the page's labels.
+module Ui.EditorExample exposing (
+  app,
+  with_editors,
+  Snapshot,
+  Message,
+  Msg(..),
+  Field(..),
+  Edit(..),
+  Decision(..),
+)
+
+import Ui
+import Ui.Component exposing (Action(..))
+import Ui.Context as Context
+import Ui.Core as C
+import Ui.Node as N
+import Ui.Slot as S
+import Ui.Tree as Tree
+import Ui.Web as Web
+
+type alias Labels = { field : String; review : String; accept : String }
+type alias Draft = { key : String; value : String }
+
+type Field = Change String | Clear
+type Edit = Input Field | Submit
+type Decision = Details | Confirm
+
+field : String -> String -> N.Node Field
+let field label value =
+  let clear = N.on_key (fun key -> if key == "Escape" then Some Clear else None)
+  N.text_input value Change |> Ui.decorate [{ name = "aria-label"; value = label }] [clear]
+
+editor : String ->{Context.Read Labels} C.Program String Edit (N.Node Edit) (Action Unit Draft)
+let editor key =
+  let labels : Labels = Context.read ()
+  let update = fun draft -> fun
+    | Input (Change value) -> C.stay value
+    | Input Clear -> C.stay ""
+    | Submit -> C.with_cmd draft (Emit { key; value = draft })
+  let view = fun draft ->
+    let input = N.map Input (field (labels.field ++ key) draft)
+    let submit =
+      N.element N.Button [{ name = "type"; value = "submit" }] [] [N.text (labels.review ++ key)]
+    N.element (N.Html "form") [] [N.on_submit Submit] [input, submit] |> N.keyed key
+  { name = "Editor"; init = ""; update; view }
+
+dialog :
+  Draft ->{Context.Read Labels} C.Program Bool Decision (N.Node Decision) (Action Unit String)
+let dialog draft =
+  let labels : Labels = Context.read ()
+  let update = fun expanded -> fun
+    | Details -> C.stay (not expanded)
+    | Confirm -> C.with_cmd expanded (Emit draft.key)
+  let view = fun expanded ->
+    let attrs = [
+      { name = "role"; value = "dialog" },
+      { name = "aria-modal"; value = "true" },
+      { name = "aria-label"; value = labels.review ++ draft.key },
+    ]
+    N.element N.Stack attrs [] [
+      N.stack [N.text draft.value],
+      N.action Confirm labels.accept,
+      N.action Details "Details",
+      if expanded then N.text (labels.field ++ draft.key) else N.empty,
+    ]
+  { name = "Review"; init = false; update; view }
+
+type Msg = Reverse | Toggle | Submitted Draft | Confirmed String
+type alias Page = { keys : List String; visible : Bool; pending : Option Draft; status : String }
+type alias Model = S.Choice String Bool
+type alias Event = S.Choice Edit Decision
+type alias Part = S.Part Msg Model Event Unit
+
+update : Page -> Msg -> C.Next Page Unit
+let update page = fun
+  | Reverse -> C.stay { ...page; keys = List.reverse page.keys }
+  | Toggle -> C.stay { ...page; visible = not page.visible }
+  | Submitted draft -> C.stay { ...page; pending = Some draft }
+  | Confirmed key -> C.stay { ...page; pending = None; status = "Confirmed " ++ key }
+
+view : Page -> List Part
+let view page =
+  let controls =
+    S.content [
+      N.action Reverse "Reverse",
+      N.action Toggle "Toggle A",
+      N.element N.Stack [{ name = "role"; value = "status" }] [] [N.text page.status],
+    ]
+  let labels = { field = "Order "; review = "Review "; accept = "Confirm" }
+  Context.with_value labels (fun () ->
+    let keys = if page.visible then page.keys else List.filter (!= "A") page.keys
+    let rows = List.map (fun key -> S.child key (editor key) Submitted |> S.left) keys
+    let modal =
+      match page.pending with
+      | None -> []
+      | Some draft -> [S.child draft.key (dialog draft) Confirmed |> S.right]
+    List.concat [[controls], rows, modal]
+  )
+
+type alias Snapshot = S.Snapshot Page Msg Model Event Unit
+type alias Message = S.Message Msg Event
+
+/// Exercise the same editor page with a caller-supplied list of stable keys.
+with_editors : List String -> Web.Client Snapshot Message (Tree.Work Unit)
+let with_editors keys =
+  let init = { keys; visible = true; pending = None; status = "" }
+  S.app { name = "Orders"; init; update; view } |> Tree.program |> Web.client
+
+app : Web.Client Snapshot Message (Tree.Work Unit)
+let app = with_editors ["A", "B"]

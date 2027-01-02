@@ -16,12 +16,16 @@ let get name props =
 
 allowed : Word -> Result B.Diagnostic (List String)
 let allowed tag =
+  let box = ["width", "height", "key"]
+  let group = ["gap", "padding", "align"] ++ box
   match tag.text with
-  | "row" | "stack" -> Ok ["gap"]
+  | "row" -> Ok (["wrap"] ++ group)
+  | "stack" -> Ok group
   | "form" -> Ok ["on_submit"]
   | "input" ->
-    Ok ["bind", "value", "on_input", "ref", "label", "placeholder", "maxlength", "disabled"]
-  | "button" -> Ok ["type", "on_click", "label", "disabled"]
+    Ok
+      (["bind", "value", "on_input", "ref", "label", "placeholder", "maxlength", "disabled"] ++ box)
+  | "button" -> Ok (["type", "on_click", "label", "disabled"] ++ box)
   | "text" -> Ok []
   | _ -> Err (S.error ("Unsupported view element " ++ tag.text) tag.span)
 

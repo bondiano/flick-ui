@@ -1,0 +1,41 @@
+module Orders.JournalTest
+
+import Orders.Journal as Journal
+import Orders.Trace as Trace
+import Test exposing (expect, to)
+
+trace : String
+let trace = "abcdef0123456789abcdef0123456789"
+
+suite "bounded local trace" {
+  test "disabled recordings and labels outside the vocabulary never reach the sink" {
+    let disabled = Journal.create false
+    disabled.observe trace "committed" Trace.empty
+    expect (List.length (Journal.drain disabled).events) |> to.equal 0
+    let journal = Journal.create true
+    let secret = "orders-private-operation:1042"
+    journal.observe secret "committed" Trace.empty
+    journal.observe trace secret Trace.empty
+    journal.observe trace "requested" { ...Trace.empty; command = secret }
+    journal.observe trace "started" { ...Trace.empty; policy = secret }
+    journal.observe trace "result" Trace.empty
+    let batch = Journal.drain journal
+    expect (List.map .stage batch.events) |> to.equal ["result"]
+    expect batch.dropped |> to.equal 0
+  }
+
+  test "the request path never waits for a drain and counts excess observations" {
+    let journal = Journal.create true
+    let emit = fun () -> journal.observe trace "started" Trace.empty
+    journal.observe trace "authorized" Trace.empty
+    ignore (List.map emit (List.repeat 258 ()))
+    let batch = Journal.drain journal
+    expect (List.length batch.events) |> to.equal 256
+    expect (Option.map .stage (List.head batch.events)) |> to.equal (Some "authorized")
+    expect batch.dropped |> to.equal 3
+    journal.observe trace "committed" Trace.empty
+    let next = Journal.drain journal
+    expect (List.map .stage next.events) |> to.equal ["committed"]
+    expect next.dropped |> to.equal 0
+  }
+}

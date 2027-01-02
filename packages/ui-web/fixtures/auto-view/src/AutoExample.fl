@@ -1,7 +1,22 @@
-module AutoExample exposing (Model, Row, Msg(..), app, view, fallback, editors, dynamic)
+module AutoExample exposing (
+  Model,
+  Row,
+  Msg(..),
+  app,
+  view,
+  fallback,
+  editors,
+  dynamic,
+  fixed_layout,
+  changing_layout,
+  controls,
+  simple,
+)
 
+import Ui
 import Ui.Core as Core
 import Ui.Node as N
+import Ui.Layout as L
 import Ui.Web as Web
 
 type alias Row = { key : String; label : String }
@@ -73,3 +88,52 @@ let inputs model =
 
 editors : Web.Application Model Msg String
 let editors = Web.application Model.schema { name = "Editors"; init; view = inputs; update }
+
+/// Match both the typed API and literal Ui.Node attributes emitted by ui {}.
+grouped : Model -> N.Node Msg
+let grouped model =
+  L.stack [L.gap 12, L.padding 8] [
+    L.row [L.align L.Center, L.wrap] [N.input model.title [N.on_input Select]],
+    N.element
+      N.Row
+      [{ name = "data-gap"; value = "8" }, { name = "data-pad"; value = "4" }]
+      []
+      (List.map row model.rows),
+  ]
+
+fixed_layout : Web.Application Model Msg String
+let fixed_layout = Web.application Model.schema { name = "Fixed"; init; view = grouped; update }
+
+changing : Model -> N.Node Msg
+let changing model =
+  L.row [L.gap (String.length model.title)] [N.input model.title [N.on_input Select]]
+
+changing_layout : Web.Application Model Msg String
+let changing_layout =
+  Web.application Model.schema { name = "Changing"; init; view = changing; update }
+
+controls_view : Model -> N.Node Msg
+let controls_view model =
+  N.stack [
+    Ui.decorate
+      [{ name = "aria-label"; value = model.prefix ++ " Title" }]
+      []
+      (N.text_input model.title Select),
+    N.row
+      (List.map
+        (fun item -> N.keyed item.key (N.action (Select item.label) item.label))
+        model.rows),
+  ]
+
+edit : Model -> Msg -> Model
+let edit model msg = Core.next_model (update model msg)
+
+controls : Web.Client Model Msg Unit
+let controls =
+  Web.client (Ui.sandbox { name = "Controls"; init; view = controls_view; update = edit })
+
+program : Core.Program Model Msg (N.Node Msg) Unit
+let program = Ui.sandbox { name = "Simple"; init; view = controls_view; update = edit }
+
+simple : Web.Application Model Msg Unit
+let simple = Web.application Model.schema program

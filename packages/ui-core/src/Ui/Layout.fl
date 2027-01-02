@@ -1,0 +1,58 @@
+/// Portable layout hints. They are data, not CSS. A browser root opts into
+/// their interpretation by loading layout.css and setting data-ui-layout.
+module Ui.Layout exposing (
+  Alignment(..),
+  Width(..),
+  row,
+  stack,
+  gap,
+  padding,
+  align,
+  wrap,
+  width,
+  height,
+)
+
+import Int
+import Ui.Node as N
+
+type Alignment = Start | Center | End | Stretch
+type Width = Fill | Fixed Int
+
+/// Children without a fixed width share the space left on their line.
+row : List N.Attr -> List (N.Node msg) -> N.Node msg
+let row attrs = N.element N.Row attrs []
+
+stack : List N.Attr -> List (N.Node msg) -> N.Node msg
+let stack attrs = N.element N.Stack attrs []
+
+pixels : String -> Int -> N.Attr
+let pixels name n = { name; value = Int.to_string (Int.max 0 (Int.min 65535 n)) }
+
+gap : Int -> N.Attr
+let gap = pixels "data-gap"
+
+padding : Int -> N.Attr
+let padding = pixels "data-pad"
+
+align : Alignment -> N.Attr
+let align alignment =
+  let value =
+    match alignment with
+    | Start -> "start"
+    | Center -> "center"
+    | End -> "end"
+    | Stretch -> "stretch"
+  { name = "data-cross"; value }
+
+/// Start a new line before a fixed column that no longer fits a row.
+wrap : N.Attr
+let wrap = { name = "data-wrap"; value = "true" }
+
+width : Width -> N.Attr
+let width = fun
+  | Fill -> pixels "data-width" 0
+  | Fixed n -> pixels "data-width" (Int.max 1 n)
+
+height : Int -> N.Attr
+let height = pixels "data-height"

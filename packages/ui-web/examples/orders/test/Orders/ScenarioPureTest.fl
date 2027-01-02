@@ -1,0 +1,176 @@
+module Orders.ScenarioPureTest
+
+import Orders.Repository as Repo
+import Orders.Scenario exposing (Action(..), Loss(..), Step, schedule)
+import Orders.Work as Work
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Core as Core
+import Ui.Life as Life
+import Ui.Lifecycle as Screen
+
+/// The reference interpreter uses Work.update directly. Its repository is
+/// independent of both the mounted server and the generated HTTP commands.
+type alias StateOf = {
+  draft : String
+  table : Work.Model
+  book : Repo.Repo
+  requests : List Work.Cmd
+  pending : Option Work.Cmd
+}
+
+input : StateOf -> Work.Msg -> StateOf
+let input state message =
+  let next = Work.update state.table message
+  let commands = Core.next_cmds next
+  let pending =
+    match commands with
+    | [] -> state.pending
+    | [cmd, ..._] -> Some cmd
+  { ...state; table = Core.next_model next; requests = state.requests ++ commands; pending }
+
+finish : Loss -> StateOf -> StateOf
+let finish loss state =
+  match state.pending with
+  | None -> state
+  | Some cmd ->
+    let (result, book) = Repo.perform "operator" cmd state.book
+    let delivered =
+      match (cmd, result) with
+      | (Work.ShipOrder shipment, Work.Resolved _ _) when loss == WarehouseReply ->
+        Work.Resolved shipment Work.Uncertain
+      | _ -> result
+    input { ...state; pending = None; book } delivered
+
+step : Loss -> StateOf -> Step ->{; AssertionFailed} StateOf
+let step loss state item =
+  match item.action with
+  | Edit value -> { ...state; draft = value }
+  | Enter -> input state (Work.Search state.draft)
+  | Ready ->
+    let ready = finish loss state
+    expect (Option.map .shipped ready.table.result) |> to.equal (Some 0)
+    expect ready.table.filter.query |> to.equal "Анна"
+    ready
+  | ShipTwice id ->
+    let ship = Work.ShipAt id state.table.revision
+    finish loss (input (input state ship) ship)
+  | Unknown ->
+    expect (Work.locked state.table.phase) |> to.equal true
+    expect (Repo.writes state.book) |> to.equal 1
+    state
+  | SyncTwice -> finish loss (input (input state Work.Sync) Work.Sync)
+  | Resume -> state
+  | Confirmed -> finish loss state
+
+witness : Loss ->{; AssertionFailed} Unit
+let witness loss =
+  let initial = {
+    table = Work.initial 25
+    draft = ""
+    book = Repo.initial
+    pending = None
+    requests = []
+  }
+  let final = List.fold_left (step loss) initial (schedule loss)
+  let load = Work.Load { query = "Анна"; page = 1; size = 25 }
+  let op = { id = "1042"; operation = "orders-private-operation:1042"; version = 1 }
+  let receipt = if loss == WarehouseReply then [Work.Receipt op] else []
+  expect final.requests |> to.equal ([load, Work.ShipOrder op] ++ receipt ++ [load])
+  expect final.table.filter.query |> to.equal "Анна"
+  expect final.draft |> to.equal "Илья"
+  expect final.table.phase |> to.equal Work.Idle
+  expect (Option.map .shipped final.table.result) |> to.equal (Some 1)
+  expect (Repo.writes final.book) |> to.equal 1
+  expect final.pending |> to.equal None
+
+suite "pure Orders scenario" {
+  test "a warehouse reply can be recovered only by lookup" {
+    witness WarehouseReply
+  }
+  test "a browser loss preserves the authoritative decision" {
+    witness BrowserReply
+  }
+}
+
+/// Replay only data. Repository replies are recorded inputs. The observer,
+/// timer, socket and service are never installed by this fold.
+type Recorded = Signal Screen.Signal | ResultOf Work.Msg
+type alias Replay = {
+  screen : Screen.Screen
+  table : Work.Model
+  starts : List Work.Cmd
+  edges : List Screen.Event
+}
+
+apply : Replay -> Work.Msg -> Replay
+let apply replay msg =
+  let next = Work.update replay.table msg
+  { ...replay; table = Core.next_model next; starts = replay.starts ++ Core.next_cmds next }
+
+replay_step : Replay -> Recorded -> Replay
+let replay_step replay = fun
+  | ResultOf msg -> apply replay msg
+  | Signal sample ->
+    let edge = Screen.step replay.screen sample
+    let current = { ...replay; screen = edge.state; edges = replay.edges ++ edge.events }
+    let inputs = Life.events edge.events [Life.mounted Work.Refresh, Life.resumed Work.Sync]
+    List.fold_left apply current inputs
+
+recorded : Loss ->{; AssertionFailed} Unit
+let recorded loss =
+  let initial = Work.initial 25
+  let before = Repo.load Repo.initial initial.filter
+  let op = { id = "1042"; operation = "orders-private-operation:1042"; version = 1 }
+  let (outcome, book) = Repo.ship "owner" op Repo.initial
+  expect outcome |> to.equal Work.Committed
+  let committed = ResultOf (Work.Resolved op Work.Committed)
+  let after = ResultOf (Work.Loaded (Some (Repo.load book initial.filter)))
+  let missed =
+    if loss == WarehouseReply then
+      [ResultOf (Work.Resolved op Work.Uncertain)]
+    else
+      [committed, after]
+  let checked = if loss == WarehouseReply then [committed, after] else []
+  let samples = [
+    Screen.Page false,
+    Screen.Network false,
+    Screen.Visibility false,
+    Screen.Network true,
+    Screen.Page true,
+    Screen.Visibility true,
+    Screen.Visibility true,
+    Screen.Network true,
+  ]
+  let log =
+    [
+      Signal (Screen.Commit true true),
+      ResultOf (Work.Loaded (Some before)),
+      ResultOf (Work.ShipAt "1042" 0),
+    ]
+      ++ missed
+      ++ List.map Signal samples
+      ++ checked
+      ++ [Signal Screen.Close, Signal Screen.Close]
+  let start = { table = initial; screen = Screen.initial; starts = []; edges = [] }
+  let replay = List.fold_left replay_step start log
+  let receipt = if loss == WarehouseReply then [Work.Receipt op] else []
+  let load = Work.Load initial.filter
+  expect replay.starts |> to.equal ([load, Work.ShipOrder op] ++ receipt ++ [load])
+  expect replay.edges
+  |> to.equal [
+    Screen.Mounted, Screen.Visible, Screen.Hidden, Screen.Offline, Screen.Online, Screen.Visible,
+    Screen.Resumed, Screen.Closed,
+  ]
+  expect replay.table.settled |> to.equal "1042"
+  expect replay.table.phase |> to.equal Work.Idle
+  expect (Option.map .shipped replay.table.result) |> to.equal (Some 2)
+  expect (Repo.writes book) |> to.equal 1
+
+suite "Orders scenario recorded screen signals" {
+  test "a warehouse loss reconciles once after all foreground conditions recover" {
+    recorded WarehouseReply
+  }
+  test "a lost browser frame resumes a current projection with no new command" {
+    recorded BrowserReply
+  }
+}

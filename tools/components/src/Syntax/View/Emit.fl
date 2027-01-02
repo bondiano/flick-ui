@@ -80,8 +80,13 @@ let string_attr env props key =
   let make token = read env "String" token |> Result.map (attr token.span name)
   optional make (get key props)
 
-reference : Word -> Result B.Diagnostic Code
-let reference token = Result.map (literal token.span "id") (constructor token)
+reference : Option Word -> Result B.Diagnostic (List Code)
+let reference = fun
+  | None -> Ok []
+  | Some token ->
+    let at = token.span
+    let marker name = attr at "data-local-ref" (A.call at "local_name" [A.name at name])
+    constructor token |> Result.map (fun name -> [literal at "id" name, marker name])
 
 changed : String -> String
 let changed name = R.capitalize name ++ "Changed"
@@ -113,7 +118,7 @@ let editor env props =
 
 input : Env -> Props -> Result B.Diagnostic Attributes
 let input env props =
-  let id = optional reference (get "ref" props)
+  let id = reference (get "ref" props)
   let extra = R.all (List.map (string_attr env props) ["placeholder", "maxlength"])
   match (id, editor env props, extra) with
   | (Ok refs, Ok (values, events), Ok attrs) -> Ok (refs ++ values ++ List.concat attrs, events)
@@ -152,25 +157,70 @@ let disabled env el attrs =
       A.concat at [properties, A.branch at test yes (A.items at [])]
     Result.map extra (read env "Bool" token)
 
+/// Keep literal hints as ordinary attributes, including in modules that only
+/// import Ui.Node. Their values match the constructors in Ui.Layout.
+pixels : String -> String -> Word -> Result B.Diagnostic Code
+let pixels key name token =
+  match R.natural token.text with
+  | Some n when n <= 65535 && (key != "width" || n > 0) ->
+    Ok (literal token.span name (Int.to_string n))
+  | _ when key == "width" && token.text == "Fill" -> Ok (literal token.span name "0")
+  | _ when key == "width" -> Err (S.error "Expected Fill or a width from 1 to 65535" token.span)
+  | _ -> Err (S.error ("Expected a nonnegative integer " ++ key ++ " up to 65535") token.span)
+
+alignment : Word -> Result B.Diagnostic Code
+let alignment token =
+  if List.contains token.text ["Start", "Center", "End", "Stretch"] then
+    Ok (literal token.span "data-cross" (R.snake token.text))
+  else
+    Err (S.error "Expected Start, Center, End or Stretch" token.span)
+
+wrapping : Word -> Result B.Diagnostic Code
+let wrapping token =
+  if token.text == "true" || token.text == "false" then
+    Ok (literal token.span "data-wrap" token.text)
+  else
+    Err (S.error "Expected true or false for row wrapping" token.span)
+
+hints : Props -> Result B.Diagnostic (List Code)
+let hints props =
+  R.all [
+    optional (pixels "gap" "data-gap") (get "gap" props),
+    optional (pixels "padding" "data-pad") (get "padding" props),
+    optional alignment (get "align" props),
+    optional wrapping (get "wrap" props),
+    optional (pixels "width" "data-width") (get "width" props),
+    optional (pixels "height" "data-height") (get "height" props),
+  ]
+  |> Result.map List.concat
+
+keyed : Env -> Props -> Code -> Result B.Diagnostic Code
+let keyed env props node =
+  match get "key" props with
+  | None -> Ok node
+  | Some token ->
+    read env "String" token |> Result.map (A.call token.span "Ui.Node.keyed" [_, node])
+
 element : Env -> Element -> List Code -> (Code, Attributes) -> Result B.Diagnostic Code
 let element env el children (tag, (attrs, events)) =
   let at = el.tag.span
   let make properties =
     A.call at "Ui.Node.element" [tag, properties, A.items at events, A.items at children]
-  match string_attr env el.props "label" with
-  | Err e -> Err e
-  | Ok label -> Result.map make (disabled env el (label ++ attrs))
+  match (string_attr env el.props "label", hints el.props) with
+  | (Err e, _) | (_, Err e) -> Err e
+  | (Ok label, Ok layout) ->
+    disabled env el (label ++ attrs ++ layout)
+    |> Result.map make
+    |> Result.bind (keyed env el.props)
 
 layout : Env -> Element -> List Code -> Result B.Diagnostic Code
 let layout env el children =
   let at = el.tag.span
-  match get "gap" el.props with
-  | None -> Ok (A.call at ("Ui.Node." ++ el.tag.text) [A.items at children])
-  | Some gap when List.all digit (String.chars gap.text) ->
+  if List.is_empty el.props then
+    Ok (A.call at ("Ui.Node." ++ el.tag.text) [A.items at children])
+  else
     let tag = if el.tag.text == "row" then "Ui.Node.Row" else "Ui.Node.Stack"
-    let data = literal gap.span "data-gap" gap.text
-    element env el children (A.name at tag, ([data], []))
-  | Some gap -> Err (S.error "Expected a nonnegative integer gap" gap.span)
+    element env el children (A.name at tag, ([], []))
 
 emit : Env -> Element -> List Code -> Result B.Diagnostic Code
 let emit env el children =

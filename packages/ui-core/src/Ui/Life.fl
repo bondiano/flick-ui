@@ -1,10 +1,26 @@
-/// Pure descriptions for a server lifetime. The application owns the
-/// source and decides which registries may receive its notifications.
-module Ui.Life exposing (Source, Subscription, source, mounted, on, initial, message)
+/// Pure descriptions for host edges and application-owned sources. A
+/// server notification can never synthesize a local visibility transition.
+module Ui.Life exposing (
+  Source,
+  Subscription,
+  source,
+  mounted,
+  visible,
+  hidden,
+  resumed,
+  online,
+  offline,
+  on,
+  initial,
+  message,
+  events,
+)
+
+import Ui.Lifecycle as Screen
 
 opaque type Source = Source String
 
-type Subscription msg = Mounted msg | Listen Source msg
+type Subscription msg = At Screen.Event msg | Listen Source msg
 
 /// Use a stable, application-scoped name for the same source across updates.
 source : String -> Source
@@ -12,28 +28,51 @@ let source = Source
 
 /// Evaluated only on a newly admitted mount, never on a resumed connection.
 mounted : msg -> Subscription msg
-let mounted = Mounted
+let mounted = At Screen.Mounted
+
+visible : msg -> Subscription msg
+let visible = At Screen.Visible
+
+hidden : msg -> Subscription msg
+let hidden = At Screen.Hidden
+
+resumed : msg -> Subscription msg
+let resumed = At Screen.Resumed
+
+online : msg -> Subscription msg
+let online = At Screen.Online
+
+offline : msg -> Subscription msg
+let offline = At Screen.Offline
 
 /// A notification has no client payload. Its message comes from the current
 /// model's subscription, which can change or disappear after a commit.
 on : Source -> msg -> Subscription msg
 let on = Listen
 
-initial : List (Subscription msg) -> List msg
-let initial subscriptions =
+at : Screen.Event -> List (Subscription msg) -> List msg
+let at edge subscriptions =
   List.filter_map
     (fun
-      | Mounted msg -> Some msg
-      | Listen _ _ -> None
+      | At event msg when event == edge -> Some msg
+      | At _ _ | Listen _ _ -> None
     )
     subscriptions
+
+initial : List (Subscription msg) -> List msg
+let initial = at Screen.Mounted
+
+/// Preserve edge order, then declaration order. The application can fold
+/// these messages as part of one pure update for the sampled signal.
+events : List Screen.Event -> List (Subscription msg) -> List msg
+let events edges subscriptions = List.flat_map (at _ subscriptions) edges
 
 /// A source has one binding per instance. The first declaration wins.
 message : Source -> List (Subscription msg) -> Option msg
 let message (Source name) subscriptions =
   let matches = fun
-    | Mounted _ -> false
+    | At _ _ -> false
     | Listen (Source key) _ -> key == name
   match List.find matches subscriptions with
   | Some (Listen _ msg) -> Some msg
-  | Some (Mounted _) | None -> None
+  | Some (At _ _) | None -> None

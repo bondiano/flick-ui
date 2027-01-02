@@ -1,0 +1,35 @@
+/* One static sheet per document. The application owns the opt-in on each
+   root and can override any declaration from its own unlayered CSS. */
+@layer flick-layout {
+  @supports (gap: attr(data-gap px, 6px)) {
+    @scope ([data-ui-root][data-ui-layout]) to ([data-ui-root]) {
+      :scope { --flick-layout: 1; }
+      :where([data-ui="row"], [data-ui="stack"]):not([hidden]) {
+        display: flex;
+        box-sizing: border-box;
+        gap: attr(data-gap px, 6px);
+        padding: attr(data-pad px, 0px);
+        overflow: clip;
+        overflow-wrap: anywhere;
+      }
+      [data-ui="stack"] { flex-direction: column; }
+      [data-ui="row"][data-wrap="true"] { flex-wrap: wrap; align-content: flex-start; }
+      [data-cross="start"] { align-items: flex-start; }
+      [data-cross="center"] { align-items: center; }
+      [data-cross="end"] { align-items: flex-end; }
+      :where([data-ui="row"], [data-ui="stack"]) > * {
+        box-sizing: border-box;
+        min-width: 0;
+        flex: none;
+      }
+      [data-ui="row"] > :not([data-width]), [data-ui="row"] > [data-width="0"] {
+        flex: 1 1 0px;
+      }
+      [data-ui="stack"] > :not([data-width]), [data-ui="stack"] > [data-width="0"] {
+        width: 100%;
+      }
+      [data-width]:not([data-width="0"]) { width: attr(data-width px); }
+      [data-height] { height: attr(data-height px); }
+    }
+  }
+}

@@ -58,6 +58,8 @@ Start with [Filters.fl](../../packages/ui-web/examples/orders/src/Orders/Filters
 `output` declares a single constructor with one payload. The current view
 subset includes `form`, `row`, `stack`, `input`, `button` and `text`.
 Indent children with spaces. Separate attributes with newlines or semicolons.
+[Portable layout](../../packages/ui-web/layout.md) covers keys and sizes,
+aligned rows and stacks, wrapping controls and per-root web styling.
 
 `bind = draft` on a text input reads `model.draft` and emits a single
 `DraftChanged String`. The generated branch performs only a local update.
@@ -80,9 +82,26 @@ binding and add one handler, as in [Validated.fl](../../packages/ui-web/examples
 action with `if props.disabled then stay else ...`. A single-line predicate
 on a payload can guard an action with `if ... then ... else stay`.
 `batch` reads the incoming model and produces one transition. A second
-write to the same field is an error. `emit` and `run (Focus Ref)` keep
-source order. References resolve to IDs inside the mounted browser root.
-Use unique IDs within that root.
+write to the same field is an error. `emit`, `run (Focus SearchField)`
+and `run (Scroll SearchField)` keep source order.
+
+Declare `ref = SearchField` on a local input. The component generates a
+closed `LocalRef` type with one constructor per distinct declaration,
+`type Cmd = Focus LocalRef | Scroll LocalRef` and
+`local_name : LocalRef -> String`. Components without refs keep `Cmd = Unit`.
+Use an unqualified constructor declared in the same component. Each name
+must be unique and cannot shadow a message, output or command constructor.
+The host resolves the projected name against the current owner's committed
+slots. The input keeps its old `id` for markup compatibility. A matching
+ID in another component, root or preserved subtree grants no access.
+
+In an explicit update, migrate `Run (Focus "SearchField")` to
+`Run (Focus SearchField)`. For consumers that project both commands, expose
+`Cmd(..), LocalRef, local_name` in the declaring module. Keep the target
+constructors private by omitting `(..)` after `LocalRef`. Match
+`Filters.Focus target` and `Filters.Scroll target` in the host boundary,
+then use `Filters.local_name target` for the symbolic name. A component
+that handles commands internally can keep the helper private.
 
 For more complex logic, replace **all** user handlers with `type Msg` and
 `let update props model = fun`. Keep `state`, `bind` and `view` unchanged.

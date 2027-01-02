@@ -19,21 +19,22 @@ module Ui.Wgpu.Style exposing (
 
 import Int
 import Ui.Node exposing (Attr)
+import Ui.Layout as Layout
 
 number : String -> Int -> Attr
 let number name n = { name; value = Int.to_string n }
 
 gap : Int -> Attr
-let gap = number "data-gap"
+let gap = Layout.gap
 
 padding : Int -> Attr
-let padding = number "data-pad"
+let padding = Layout.padding
 
 width : Int -> Attr
-let width = number "data-width"
+let width n = Layout.width (if n <= 0 then Layout.Fill else Layout.Fixed n)
 
 height : Int -> Attr
-let height = number "data-height"
+let height = Layout.height
 
 center : Attr
 let center = { name = "data-align"; value = "center" }

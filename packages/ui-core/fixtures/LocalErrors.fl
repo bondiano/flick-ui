@@ -1,0 +1,34 @@
+/// The two owners choose the same public name. An action still requires
+/// the exact owner and both mandatory capabilities, even before web staging.
+module LocalErrors exposing (foreign_action, foreign_marker, missing, forged, hidden, counterfeit)
+
+import PrivateField
+import Ui.Local as Local
+import Ui.Web.Local as Web
+
+type Filters = Filters
+type Other = Other
+
+owner : Local.Profile Filters
+let owner = Web.profile Filters
+
+other : Local.Target Other
+let other = Local.target (Web.profile Other) "SearchField" ""
+
+foreign_action : Local.Request Filters
+let foreign_action = Local.focus owner other
+
+foreign_marker : Local.Marker
+let foreign_marker = Local.marker owner other
+
+missing : Local.Profile Filters
+let missing = Local.require Filters { focus = Local.CanFocus }
+
+forged : Local.Target Filters
+let forged = Local.Target { target = "SearchField"; key = "" }
+
+hidden : Local.Target PrivateField.Owner
+let hidden = PrivateField.field
+
+counterfeit : Local.Profile PrivateField.Owner
+let counterfeit = Web.profile PrivateField.Owner

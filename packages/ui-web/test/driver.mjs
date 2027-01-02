@@ -10,10 +10,12 @@ async function serve(root, body, request, response, fixture) {
   try {
     if (request.url === '/') {
       response.setHeader('content-type', 'text/html; charset=utf-8');
-      response.end(`<!doctype html>
-        <script type="importmap">{"imports":{"@flick-lang/runtime/":"/runtime/"}}</script>
-        <body>${body}
-        <script type="module" src="/test/${fixture ? 'auto-browser' : 'browser'}.mjs"></script>`);
+      response.end(body);
+      return;
+    }
+    if (request.url === '/layout.css') {
+      response.setHeader('content-type', 'text/css');
+      response.end(await readFile(new URL('layout.css', root)));
       return;
     }
     const path = new URL(request.url, 'http://localhost').pathname;
@@ -39,11 +41,18 @@ async function serve(root, body, request, response, fixture) {
   }
 }
 
-export async function runBrowser(t, root, body, fixture) {
+export async function pageServer(t, root, body, fixture) {
   const server = createServer((request, response) => serve(root, body, request, response, fixture));
   t.after(() => server.close());
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${server.address().port}/`;
+  return `http://127.0.0.1:${server.address().port}/`;
+}
+
+export async function runBrowser(t, root, body, fixture) {
+  const url = await pageServer(t, root, `<!doctype html>
+        <script type="importmap">{"imports":{"@flick-lang/runtime/":"/runtime/"}}</script>
+        <body>${body}
+        <script type="module" src="/test/${fixture ? 'auto-browser' : 'browser'}.mjs"></script>`, fixture);
   if (process.env.PLAYWRIGHT_PATH) {
     const { chromium } = await import(process.env.PLAYWRIGHT_PATH);
     const browser = await chromium.launch();

@@ -44,8 +44,15 @@ export function panel(roots) {
   return () => remove.forEach(fn => fn());
 }
 
-export function connect(id, root) {
-  const stream = new EventSource('/events?root=' + encodeURIComponent(id));
+export function connect(id, root, pair) {
+  const params = new URLSearchParams({ root: id });
+  if (pair) params.set('pair', pair);
+  const stream = new EventSource('/events?' + params);
+  if (pair) {
+    // A disconnected inspection session must never silently reattach.
+    stream.onerror = () => { stream.close(); root.close(); };
+    stream.addEventListener('expired', stream.onerror);
+  }
   stream.onmessage = async event => {
     const { name, args, session, id } = JSON.parse(event.data);
     const reply = { session, id };

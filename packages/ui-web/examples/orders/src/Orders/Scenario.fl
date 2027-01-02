@@ -1,0 +1,60 @@
+/// Typed schedule shared by the pure, mounted and Chromium witnesses.
+/// Times are virtual milliseconds. Browser adapters wait for observations.
+module Orders.Scenario exposing (Loss(..), Action(..), Step, schedule, browser)
+
+type Loss = WarehouseReply | BrowserReply
+  deriving Eq, Show
+
+type Action =
+  | Edit String
+  | Enter
+  | Ready
+  | ShipTwice String
+  | Unknown
+  | SyncTwice
+  | Resume
+  | Confirmed
+  deriving Eq, Show
+
+type alias Step = { at : Int; action : Action }
+
+schedule : Loss -> List Step
+let schedule loss =
+  let common = [
+    { at = 0; action = Edit "Анна" },
+    { at = 0; action = Enter },
+    { at = 10; action = Ready },
+    { at = 11; action = ShipTwice "1042" },
+    { at = 22; action = Edit "Илья" },
+  ]
+  let recovery =
+    match loss with
+    | WarehouseReply -> [
+      { at = 22; action = Unknown },
+      { at = 22; action = SyncTwice },
+      { at = 42; action = Confirmed },
+    ]
+    | BrowserReply -> [{ at = 22; action = Resume }, { at = 22; action = Confirmed }]
+  List.append common recovery
+
+/// Keep the test runner independent of backend-specific constructor names.
+describe : Action -> (String, String)
+let describe = fun
+  | Edit value -> ("edit", value)
+  | Enter -> ("enter", "")
+  | Ready -> ("ready", "")
+  | ShipTwice id -> ("ship", id)
+  | Unknown -> ("unknown", "")
+  | SyncTwice -> ("sync", "")
+  | Resume -> ("resume", "")
+  | Confirmed -> ("confirmed", "")
+
+browser : Bool -> List { at : Int; action : String; value : String }
+let browser warehouse =
+  let steps = schedule (if warehouse then WarehouseReply else BrowserReply)
+  List.map
+    (fun step ->
+      let (action, value) = describe step.action
+      { at = step.at; action; value }
+    )
+    steps

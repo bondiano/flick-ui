@@ -4,6 +4,8 @@ module Orders.Explicit exposing (
   Msg(..),
   Output(..),
   Cmd(..),
+  LocalRef,
+  local_name,
   init,
   update,
   view,
@@ -28,7 +30,7 @@ component Filters {
       else Core.with_cmd model (Emit (Apply model.draft))
     | Reset ->
       if props.disabled then Core.stay model
-      else Core.with_cmds { ...model; draft = "" } [Emit (Apply ""), Run (Focus "SearchField")]
+      else Core.with_cmds { ...model; draft = "" } [Emit (Apply ""), Run (Focus SearchField)]
 
   view = ui {
     form { on_submit = Search }

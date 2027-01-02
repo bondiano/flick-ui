@@ -1,0 +1,294 @@
+/// A real OrdersPage and an authorized OrdersTable sharing only public data.
+/// The in-memory host substitutes for the browser's server slot and toolbar.
+module Orders.ScenarioPair exposing (
+  Pair,
+  create,
+  action,
+  advance,
+  close,
+  input,
+  submit,
+  send,
+  resume,
+  check,
+)
+
+import Orders.LivePage as Page
+import Orders.LiveServer as Server
+import Orders.Scenario exposing (Action(..), Loss(..), Step)
+import Orders.ScenarioChannel as Channel
+import Orders.TableView as TableView
+import Orders.Wire as Wire
+import Orders.Table as Table
+import Ref
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Component as Component
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Live as Live
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Recording as Recording
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Test.Simulation as Sim exposing (Packet(..), Fault(..))
+import Ui.Test.Story as Story
+
+type alias Model = { page : Page.Model; rows : List Wire.Row }
+type Msg = Local Page.Msg | Receive Int Table.Props (List Wire.Row)
+type alias Root = Host.MountedRoot Model Msg Page.Cmd
+type alias Link = Sim.Link String String
+type alias Pair = {
+  root : Root
+  access : Live.Access
+  port : Live.Port
+  state : Ref Server.StateOf
+  channel : Channel.Channel
+  link : Ref Link
+  sent : Ref (List Table.Input)
+  acks : Ref (List Int)
+  loss : Loss
+  widget : Recording.Recorder Table.Counts
+  lifecycle : Recording.Recorder Int
+}
+
+input : Scene.Selector
+let input = Scene.Label "Поиск заказов"
+
+submit : Host.MountedRoot model msg cmd ->{State; AssertionFailed} Unit
+let submit root =
+  let events = List.flat_map .events (Host.elements root)
+  match List.filter (fun (event, _) -> event == N.Submit) events with
+  | [(_, binding)] -> expect (Host.dispatch root binding N.SubmitEvent) |> to.equal N.PreventDefault
+  | _ -> Test.mismatch "expected one form submit binding"
+
+update : Model -> Msg -> Core.Next Model Page.Cmd
+let update model msg =
+  let (event, rows) =
+    match msg with
+    | Local event -> (event, model.rows)
+    | Receive revision props public ->
+      let stale = model.page.online && revision <= model.page.revision
+      (Page.Projected revision props, if stale then model.rows else public)
+  let next = Page.program.update model.page event
+  Core.with_cmds { page = Core.next_model next; rows } (Core.next_cmds next)
+
+client : Page.Model -> N.Node Msg
+let client page = N.fragment (N.map_nodes Local [Page.program.view page])
+
+controls : Loss -> Model -> N.Node Msg
+let controls loss model =
+  let ship = fun id -> Local (Page.RequestShip id (loss == WarehouseReply))
+  let table = TableView.view ship model.rows
+  let sync =
+    if model.page.props.unknown then
+      N.button [N.on_click (Local Page.Reconcile)] [N.text "Проверить отгрузку"]
+    else
+      N.empty
+  N.fragment [table, sync]
+
+view : Loss -> Model -> N.Node Msg
+let view loss model = N.fragment [client model.page, controls loss model]
+
+program : Loss -> Core.Program Model Msg (N.Node Msg) Page.Cmd
+let program loss = {
+  name = Page.program.name
+  init = { page = Page.program.init; rows = [] }
+  view = view loss
+  update
+}
+
+publish : Pair -> String ->{State; AssertionFailed} Unit
+let publish pair raw =
+  let page = (Host.model pair.root).page
+  match Channel.candidate pair.channel raw with
+  | Some frame when frame.generation == pair.port.generation
+    && frame.epoch == pair.port.epoch
+    && frame.root == Page.program.name
+    && (not page.online || frame.revision > page.revision) ->
+    Story.send pair.root (Receive frame.revision frame.props frame.rows)
+    let _ = Recording.commit pair.widget frame.props.counts
+    Channel.ack pair.channel frame
+    Ref.update pair.acks (List.append _ [frame.revision])
+  | _ -> ()
+
+release : Pair -> Unit ->{State} Unit
+let release pair () =
+  Ref.update pair.link Sim.disconnect
+  Ref.update pair.state (Server.close pair.access pair.port)
+  Recording.dispose pair.widget
+  Recording.dispose pair.lifecycle
+
+create : Ref Server.StateOf -> String -> Loss ->{Alloc, State; AssertionFailed} Pair
+let create state owner loss =
+  let path = Core.child_path (Core.root_path "OrdersPage") "OrdersTable" (Some "main")
+  let access = { owner; allowed = true; now = 0 }
+  let result = Ref.modify state (Server.attach access path None)
+  match result with
+  | Err _ -> Fail.fail (Test.AssertionFailed "initial mount rejected")
+  | Ok frame ->
+    let spec = program loss
+    let pair = {
+      root = Story.given spec spec.init
+      access
+      port = frame.port
+      state
+      channel = Channel.create ()
+      link = Ref.make (Sim.start 52)
+      sent = Ref.make []
+      acks = Ref.make []
+      loss
+      widget = Recording.create ()
+      lifecycle = Recording.create ()
+    }
+    expect (Host.on_close pair.root (release pair)) |> to.equal true
+    let _ = Recording.commit pair.lifecycle frame.port.generation
+    publish pair (Channel.packet pair.channel true frame)
+    pair
+
+send : Pair -> Fault -> Table.Input ->{State} Bool
+let send pair fault event =
+  let raw = Channel.event pair.channel event
+  let accepted = Ref.modify pair.link (Sim.offer fault (ToServer raw))
+  if accepted then Ref.update pair.sent (List.append _ [event])
+  accepted
+
+/// A delivery to the application can cause independent pushes to other
+/// authorized ports. Keep those frames in the matching recipient's queue.
+route : List Pair -> Pair -> Table.Input ->{State; AssertionFailed} Unit
+let route peers pair event =
+  let access = { ...pair.access; now = Sim.now (Ref.get pair.link) }
+  let result = Ref.modify pair.state (Server.send access pair.port event)
+  match result with
+  | Err _ -> Test.mismatch "authorized event rejected"
+  | Ok frames ->
+    let enqueue = fun frame ->
+      match List.find (_.port == frame.port) peers with
+      | None -> Test.mismatch "projection has no recipient"
+      | Some client ->
+        let loss =
+          client.loss == BrowserReply && frame.props.settled != "" && client.port == pair.port
+        let fault = if loss then Disconnect else After 0
+        let raw = Channel.packet client.channel false frame
+        ignore (Ref.modify client.link (Sim.offer fault (ToClient raw)))
+        if loss then
+          Ref.update client.state (Server.detach access client.port)
+          Recording.visible client.lifecycle false
+          Recording.visible client.widget false
+          Story.send client.root (Local Page.Disconnected)
+    List.each enqueue frames
+
+advance : List Pair -> Pair -> Int ->{State; AssertionFailed} Unit
+let advance peers pair at =
+  let deliver = fun
+    | ToServer raw ->
+      match Channel.consume pair.channel raw with
+      | Some event -> route peers pair event
+      | None -> ()
+    | ToClient frame -> publish pair frame
+  let pump = fun delta ->
+    let (due, next) = Sim.advance delta (Ref.get pair.link)
+    Ref.set pair.link next
+    List.each deliver due
+  pump (at - Sim.now (Ref.get pair.link))
+  pump 0
+
+resume : Pair ->{State; AssertionFailed} Unit
+let resume pair =
+  let access = { ...pair.access; now = Sim.now (Ref.get pair.link) }
+  let result = Ref.modify pair.state (Server.attach access pair.port.path (Some pair.port))
+  match result with
+  | Err _ -> Test.mismatch "resume rejected"
+  | Ok frame ->
+    Ref.update pair.link Sim.connect
+    Recording.visible pair.lifecycle true
+    Recording.visible pair.widget true
+    publish pair (Channel.packet pair.channel true frame)
+
+/// No secret or user-controlled value is formatted into a mismatch.
+check : Pair -> Int -> Bool ->{State; AssertionFailed} Unit
+let check pair step matches =
+  if not matches then
+    let owner = { path = pair.port.path; generation = pair.port.generation }
+    let revision = (Host.model pair.root).page.revision
+    let sequence = Log.length (Host.log pair.root)
+    let pending = Sim.pending (Ref.get pair.link)
+    Test.mismatch (Sim.divergence { step; owner; sequence; revision; pending })
+
+twice : Root -> Scene.Selector ->{State; AssertionFailed} Unit
+let twice root selector =
+  let first = Scene.find root selector
+  match first.events with
+  | [(N.Click, binding)] ->
+    let _ = Scene.click root selector
+    let _ = Host.dispatch root binding N.ClickEvent
+    ()
+  | _ -> Test.mismatch "expected one click binding"
+
+observe : Pair -> Int -> Action ->{State; AssertionFailed} Unit
+let observe pair index action =
+  let page = (Host.model pair.root).page
+  let texts = Host.texts pair.root
+  let counts = page.props.counts
+  match action with
+  | Ready ->
+    check pair index (counts == { total = 1; shipped = 0 } && List.contains "Анна Волкова" texts)
+    check pair index (List.contains "К отправке" texts && not page.props.locked)
+  | Unknown ->
+    check
+      pair
+      index
+      ((page.props.unknown, page.props.locked, Server.writes (Ref.get pair.state))
+        == (true, true, 1))
+    Scene.expect_attr pair.root (Scene.Text "Найти") "disabled" (Some "")
+  | Confirmed ->
+    check pair index (counts == { total = 1; shipped = 1 } && not page.props.locked)
+    check pair index (List.contains "Анна Волкова" texts && List.contains "Отправлен" texts)
+    check pair index (List.contains "Отправлено: 1 из 1" texts && page.pending == "")
+    Scene.expect_attr pair.root input "value" (Some "Илья")
+  | ShipTwice _ | SyncTwice | Edit _ | Enter | Resume -> Test.mismatch "expected an observation"
+
+control : Pair -> Int -> Action ->{State; AssertionFailed} Unit
+let control pair index = fun
+  | Edit text -> ignore (Scene.type_text pair.root input text)
+  | Enter -> submit pair.root
+  | ShipTwice id -> twice pair.root (Scene.Label ("Отправить заказ " ++ id))
+  | SyncTwice -> twice pair.root (Scene.Text "Проверить отгрузку")
+  | Resume -> resume pair
+  | value -> observe pair index value
+
+action : List Pair -> Pair -> (Int, Step) ->{State; AssertionFailed} Unit
+let action peers pair (index, item) =
+  advance peers pair item.at
+  let before = Log.length (Host.log pair.root)
+  control pair index item.action
+  let issued = List.drop before (Log.entries (Host.log pair.root)) |> List.flat_map .commands
+  let dispatch = fun
+    | Component.Emit event ->
+      let delay =
+        match event with
+        | Table.Sync _ -> 20
+        | _ -> 10
+      expect (send pair (After delay) event) |> to.equal true
+    | Component.Run _ -> Test.mismatch "unexpected platform command"
+  List.each dispatch issued
+  match item.action with
+  | Edit _ | Ready | Unknown | Confirmed | Resume -> check pair index (List.is_empty issued)
+  | Enter | ShipTwice _ | SyncTwice -> check pair index (List.length issued == 1)
+
+close : Pair ->{Alloc, State; AssertionFailed} Unit
+let close pair =
+  let log = Host.log pair.root
+  let model = Host.model pair.root
+  let writes = Server.writes (Ref.get pair.state)
+  Host.close pair.root
+  Host.close pair.root
+  expect (Sim.pending (Ref.get pair.link)) |> to.equal 0
+  let before = Recording.calls pair.widget
+  let replayed = Replay.run (program pair.loss) log
+  expect (Option.map .model (List.last replayed)) |> to.equal (Some model)
+  expect (Server.writes (Ref.get pair.state)) |> to.equal writes
+  expect (Recording.calls pair.widget) |> to.equal before
+  expect (Host.stats pair.root).live_nodes |> to.equal 0
+  expect (Host.stats pair.root).live_bindings |> to.equal 0
+  expect (Recording.active pair.widget || Recording.active pair.lifecycle) |> to.equal false

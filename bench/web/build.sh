@@ -8,8 +8,7 @@ export FLICK_NO_CHECKOUT_STD=1
 
 flick install --locked
 (cd "$root" && just build-web bench/web)
-NODE_PATH="$root/packages/ui-web/node_modules${NODE_PATH:+:$NODE_PATH}" \
-  esbuild main.mjs --bundle --format=iife --minify --target=es2022 --legal-comments=inline --outfile=dist/flick.js
+cp dist/public/main.js dist/flick.js
 
 (cd elm && elm make src/Main.elm --optimize --output=../dist/elm-app.js)
 printf '\nElm.Main.init({node:document.getElementById("app").appendChild(document.createElement("div"))});\n' >> dist/elm-app.js

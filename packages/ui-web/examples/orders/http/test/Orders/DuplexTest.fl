@@ -1,0 +1,251 @@
+module Orders.DuplexTest
+
+import Host
+import Http.ClientRequest as Client
+import Http.ServerRequest as Request
+import Http.ServerResponse as Response
+import Orders.Duplex exposing (Duplex)
+import Orders.LiveRoutes as Routes
+import Orders.Wire as Wire
+import Queue
+import Ref
+import Test exposing (expect, to)
+
+hello : String
+let hello =
+  Wire.hello {
+    key = "main"
+    tab = "00000000-0000-0000-0000-000000000001"
+    epoch = ""
+    generation = 0
+    revision = -1
+  }
+
+suite "application-owned duplex" {
+  test "closing the parent during the first committed projection retires the subscription once" {
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let live = Routes.create (fun _ -> Ok "owner")
+    let inbox : Queue.Queue none String = Queue.bounded 1
+    let events = Ref.make []
+    let record = fun value -> Ref.update events (List.append [value] _)
+    let opened = { connections = 1; peers = 1; pending = 0; generations = 1; sources = 1 }
+    let stopped = { connections = 0; peers = 0; pending = 0; generations = 0; sources = 0 }
+    let socket : Duplex = {
+      receive = fun () -> Queue.take inbox
+      send = fun raw ->
+        record (if Option.is_some (Wire.read raw) then "frame" else "unexpected")
+        if live.inspect () == opened then record "active"
+        live.close ()
+        live.close ()
+        true
+      cancel = fun () ->
+        record "cancel"
+        ignore (Queue.end inbox)
+      close = fun () -> record "close"
+    }
+    ignore (Queue.offer hello inbox)
+    live.attach request socket
+    live.close ()
+    expect (live.inspect ()) |> to.equal stopped
+    expect (live.feed ())
+    |> to.equal { version = 0; starts = 1; stops = 1; listeners = 0; fanout = 0 }
+    expect (live.peaks ()) |> to.equal []
+    expect (List.reverse (Ref.get events)) |> to.equal ["frame", "active", "cancel", "close"]
+  }
+
+  test "access is checked before a supplied connection is read" {
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let live = Routes.create (fun _ -> Err (Response.empty Response.defaults))
+    let events = Ref.make []
+    let record = fun value -> Ref.update events (List.append [value] _)
+    let socket : Duplex = {
+      receive = fun () ->
+        record "read"
+        None
+      send = fun _ ->
+        record "send"
+        false
+      cancel = fun () -> record "cancel"
+      close = fun () -> record "close"
+    }
+    live.attach request socket
+    expect (List.reverse (Ref.get events)) |> to.equal ["cancel", "close"]
+    live.close ()
+  }
+}
+
+service Probe =
+  attach : Unit ->{State, Async, Host.Clock} Unit
+
+suite "isolated transports" {
+  test "a second connection sends while a stuck writer waits for watchdog cancellation" {
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let live = Routes.create_with { ...Routes.defaults; idle_ms = 200 } (fun _ -> Ok "viewer")
+    let events = Ref.make []
+    let record = fun value -> Ref.update events (List.append [value] _)
+    let blocked : Queue.Queue none Unit = Queue.bounded 1
+    let started : Queue.Queue none Unit = Queue.bounded 1
+    let inbox : Queue.Queue none String = Queue.bounded 1
+    let slow : Duplex = {
+      receive = fun () -> Queue.take inbox
+      send = fun _ ->
+        record "blocked"
+        ignore (Queue.offer () started)
+        ignore (Queue.take blocked)
+        false
+      cancel = fun () ->
+        record "cancelled"
+        ignore (Queue.end blocked)
+        ignore (Queue.end inbox)
+      close = fun () -> record "disposed"
+    }
+    ignore (Queue.offer hello inbox)
+    let probe = { attach = fun () -> live.attach request slow }
+    provide Probe probe {
+      scope s {
+        let fiber = Fiber.spawn s (fun _ -> ()) (task { Probe.attach () })
+        ignore (Queue.take started)
+        let second = String.replace_all "000000000001" "000000000002" hello
+        let first = Ref.make true
+        let fast : Duplex = {
+          receive = fun () -> if Ref.get_and_set first false then Some second else None
+          send = fun raw ->
+            if Option.is_some (Wire.read raw) then record "independent"
+            true
+          cancel = fun () -> ()
+          close = fun () -> record "finished"
+        }
+        live.attach request fast
+        Fiber.join fiber
+      }
+    }
+    live.close ()
+    expect (List.reverse (Ref.get events))
+    |> to.equal ["blocked", "independent", "finished", "cancelled", "disposed"]
+  }
+
+  test "revocation before first delivery releases the generation and sends no data" {
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let attempts = Ref.make 0
+    let allow = fun _ ->
+      if Ref.increment_and_get attempts <= 2 then Ok "viewer" else Err (Response.empty Response.defaults)
+    let live = Routes.create allow
+    let sent = Ref.make false
+    let first = Ref.make true
+    let socket : Duplex = {
+      receive = fun () -> if Ref.get_and_set first false then Some hello else None
+      send = fun _ -> Ref.set_and_get sent true
+      cancel = fun () -> ()
+      close = fun () -> ()
+    }
+    live.attach request socket
+    expect (Ref.get sent) |> to.equal false
+    expect (live.inspect ()).generations |> to.equal 0
+    expect (Ref.get attempts) |> to.equal 3
+    live.close ()
+  }
+}
+
+suite "transport reservation and release" {
+  test "an interrupted preauthorization cancels and releases the supplied connection" {
+    let entered : Queue.Queue none Unit = Queue.bounded 1
+    let blocked : Queue.Queue none Unit = Queue.bounded 1
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let live = Routes.create (fun _ ->
+      ignore (Queue.offer () entered)
+      ignore (Queue.take blocked)
+      Ok "viewer"
+    )
+    let events = Ref.make []
+    let record = fun value -> Ref.update events (List.append [value] _)
+    let socket : Duplex = {
+      receive = fun () ->
+        record "read"
+        None
+      send = fun _ ->
+        record "send"
+        false
+      cancel = fun () -> record "cancel"
+      close = fun () -> record "close"
+    }
+    let probe = { attach = fun () -> live.attach request socket }
+    provide Probe probe {
+      scope s {
+        let fiber = Fiber.spawn s (fun _ -> ()) (task { Probe.attach () })
+        ignore (Queue.take entered)
+        Fiber.interrupt fiber
+      }
+    }
+    expect (live.inspect ()).connections |> to.equal 0
+    expect (List.reverse (Ref.get events)) |> to.equal ["cancel", "close"]
+    live.close ()
+  }
+
+  test "a blocked quota notice is time limited even without a reader" {
+    let live = Routes.create_with { ...Routes.defaults; connections = 0 } (fun _ -> Ok "viewer")
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let blocked : Queue.Queue none Unit = Queue.bounded 1
+    let events = Ref.make []
+    let record = fun value -> Ref.update events (List.append [value] _)
+    let socket : Duplex = {
+      receive = fun () ->
+        record "read"
+        None
+      send = fun value ->
+        record value
+        ignore (Queue.take blocked)
+        false
+      cancel = fun () ->
+        record "cancel"
+        ignore (Queue.end blocked)
+      close = fun () -> record "close"
+    }
+    let probe = { attach = fun () -> live.attach request socket }
+    let result = provide Probe probe { timeout_option 1500.0 (task { Probe.attach () }) }
+    expect (Option.is_some result) |> to.equal true
+    expect (List.reverse (Ref.get events)) |> to.equal ["limit", "cancel", "close"]
+    live.close ()
+  }
+
+  test "a delayed initial handshake cannot reclaim a newer disconnected generation" {
+    let live = Routes.create (fun _ -> Ok "viewer")
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let started : Queue.Queue none Unit = Queue.bounded 1
+    let old_mail : Queue.Queue none String = Queue.bounded 1
+    let deliveries = Ref.make []
+    let received = fun peer -> Ref.update deliveries (List.append [peer] _)
+    let old : Duplex = {
+      receive = fun () ->
+        ignore (Queue.offer () started)
+        Queue.take old_mail
+      send = fun _ ->
+        received "old"
+        true
+      cancel = fun () -> ()
+      close = fun () -> ()
+    }
+    let first = Ref.make true
+    let fresh = {
+      ...old
+      receive = fun () -> if Ref.get_and_set first false then Some hello else None
+      send = fun _ ->
+        received "new"
+        true
+    }
+    let probe = { attach = fun () -> live.attach request old }
+    provide Probe probe {
+      scope s {
+        let fiber = Fiber.spawn s (fun _ -> ()) (task { Probe.attach () })
+        ignore (Queue.take started)
+        live.attach request fresh
+        ignore (Queue.offer hello old_mail)
+        ignore (Queue.end old_mail)
+        Fiber.join fiber
+      }
+    }
+    expect (Ref.get deliveries) |> to.equal ["new"]
+    expect (live.inspect ()).generations |> to.equal 1
+    expect (live.inspect ()).sources |> to.equal 1
+    live.close ()
+  }
+}

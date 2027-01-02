@@ -3,6 +3,8 @@ module Main exposing (main)
 import Host
 import Platform
 import Ui.Web.Root as Root
+import Ui.ToolbarExample as Toolbar
+import Ui.Web as Web
 import Ui.WebExample exposing (app)
 
 write_root : String -> Int ->{Host.Console; AppError} Unit
@@ -11,7 +13,18 @@ let write_root name count =
   | Ok html -> Platform.stdout_line html
   | Err reason -> Platform.stdout_line reason
 
+type alias Render =
+  Web.Application Toolbar.Model Toolbar.Msg Unit -> String -> Toolbar.Model -> Result String String
+
+write_toolbar : String -> Render ->{Host.Console; AppError} Unit
+let write_toolbar name render =
+  match render Toolbar.app name Toolbar.app.init with
+  | Ok html -> Platform.stdout_line html
+  | Err reason -> Platform.stdout_line reason
+
 main : Unit ->{Host.Console; AppError} Unit
 let main () =
   write_root "A" 5
   write_root "B" 9
+  write_toolbar "wide" Root.render_layout
+  write_toolbar "legacy" Root.render

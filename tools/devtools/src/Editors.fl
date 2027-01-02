@@ -1,0 +1,86 @@
+/// Only public actions can be dispatched. The inspector sees the identity
+/// of each live owner and the event name, never the draft or its context.
+module Editors exposing (
+  app,
+  instances,
+  describe,
+  page_messages,
+  editor_messages,
+  review_messages,
+  page_action,
+  editor_action,
+  review_action,
+)
+
+import Inspector
+import Ui.Core as C
+import Ui.EditorExample as E
+import Ui.Slot exposing (Choice(..))
+import Ui.Tree as T
+import Ui.Web as Web
+
+app : Web.Client E.Snapshot E.Message (T.Work Unit)
+let app = E.app
+
+type PageAction = Reverse | Toggle
+  deriving Schema
+
+type EditorAction = Clear | Submit
+  deriving Schema
+
+type ReviewAction = Details | Confirm
+  deriving Schema
+
+page_messages : Inspector.Messages PageAction
+let page_messages = Inspector.messages PageAction.schema
+
+editor_messages : Inspector.Messages EditorAction
+let editor_messages = Inspector.messages EditorAction.schema
+
+review_messages : Inspector.Messages ReviewAction
+let review_messages = Inspector.messages ReviewAction.schema
+
+page_action : C.InstanceScope -> PageAction -> E.Message
+let page_action owner = fun
+  | Reverse -> T.At owner (Left E.Reverse)
+  | Toggle -> T.At owner (Left E.Toggle)
+
+editor_action : C.InstanceScope -> EditorAction -> E.Message
+let editor_action owner = fun
+  | Clear -> T.At owner (Right (Left (E.Input E.Clear)))
+  | Submit -> T.At owner (Right (Left E.Submit))
+
+review_action : C.InstanceScope -> ReviewAction -> E.Message
+let review_action owner = fun
+  | Details -> T.At owner (Right (Right E.Details))
+  | Confirm -> T.At owner (Right (Right E.Confirm))
+
+type alias Target = { path : String; component : String; owner : C.InstanceScope }
+
+target : C.InstanceScope -> Target
+let target owner =
+  let component =
+    match List.reverse owner.path with
+    | [segment, ..._] -> segment.component
+    | [] -> ""
+  { path = C.format_path owner.path; component; owner }
+
+instances : E.Snapshot -> List Target
+let instances snapshot = List.map target (T.owners snapshot)
+
+event : Choice E.Msg (Choice E.Edit E.Decision) -> String
+let event = fun
+  | Left E.Reverse -> "Reverse"
+  | Left E.Toggle -> "Toggle"
+  | Left (E.Submitted _) -> "Submitted"
+  | Left (E.Confirmed _) -> "Confirmed"
+  | Right (Left (E.Input (E.Change _))) -> "Change"
+  | Right (Left (E.Input E.Clear)) -> "Clear"
+  | Right (Left E.Submit) -> "Submit"
+  | Right (Right E.Details) -> "Details"
+  | Right (Right E.Confirm) -> "Confirm"
+
+describe : E.Message -> { path : String; tag : String }
+let describe = fun
+  | T.At owner msg -> { path = C.format_path owner.path; tag = event msg }
+  | T.Failure owner _ -> { path = C.format_path owner.path; tag = "Failure" }

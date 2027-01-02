@@ -6,6 +6,12 @@ name, initial Model, pure update and pure view. [Ui.Node](src/Ui/Node.fl)
 provides the portable elements and maps event snapshots to messages.
 The examples use ordinary Flick records, sum types and functions.
 
+Start with [four small applications](small-apps.md) ([Русский](small-apps.ru.md)).
+`Ui.sandbox` adapts a Model-only update to a program with no commands.
+`N.action` builds an ordinary button and `N.text_input` binds a controlled
+value. Use `Ui.decorate` for additional attributes and events and `N.map` to
+embed a stateless view without a fragment.
+
 ## Choose a root
 
 - [Host.mount](src/Ui/Host.fl) builds one program. A direct root records the
@@ -15,6 +21,10 @@ The examples use ordinary Flick records, sum types and functions.
 - [Component.mount_family](src/Ui/Component.fl) gives a parent and its immediate
   children distinct Model, message and command types. Only `Emit` reaches the
   parent. `Run` remains owned by the child.
+- [Slot.app](slots.md) ([Русский](slots.ru.md)) combines keyed children with
+  different Models, events, outputs and commands. Each factory declares its
+  required [Context.Read](src/Ui/Context.fl) service. The parent supplies its
+  current projection when building the children.
 - [Tree.mount and Tree.managed](src/Ui/Tree.fl) support recursive composition.
   A typed props value selects the component specification. Use application sum
   types for different Models and messages. Each instance sees only its own
@@ -29,6 +39,73 @@ until the key changes. The fallback should be passive. Report an application
 command error with `Host.reject root run.id reason (Tree.Failure owner reason)`.
 An exception in a driver's acquisition code is a host failure and ends the
 attachment.
+
+## Local targets
+
+[Ui.Local](src/Ui/Local.fl) describes an owner-specific target, a pure focus
+or scroll request, the required adapter capabilities and a finite result.
+The [DOM host](../ui-web/local.md) resolves these values against committed
+slots and validates the lifetime again on delayed use. The symbolic request
+contains no host handle.
+
+## Typed host widgets
+
+[Ui.Widget](src/Ui/Widget.fl) describes a public widget in a pure view.
+The [Orders progress declaration](../ui-web/src/Ui/OrdersProgress.fl) owns
+its identity constructor, its stable name and version, schemas for the
+two counts and the `Inspect | Dismiss` outputs, and its status role.
+Its typed wrapper derives the accessible name from the same public counts.
+
+```flick
+import Ui.OrdersProgress as Progress
+
+let summary counts =
+  Progress.view Progress.Web Progress.optional {
+    key = "progress"
+    props = counts
+    on_output = None
+  }
+```
+
+For an interactive view use `on_output = Some Received` where `Received`
+accepts a `Progress.Output`. The output binding decodes a copied JSON value
+through its schema before creating the message. An invalid event is ignored.
+The payload sent to the adapter contains only the declared props. Assign
+a separate closed record type to public data, even when the owner has a
+larger private Model.
+
+The required `Progress.web` mapping carries the target, widget identity,
+props and output types. The host application supplies this witness when
+building a view and installs the matching local adapter at attachment.
+The [negative fixtures](fixtures/WidgetErrors.fl) check missing or mismatched
+witnesses, private fields and incorrect outputs at their source spans with
+`just contracts`. The [web build](../ui-web/widgets.md#check-the-application-registry-before-staging)
+checks the actual adapter registry against required mapping references in
+the checked IR. The browser verifies the registration again at attachment.
+Use `Progress.optional` to allow a text fallback when that adapter is absent,
+or `Progress.fallback "progress" counts` to omit the outlet entirely.
+
+The semantic tree includes a keyed status, visible text and an empty keyed
+outlet with `aria-label`, `data-widget`, `data-widget-version` and
+`data-widget-key`. Scene and an inspector can select that outlet without
+mounting a platform object. [The Orders tests](../ui-web/examples/orders/test/Orders/WidgetTest.fl)
+exercise SSR, selection, stale dispatch after reinsertion and pure replay.
+
+Each root owns the resources of its committed outlets. A retained instance
+keeps its resource across moves. Replacement revokes the old emitter, then
+cleans up before the next mount. A declarative host may recycle the native
+view while keeping the logical owner. Detach the old callbacks, bind the
+replacement view to the current props and forward events only from the
+current view and generation. Hide or suspend work independently of disposal.
+Keep platform references, closures and renderer-specific programs in the
+adapter. Only the local application can choose an implementation.
+
+## Screen lifetimes
+
+[Screen signals and resource ownership](lifetimes.md) describes the ordering
+of mount, foreground, connectivity, resume and cleanup. Use `Ui.Lifecycle.step`
+for pure transitions. A managed root routes callbacks through `Ui.Host.signal`
+with the current `Ui.Effects` ticket. Local visibility cannot grant remote access.
 
 ## Server lifetimes
 
@@ -66,10 +143,19 @@ service. If its outcome is uncertain, consult the operation receipt before
 retrying. Never infer rollback from a disconnect. A stale completion cannot
 enter a replacement lifetime.
 
+After expiry, `Live.listeners spec source registry` lists the retained ports
+subscribed to that source, including detached listeners during their grace
+period. Reading the list runs no handlers. Keep the ports private. The
+[Orders observer](../ui-web/trace.md) records the count for the authorized
+generation and exposes aggregate counts only to the local host.
+
 `Live.replay` reconstructs policy-filtered starts and the projection from
-the initial snapshot, private input batches and completion IDs. The retained
-log grows with the lifetime, so applications should bound lifetime and input
-volume. See the [fake clock and two-peer tests](test/Ui/LiveTest.fl).
+the initial snapshot, private input batches and completion IDs. The default
+`Live.empty` keeps the complete recording for the lifetime. Choose
+[`Live.bounded`](retention.md) for a checkpoint and a diagnostic suffix with
+entry and byte limits. Read absolute revisions with `Live.window` and
+`Live.replay_at`. Complete replay reports any lost prefix.
+See the [fake clock and two-peer tests](test/Ui/LiveTest.fl).
 
 ### Server subscriptions
 
@@ -107,9 +193,16 @@ For a recursive tree, `Tree.managed app declare perform` supplies the scopes
 and subscriptions. The top-level `declare` function returns a name and a
 policy for each constructor. Keep effect rows on the actual command functions.
 The driver receives `Start run` once the pure scheduler admits work.
-The in-memory host uses synchronous `State` callbacks. An asynchronous adapter
-owns its workers and must complete their cleanup before returning from `Join`.
-The [test-clock driver](../ui-test/src/Ui/Test/Play.fl) demonstrates cancellation.
+The in-memory host uses synchronous `State` callbacks. The callback must
+finish cleaning up anything it owns before returning from `Join`. The
+[test-clock driver](../ui-test/src/Ui/Test/Play.fl) demonstrates cancellation.
+
+An [asynchronous host](../ui-web/README.md#managed-flick-programs) can put
+the committed plans into an outbox and own the workers and providers in a
+separate supervisor. The synchronous callback then owns only a ticket.
+The supervisor must finish the actual join before acquiring a replacement
+or releasing the provider. A timeout fences the owner and leaves access to
+that provider quarantined until the worker acknowledges cleanup.
 
 | [Policy](src/Ui/Command.fl) | Reentry for one command name and one instance generation |
 | --- | --- |

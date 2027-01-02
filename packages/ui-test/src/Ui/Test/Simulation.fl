@@ -1,0 +1,105 @@
+/// A test link with explicit delivery in both directions. Packets have no
+/// callbacks. Replaying a schedule cannot invoke the network or a service.
+module Ui.Test.Simulation exposing (
+  Packet(..),
+  Fault(..),
+  Link,
+  start,
+  offer,
+  advance,
+  connect,
+  disconnect,
+  pending,
+  now,
+  Cursor,
+  divergence,
+)
+
+import Test exposing (AssertionFailed)
+import Ui.Core as Core
+
+type Packet request reply = ToServer request | ToClient reply
+  deriving Eq, Show
+
+/// Two copies retain the same event identity. Use different deadlines for
+/// reordering. Disconnect also drops traffic already in flight on this lease.
+type Fault = After Int | Duplicate Int Int | Drop | Disconnect | Jitter Int
+  deriving Eq, Show
+
+type alias Envelope a b = { due : Int; packet : Packet a b }
+type alias Network a b = {
+  at : Int
+  seed : Int
+  online : Bool
+  queue : List (Envelope a b)
+}
+opaque type Link a b = Link (Network a b)
+
+start : Int -> Link a b
+let start seed = Link { at = 0; seed = Int.abs (seed % 65521); online = true; queue = [] }
+
+connect : Link a b -> Link a b
+let connect (Link state) = Link { ...state; online = true }
+
+disconnect : Link a b -> Link a b
+let disconnect (Link state) = Link { ...state; online = false; queue = [] }
+
+now : Link a b -> Int
+let now (Link state) = state.at
+
+pending : Link a b -> Int
+let pending (Link state) = List.length state.queue
+
+queue : Packet a b -> Int -> Network a b -> Network a b
+let queue packet delay state =
+  let item = { packet; due = state.at + Int.max 0 delay }
+  { ...state; queue = List.append state.queue [item] }
+
+/// Return whether the sender handed a packet to the link. A dropped or lost
+/// write is distinguishable from a pre-send failure on a disconnected link.
+offer : Fault -> Packet a b -> Link a b -> (Bool, Link a b)
+let offer fault packet (Link state) =
+  if not state.online then
+    (false, Link state)
+  else
+    let next =
+      match fault with
+      | After delay -> queue packet delay state
+      | Duplicate first second -> state |> queue packet first |> queue packet second
+      | Disconnect ->
+        let Link closed = disconnect (Link state)
+        closed
+      | Drop -> state
+      | Jitter bound ->
+        // Small integer arithmetic is exact on every supported backend.
+        let seed = (state.seed * 25173 + 13849) % 65521
+        queue packet (seed % (Int.max 1 bound)) { ...state; seed }
+    (true, Link next)
+
+/// Due packets are ordered by deadline then insertion order, including ties.
+/// The test explicitly accepts, refuses or acknowledges each one.
+advance : Int -> Link a b ->{; AssertionFailed} (List (Packet a b), Link a b)
+let advance delta (Link state) =
+  if delta < 0 then
+    Fail.fail (Test.AssertionFailed "the simulation clock cannot go backwards")
+  else
+    let at = state.at + delta
+    let (due, queue) = List.partition (_.due <= at) state.queue
+    (List.map .packet (List.sort_with .due due), Link { ...state; at; queue })
+
+type alias Cursor = {
+  step : Int
+  owner : Core.InstanceScope
+  sequence : Int
+  revision : Int
+  pending : Int
+}
+
+/// Only static component names and numeric coordinates enter diagnostics.
+/// Never stringify a key, message, receipt, effect or expected value.
+divergence : Cursor -> String
+let divergence point =
+  let path = List.take 6 point.owner.path |> List.map (String.take_left 24 _.component)
+  let prefix = "step=\{point.step} path=" ++ String.join "/" path
+  let owner = " generation=\{point.owner.generation} sequence=\{point.sequence}"
+  prefix ++ owner ++ " revision=\{point.revision} pending=\{point.pending}"

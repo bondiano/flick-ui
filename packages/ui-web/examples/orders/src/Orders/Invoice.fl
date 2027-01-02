@@ -1,0 +1,81 @@
+/// The browser opens the picker in a trusted activation handler. Folding
+/// these messages only changes presentation state and never issues a command.
+module Orders.Invoice exposing (Model, Msg(..), program, app, finished)
+
+import Ui.Core as Core
+import Ui.Local as Local
+import Ui.Node as N
+import Ui.Web as Web
+import Ui.Web.Local as Browser
+
+type InvoiceOwner = InvoiceOwner
+
+profile : Local.Profile InvoiceOwner
+let profile = Browser.profile InvoiceOwner
+
+type alias Model = { busy : Bool; request : Int; status : String }
+
+type Msg = Begin | Completed Int Local.Outcome
+  deriving Eq, Show
+
+/// Copy only the allowlisted result. Neither a file handle nor an exception
+/// or local path belongs in a snapshot or a message log.
+finished : Int -> String -> Msg
+let finished request result = Completed request (Browser.outcome result)
+
+status : Local.Outcome -> String
+let status = fun
+  | Local.Applied -> "applied"
+  | Local.Absent -> "absent"
+  | Local.Hidden -> "hidden"
+  | Local.Replaced -> "replaced"
+  | Local.Unsupported -> "unsupported"
+  | Local.Cancelled -> "cancelled"
+  | Local.Denied -> "denied"
+  | Local.Failed -> "failed"
+
+update : Model -> Msg -> Core.Next Model Unit
+let update model = fun
+  | Begin ->
+    if model.busy then
+      Core.stay model
+    else
+      Core.stay { busy = true; request = model.request + 1; status = "busy" }
+  | Completed request result ->
+    if model.busy && model.request == request then
+      Core.stay { ...model; busy = false; status = status result }
+    else
+      Core.stay model
+
+notice : String -> String
+let notice = fun
+  | "idle" -> ""
+  | "busy" -> "Выберите, куда сохранить файл."
+  | "applied" -> "Счёт сохранён."
+  | "cancelled" -> "Сохранение отменено. Можно повторить."
+  | "denied" -> "Нет доступа к файлу. Повторите и выберите другое место."
+  | "unsupported" -> "Выбор файла недоступен. Попробуйте другой браузер."
+  | _ -> "Не удалось сохранить счёт. Попробуйте ещё раз."
+
+view : Model -> N.Node Msg
+let view model =
+  let attrs = Browser.attrs profile (Local.target profile "Invoice" "1042")
+  let disabled = if model.busy then [{ name = "disabled"; value = "" }] else []
+  let button = [{ name = "type"; value = "button" }] ++ attrs ++ disabled
+  let label = N.text "Сохранить пример счёта №1042"
+  let result = N.text (notice model.status)
+  N.stack [
+    N.element N.Button button [] [label],
+    N.element (N.Html "span") [{ name = "role"; value = "status" }] [] [result],
+  ]
+
+program : Core.Program Model Msg (N.Node Msg) Unit
+let program = {
+  name = "OrdersInvoice"
+  init = { busy = false; request = 0; status = "idle" }
+  update
+  view
+}
+
+app : Web.Client Model Msg Unit
+let app = Web.client program

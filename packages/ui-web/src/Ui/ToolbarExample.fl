@@ -1,0 +1,66 @@
+/// Orders geometry and input identity fixture shared by Go SSR and the browser.
+module Ui.ToolbarExample exposing (Model, Msg(..), app, form)
+
+import Ui.Core as Core
+import Ui.Layout as L
+import Ui.Node as N
+import Ui.OrdersProgress as Progress
+import Ui.Web as Web
+
+type alias Model = { draft : String; gap : Int; flipped : Bool; total : Int }
+  deriving Schema
+
+type Msg = DraftChanged String | Search | Reset | Reorder | Spacing Int
+
+update : Model -> Msg -> Core.Next Model Unit
+let update model = fun
+  | DraftChanged draft -> Core.stay { ...model; draft }
+  | Search -> Core.stay { ...model; total = 1 }
+  | Reset -> Core.stay { ...model; draft = ""; total = 0 }
+  | Reorder -> Core.stay { ...model; flipped = not model.flipped }
+  | Spacing gap -> Core.stay { ...model; gap }
+
+action : String -> String -> List (N.EventBinding Msg) -> String -> N.Node Msg
+let action key ty events title =
+  let attrs = [{ name = "type"; value = ty }, L.width (L.Fixed 96), L.height 28]
+  N.keyed key (N.element N.Button attrs events [N.text title])
+
+form : Model -> N.Node Msg
+let form model =
+  let field =
+    N.keyed
+      "query"
+      (N.element
+        N.Input
+        [
+          { name = "aria-label"; value = "Поиск заказов по номеру или имени клиента" },
+          { name = "value"; value = model.draft },
+          L.width (L.Fixed 160),
+          L.height 32,
+        ]
+        [N.on_input DraftChanged]
+        [])
+  let search = action "search" "submit" [] "Найти"
+  let reset = action "reset" "button" [N.on_click Reset] "Сбросить"
+  let controls = if model.flipped then [search, reset, field] else [field, search, reset]
+  let hints = [L.gap model.gap, L.padding 4, L.align L.Center, L.wrap]
+  N.element (N.Html "form") [] [N.on_submit Search] [L.row hints controls]
+
+view : Model -> N.Node Msg
+let view model =
+  let counts = { shipped = 0; total = model.total }
+  let progress = { key = "progress"; props = counts; on_output = None }
+  L.stack [L.gap 12, L.padding 8] [
+    form model,
+    Progress.view Progress.Web Progress.optional progress,
+    N.stack [N.text "Поиск заказов по номеру или имени клиента"],
+  ]
+
+app : Web.Application Model Msg Unit
+let app =
+  Web.application Model.schema {
+    name = "Toolbar"
+    init = { draft = "Анна"; gap = 8; flipped = false; total = 0 }
+    view
+    update
+  }

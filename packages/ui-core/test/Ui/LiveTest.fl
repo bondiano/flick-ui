@@ -148,6 +148,8 @@ suite "live subscriptions" {
     let (_, two) = Live.mount listening b path one
     let (_, left) = Live.send listening a (first, [Search "Anna"]) two
     let (_, right) = Live.send listening b (second, [GoTo 2]) left
+    expect (Live.listeners listening feed right) |> to.equal [first]
+    expect (Live.listeners listening (Life.source "other") right) |> to.equal []
     let (silent, still) = Live.notify listening 1 (Life.source "other") right
     expect silent |> to.equal []
     let (updates, changed) = Live.notify listening 2 (Life.source "orders.invalidated") still
@@ -172,6 +174,7 @@ suite "live subscriptions" {
   test "detached listeners can finish work until expiry, closed generations cannot" {
     let (_, registry) = Live.mount listening a path empty
     let paused = Live.detach a first registry
+    expect (Live.listeners listening feed paused) |> to.equal [first]
     let (updates, changed) = Live.notify listening 1 feed paused
     expect (List.map (.commit.attached) updates) |> to.equal [false]
     expect (List.map (started _.commit) updates) |> to.equal [[Load ""]]
@@ -185,6 +188,7 @@ suite "live subscriptions" {
     let (late, swept) = Live.notify listening 10 feed ready
     expect late |> to.equal []
     expect (Live.ports swept) |> to.equal []
+    expect (Live.listeners listening feed swept) |> to.equal []
     let (fresh, replacement) = Live.mount listening { ...a; now = 11 } path swept
     expect (Result.map .port fresh) |> to.equal (Ok second)
     expect (Result.map started fresh) |> to.equal (Ok [Load ""])
@@ -327,5 +331,141 @@ suite "live peer" {
     expect (Host.dispatch root (Host.BindingId 0) N.ClickEvent) |> to.equal N.AllowDefault
     expect (Host.emit_source root 0 ()) |> to.equal false
     expect (Live.ports (Ref.get registry)) |> to.equal []
+  }
+}
+
+limits : Live.Limits Model Msg Job
+let limits = {
+  entries = 2
+  bytes = 1024
+  checkpoint_bytes = 4096
+  model_size = fun _ -> 100
+  message_size = fun _ -> 10
+  command_size = fun _ -> 20
+}
+
+history_run : Int -> Job -> Cmd.Run Job
+let history_run id value =
+  let owner = { path; generation = 1 }
+  let (name, policy) = spec.policy value
+  { id; request = { owner; name; policy; value } }
+
+history_case : Registry -> Registry
+let history_case registry =
+  let (_, one) = Live.mount spec a path registry
+  let (_, queued) = Live.send spec a (first, [GoTo 1, GoTo 2]) one
+  let (_, replaced) = Live.send spec a (first, [Search "Anna"]) queued
+  let (_, promoted) = Live.resolve spec a (first, 1, Loaded "ok") replaced
+  promoted
+
+inspect : Int -> Registry -> Result Live.Error (Live.Inspection Public Msg Job)
+let inspect revision = Live.replay_at spec a (first, 1, revision)
+
+suite "live history" {
+  test "a checkpoint carries active Latest, waiting FIFO, next run and exact port into replay" {
+    let registry = history_case (Live.bounded settings limits)
+    let checkpoint = inspect 2 registry
+    expect (Result.map .active checkpoint) |> to.equal (Ok [
+      history_run 0 (Load ""), history_run 1 (Audit 1),
+    ])
+    expect (Result.map .waiting checkpoint) |> to.equal (Ok [(history_run 3 (Audit 2)).request])
+    expect (Result.map .events checkpoint) |> to.equal (Ok [])
+    expect (Result.map .projection checkpoint) |> to.equal (Ok { visible = ["Anna 2"]; total = 3; notice = "" })
+    let last = inspect 4 registry
+    expect (Result.map .deliveries last) |> to.equal (Ok [
+      { port = first; revision = 3; receipt = None; messages = [Apply "Anna"] },
+      { port = first; revision = 4; receipt = Some 1; messages = [Loaded "ok"] },
+    ])
+    expect (Result.map .events last) |> to.equal (Ok [
+      Cmd.Ended 0 Cmd.Interrupted, Cmd.Started (history_run 2 (Load "Anna")),
+      Cmd.Ended 1 Cmd.Completed, Cmd.Started (history_run 3 (Audit 2)),
+    ])
+    expect (Result.map .waiting last) |> to.equal (Ok [])
+    expect (Result.map .projection last) |> to.equal (Ok { visible = ["Anna 1"]; total = 2; notice = "ok" })
+    let full = Live.replay spec a first (history_case empty)
+    expect (Result.map .messages full) |> to.equal (Ok [Mounted, Page 1, Page 2, Apply "Anna", Loaded "ok"])
+    expect (Result.map (List.map .id _.starts) full) |> to.equal (Ok [0, 1, 2, 3])
+    expect (Result.map .projection full) |> to.equal (Result.map .projection last)
+    expect (outcome (Live.resolve spec a (first, 0, Loaded "late") registry)) |> to.equal (Err Live.Late)
+    expect (Result.map .revision (outcome (Live.snapshot spec a first registry))) |> to.equal (Ok 4)
+  }
+
+  test "absolute cursors reject older schemas, gaps, future revisions, and expired generations" {
+    let registry = history_case (Live.bounded settings limits)
+    expect (Live.replay spec a first registry) |> to.equal (Err (Live.Evicted 2))
+    expect (inspect 1 registry) |> to.equal (Err (Live.Evicted 2))
+    expect (inspect 5 registry) |> to.equal (Err (Live.Future 4))
+    expect (Live.replay_at spec a (first, 0, 3) registry) |> to.equal (Err (Live.Incompatible 1))
+    expect (Live.window b first registry) |> to.equal (Err Live.Forbidden)
+    expect (Live.replay_at spec denied (first, 0, 0) registry) |> to.equal (Err Live.Forbidden)
+    let paused = Live.detach a first registry
+    let (_, moved) = Live.push spec a (first, [Loaded "new"]) paused
+    expect (inspect 2 moved) |> to.equal (Err (Live.Evicted 3))
+    expect (Live.window { ...a; now = 10 } first moved) |> to.equal (Err Live.Stale)
+    let (_, fresh) = Live.mount spec a path (Live.expire 10 moved)
+    expect (inspect 4 fresh) |> to.equal (Err Live.Stale)
+    expect (Result.map .latest (Live.window a second fresh)) |> to.equal (Ok 1)
+  }
+
+  test "byte budget never splits a commit and charges a single oversized entry" {
+    let policy = { ...limits; bytes = 35; entries = 10 }
+    let (_, one) = Live.mount spec a path (Live.bounded settings policy)
+    let (_, large) = Live.send spec a (first, [GoTo 1, GoTo 2]) one
+    let size = Live.window a first large
+    expect (Result.map .earliest size) |> to.equal (Ok 2)
+    expect (Result.map .bytes size) |> to.equal (Ok 0)
+    expect (Result.map .oversized size) |> to.equal (Ok 1)
+    expect (Result.map .last_oversized_bytes size) |> to.equal (Ok 52)
+    let (_, next) = Live.send spec a (first, [Search "Anna"]) large
+    let (_, last) = Live.resolve spec a (first, 1, Loaded "ack") next
+    expect (Result.map .bytes (Live.window a first last)) |> to.equal (Ok 34)
+    expect (Result.map .earliest (Live.window a first last)) |> to.equal (Ok 3)
+    expect (Result.map .events (inspect 4 last)) |> to.equal (Ok [
+      Cmd.Ended 1 Cmd.Completed, Cmd.Started (history_run 3 (Audit 2)),
+    ])
+  }
+
+  test "aggregate byte overflow stops recording without wrapping a positive budget" {
+    let policy = { ...limits; bytes = 1500000000; message_size = fun _ -> 1100000000 }
+    let (_, one) = Live.mount spec a path (Live.bounded settings policy)
+    let (result, next) = Live.send spec a (first, [GoTo 1]) one
+    expect (Result.is_ok result) |> to.equal true
+    expect (Result.map .stopped (Live.window a first next)) |> to.equal (Ok true)
+    expect (inspect 2 next) |> to.equal (Err Live.RecordingStopped)
+  }
+
+  test "checkpoint failure stops diagnostics and releases the prefix without rejecting the application" {
+    let policy = { ...limits; checkpoint_bytes = 132 }
+    let registry = history_case (Live.bounded settings policy)
+    expect (Live.replay spec a first registry) |> to.equal (Err Live.RecordingStopped)
+    expect (inspect 4 registry) |> to.equal (Err Live.RecordingStopped)
+    expect (Result.map .entries (Live.window a first registry)) |> to.equal (Ok 0)
+    let (result, updated) = Live.resolve spec a (first, 3, Loaded "continued") registry
+    expect (Result.map (.projection.notice) result) |> to.equal (Ok "continued")
+    expect (Result.map .latest (Live.window a first updated)) |> to.equal (Ok 5)
+    let failed = { ...limits; model_size = fun _ -> -1 }
+    let (_, no_history) = Live.mount spec a path (Live.bounded settings failed)
+    expect (Result.map .stopped (Live.window a first no_history)) |> to.equal (Ok true)
+  }
+
+  test "long session stays within both limits and close removes all listeners and history" {
+    let policy = { ...limits; entries = 8; bytes = 170 }
+    let (_, one) = Live.mount listening a path (Live.bounded settings policy)
+    let tick = fun registry _ ->
+      let (_, next) = Live.notify listening 1 feed registry
+      next
+    let last = List.fold_left tick one (List.repeat 1024 ())
+    let stats = Live.window a first last
+    expect (Result.map .latest stats) |> to.equal (Ok 1025)
+    expect (Result.map .earliest stats) |> to.equal (Ok 1020)
+    expect (Result.map .entries stats) |> to.equal (Ok 5)
+    expect (Result.map .bytes stats) |> to.equal (Ok 170)
+    expect (Result.map .checkpoint_bytes stats) |> to.equal (Ok 188)
+    let cursor = Live.replay_at listening a (first, 1, 1025) last
+    expect (Result.map (List.map .id _.active) cursor) |> to.equal (Ok [1024])
+    expect (Live.listeners listening feed last) |> to.equal [first]
+    let closed = Live.close a first last
+    expect (Live.listeners listening feed closed) |> to.equal []
+    expect (Live.window a first closed) |> to.equal (Err Live.Stale)
   }
 }

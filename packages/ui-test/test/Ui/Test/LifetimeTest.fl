@@ -1,0 +1,229 @@
+module Ui.Test.LifetimeTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui.Core as C
+import Ui.Effects as Fx exposing (Change(..))
+import Ui.Host as H
+import Ui.Life as Life
+import Ui.Lifecycle as L exposing (Signal(..))
+import Ui.Live as Live
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Replay as Replay
+import Ui.Test.Simulation as Sim
+
+type Msg = Sample Signal | Edit String | Filter String | Move | Replace
+  deriving Eq, Show
+
+type alias Model = {
+  screen : L.Screen
+  draft : String
+  query : String
+  moved : Bool
+  generation : Int
+}
+
+owner : C.InstanceScope
+let owner = { path = C.root_path "Inbox"; generation = -1 }
+
+row : Model -> C.InstanceScope
+let row model = {
+  path = C.child_path owner.path "Row" (Some "a")
+  generation = model.generation
+}
+
+target : L.Target Model Msg
+let target = { read = .screen; wrap = Sample }
+
+update : Model -> Msg -> C.Next Model String
+let update model = fun
+  | Sample signal ->
+    let next = L.step model.screen signal
+    let work = Life.events next.events [Life.mounted "load", Life.resumed "refresh"]
+    C.with_cmds { ...model; screen = next.state } work
+  | Edit draft -> C.stay { ...model; draft }
+  | Filter query -> C.stay { ...model; query }
+  | Move -> C.stay { ...model; moved = true }
+  | Replace -> C.stay { ...model; generation = model.generation + 1; screen = L.initial }
+
+program : C.Program Model Msg (N.Node Msg) String
+let program = {
+  name = "Inbox"
+  init = { screen = L.initial; draft = ""; query = "a"; moved = false; generation = 1 }
+  update
+  view = fun model ->
+    let a = N.Boundary (row model) [N.text model.draft]
+    let b = N.keyed "b" (N.row [N.text "b"])
+    N.row (if model.moved then [b, a] else [a, b])
+}
+
+driver : (Change String ->{State} Unit) -> Fx.Driver Model String
+let driver perform = {
+  root = owner
+  describe = fun value -> { owner; name = "read"; policy = C.Latest; value }
+  subscriptions = fun model -> Fx.screen owner model.screen ["feed/" ++ model.query]
+  perform
+}
+
+watcher : Fx.Source
+let watcher = { id = 0; key = Fx.lifecycle owner }
+
+label : Change String -> String
+let label = fun
+  | Listen item -> "+" ++ item.key.name ++ show item.id
+  | Unlisten item -> "-" ++ item.key.name ++ show item.id
+  | Start run -> run.request.value ++ show run.id
+  | Interrupt id -> "cancel" ++ show id
+  | Join id -> "join" ++ show id
+  | Report _ reason -> reason
+
+// Single-program roots log at the root path. This fixture instead routes
+// the row signal to the child path that owns the subscription.
+rows : H.Runtime Model Msg String
+let rows = {
+  view = program.view
+  release = identity
+  deliver = fun model msg ->
+    let path =
+      match msg with
+      | Sample _ -> (row model).path
+      | Move | Edit _ | Filter _ | Replace -> owner.path
+    let next = update model msg
+    let entry = { path; source = Log.FromHandler; msg; commands = C.next_cmds next }
+    (C.next_model next, [entry])
+}
+
+suite "host lifetimes" {
+  test "a failed attachment cannot acquire the lifecycle observer" {
+    let calls = Ref.make []
+    let attach = fun root ->
+      let _ = H.manage root (driver (fun change -> Ref.update calls (List.append _ [label change])))
+      Err "attach"
+    expect (Result.map (fun _ -> ()) (H.try_mount program attach)) |> to.equal (Err "attach")
+    expect (Ref.get calls) |> to.equal []
+  }
+
+  test "virtual time records starts, suspension, replacement, replay and release without a final message" {
+    let clock = Ref.make 0
+    let trace = Ref.make []
+    let mark = fun event ->
+      let at = Ref.get clock
+      Ref.update trace (List.append _ [(at, event)])
+    let root = H.mount program
+    let sample = H.signal root watcher target
+    let perform = fun change ->
+      mark (label change)
+      if change == Listen watcher then ignore (sample (Commit true true))
+    let _ = H.on_close root (fun _ -> mark "release")
+    expect (H.manage root (driver perform)) |> to.equal true
+    expect (sample (Commit true true)) |> to.equal false
+    let send = H.send root Log.FromHandler
+    let _ = send (Edit "keep")
+    let _ = send Move
+    Ref.set clock 1
+    let _ = send (Filter "b")
+    expect (H.emit_source root 1 (Edit "stale")) |> to.equal false
+    Ref.set clock 2
+    let _ = sample (Visibility false)
+    expect (H.model root).draft |> to.equal "keep"
+    expect (Fx.sources (H.activity root)) |> to.equal [watcher]
+    Ref.set clock 3
+    let _ = sample (Visibility true)
+    expect (sample (Page true)) |> to.equal false
+    expect (sample (Visibility true)) |> to.equal false
+    let session = Replay.record root
+    let frames = Replay.managed program (fun _ -> ("read", C.Latest)) session
+    expect (List.flat_map .commands frames) |> to.equal ["load", "refresh"]
+    expect (Option.map .model (List.last frames)) |> to.equal (Some (H.model root))
+    Ref.set clock 4
+    H.close root
+    H.close root
+    expect (sample (Visibility false)) |> to.equal false
+    expect (Ref.get trace) |> to.equal [
+      (0, "+ui.lifecycle0"), (0, "+feed/a1"), (0, "load0"),
+      (1, "-feed/a1"), (1, "+feed/b2"), (2, "-feed/b2"),
+      (3, "+feed/b3"), (3, "cancel0"), (3, "join0"), (3, "refresh1"),
+      (4, "-ui.lifecycle0"), (4, "-feed/b3"), (4, "cancel1"), (4, "join1"), (4, "release"),
+    ]
+  }
+
+  test "rotation reattaches the page to a retained model while restart creates a fresh root" {
+    let root = H.mount program
+    let spec = driver (fun _ -> ())
+    let _ = H.manage root spec
+    let sample = H.signal root watcher target
+    let _ = sample (Commit true true)
+    let _ = H.send root Log.FromHandler (Edit "unsaved")
+    let _ = sample (Page false)
+    expect (sample (Commit true true)) |> to.equal false
+    expect (sample (Page true)) |> to.equal true
+    expect (sample (Visibility true)) |> to.equal false
+    expect (H.model root).draft |> to.equal "unsaved"
+    expect (List.flat_map .commands (Log.entries (H.log root))) |> to.equal ["load", "refresh"]
+    H.close root
+    let fresh = H.mount program
+    let _ = H.manage fresh spec
+    expect (sample (Page false)) |> to.equal false
+    expect (H.signal fresh watcher target (Commit true true)) |> to.equal true
+    expect (H.model fresh).draft |> to.equal ""
+    expect (List.flat_map .commands (Log.entries (H.log fresh))) |> to.equal ["load"]
+    H.close fresh
+  }
+
+  test "a keyed row moves, hides independently of its parent and rejects its old generation" {
+    let root = H.mount_runtime rows program.init
+    let other = H.mount program
+    let spec = driver (fun _ -> ())
+    let keys = fun model -> [Fx.lifecycle owner] ++ Fx.screen (row model) model.screen ["animation"]
+    let _ = H.manage root { ...spec; subscriptions = keys }
+    let _ = H.manage other spec
+    let ticket = { id = 1; key = Fx.lifecycle (row program.init) }
+    let _ = H.signal other watcher target (Commit true true)
+    expect (H.signal root ticket target (Commit true true)) |> to.equal true
+    let _ = H.send root Log.FromHandler Move
+    expect (H.signal root ticket target (Visibility false)) |> to.equal true
+    expect (Fx.sources (H.activity root)) |> to.equal [watcher, ticket]
+    expect (H.model other).screen.visible |> to.equal true
+    expect (List.length (Fx.sources (H.activity other))) |> to.equal 2
+    let _ = H.enqueue root Log.FromHandler Replace
+    expect (H.signal root ticket target (Visibility true)) |> to.equal false
+    let fresh = { id = 3; key = Fx.lifecycle (row (H.model root)) }
+    expect (Fx.sources (H.activity root)) |> to.equal [watcher, fresh]
+    expect (H.signal root { ...ticket; id = 3 } target (Commit true true)) |> to.equal false
+    expect (H.signal root fresh target (Commit true true)) |> to.equal true
+    H.close root
+    H.close other
+  }
+}
+
+server : Live.Spec Model Msg String String String
+let server = {
+  program = { ...program; view = .draft }
+  receive = Edit
+  mounted = []
+  subscriptions = fun _ -> [Life.mounted (Edit "new")]
+  policy = fun _ -> ("read", C.Latest)
+}
+
+suite "server lifetime" {
+  test "detach retains the draft until the exact lease deadline, then a new mount starts clean" {
+    let clock = Sim.start 1
+    let access = fun link -> { owner = "test"; allowed = true; now = Sim.now link }
+    let empty = Live.empty { epoch = "boot"; grace = 10; per_owner = 1 }
+    let first = { epoch = "boot"; path = owner.path; generation = 1 }
+    let (_, mounted) = Live.mount server (access clock) owner.path empty
+    let (_, edited) = Live.send server (access clock) (first, ["draft"]) mounted
+    let paused = Live.detach (access clock) first edited
+    let (_, before) = Sim.advance 9 clock
+    let (again, attached) = Live.resume server (access before) first paused
+    expect (Result.map .projection again) |> to.equal (Ok "draft")
+    let paused_again = Live.detach (access before) first attached
+    let (_, deadline) = Sim.advance 10 before
+    let (expired, swept) = Live.resume server (access deadline) first paused_again
+    expect expired |> to.equal (Err Live.Stale)
+    let (fresh, active) = Live.mount server (access deadline) owner.path swept
+    expect (Result.map .projection fresh) |> to.equal (Ok "new")
+    expect (Live.ports active) |> to.equal [{ ...first; generation = 2 }]
+  }
+}

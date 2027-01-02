@@ -1,0 +1,168 @@
+/// Application-owned connection. One reader and one serial writer per peer.
+/// cancel must unblock pending IO. close releases the adapter exactly once.
+module Orders.Duplex exposing (
+  Duplex,
+  Link,
+  Event(..),
+  websocket,
+  open_link,
+  refuse,
+  run,
+  next,
+  wake,
+  send,
+  stop,
+  finish,
+)
+
+import BigInt
+import Clock
+import Duration
+import Effect
+import Host
+import Http.WebSocket as WS exposing (WebSocket)
+import Orders.Window as Window
+import Queue
+import Ref
+
+type alias Duplex = {
+  receive : Unit ->{Async, State} Option String
+  send : String ->{Async, State} Bool
+  cancel : Unit ->{Async, State} Unit
+  close : Unit ->{Async, State} Unit
+}
+
+websocket : WebSocket -> Duplex
+let websocket socket =
+  let receive = fun () ->
+    try
+      match WS.receive socket with
+      | Some (WS.Text raw) -> Some raw
+      | _ -> None
+    with
+    | WS.WebSocketError _ -> None
+  let send = fun data ->
+    try
+      WS.send_text socket data
+      true
+    with
+    | WS.WebSocketError _ -> false
+  let cancel = fun () -> WS.close socket
+  { receive; send; cancel; close = fun () -> () }
+
+type Event = Input String | Wake | Idle | Oversize
+type alias Inbox = Queue.Queue none Event
+type alias Link = {
+  socket : Duplex
+  inbox : Inbox
+  stopped : Ref Bool
+  touched : Ref Float
+}
+
+now : Unit ->{Host.Clock} Float
+let now () = BigInt.to_number (Clock.monotonic_time_nanos ()) / 1000000.0
+
+open_link : Duplex ->{State, Host.Clock} Link
+let open_link socket = {
+  socket
+  inbox = Queue.dropping 8
+  stopped = Ref.make false
+  touched = Ref.make (now ())
+}
+
+stop : Link ->{Async, State} Unit
+let stop link =
+  if not (Ref.get_and_set link.stopped true) then
+    ignore (Queue.end link.inbox)
+    link.socket.cancel ()
+
+finish : Link ->{Async, State} Unit
+let finish link =
+  stop link
+  link.socket.close ()
+
+/// Wakes never suspend a publisher. If the inbox is already full, the owner
+/// will check its outgoing window again before taking the next input.
+wake : Link ->{Async} Unit
+let wake link = ignore (Queue.offer Wake link.inbox)
+
+next : Link ->{Async, State, Host.Clock} Option Event
+let next link =
+  let event = Queue.take link.inbox
+  if Ref.get link.stopped then
+    None
+  else
+    match event with
+    | Some (Input _) ->
+      Ref.set link.touched (now ())
+      event
+    | _ -> event
+
+send : Link -> String ->{Async, State} Bool
+let send link text = not (Ref.get link.stopped) && link.socket.send text
+
+/// Keep the socket in the connection's service scope. The children see
+/// only the receive/cancel capabilities. They never hold registry state,
+/// session cookies, or any reference to another peer's transport.
+service Reader =
+  read : Unit ->{Async, State} Option String
+  cancel : Unit ->{Async, State} Unit
+  expired : Unit ->{State, Host.Clock} Bool
+
+receive : Inbox ->{Reader, Async, State} Unit
+let rec receive inbox =
+  match Reader.read () with
+  | None -> ignore (Queue.end inbox)
+  | Some raw when String.length raw > 4096 || Window.bytes raw > 4096 ->
+    ignore (Queue.offer Oversize inbox)
+    ignore (Queue.end inbox)
+  | Some raw -> if Queue.offer (Input raw) inbox then receive inbox else Reader.cancel ()
+
+watch : Inbox -> Duration.Duration ->{Reader, Async, State, Host.Clock} Unit
+let rec watch inbox period =
+  Effect.sleep period
+  if Reader.expired () then
+    ignore (Queue.offer Idle inbox)
+    // Let a healthy writer report the cause. A stuck write or read is
+    // cancelled independently by this watchdog even when the queue is full.
+    Effect.sleep (Result.with_default Duration.zero (Duration.millis 100.0))
+    Reader.cancel ()
+  else
+    watch inbox period
+
+reader : Link -> Float -> Reader.Impl
+let reader link idle = {
+  read = link.socket.receive
+  cancel = fun () -> stop link
+  expired = fun () -> now () - Ref.get link.touched >= idle
+}
+
+/// The refusal does not allocate a reader. Bound even this one control
+/// write, so a client over quota cannot retain the handler indefinitely.
+refuse : Link ->{Async, State} Unit
+let refuse link = provide Reader (reader link 0.0) {
+  scope s {
+    let deadline = task {
+      Effect.sleep (Result.with_default Duration.zero (Duration.millis 100.0))
+      Reader.cancel ()
+    }
+    ignore (Fiber.spawn s (fun _ -> ()) deadline)
+    ignore (send link "limit")
+  }
+}
+
+run :
+  Int -> Link -> (Unit ->{Async, State, Host.Clock | r} Unit) ->{Async, State, Host.Clock | r} Unit
+let run idle_ms link handle =
+  let idle = Int.to_float idle_ms
+  let period =
+    Result.with_default Duration.zero (Duration.millis (Int.to_float (Int.min 1000 idle_ms)))
+  let inbox = link.inbox
+  if not (Ref.get link.stopped) then
+    provide Reader (reader link idle) {
+      scope s {
+        ignore (Fiber.spawn s (fun _ -> ()) (task { receive inbox }))
+        ignore (Fiber.spawn s (fun _ -> ()) (task { watch inbox period }))
+        Effect.ensuring (task { stop link }) (task { handle () })
+      }
+    }

@@ -1,0 +1,72 @@
+module Orders.ScenarioTest
+
+import Orders.LiveServer as Server
+import Orders.Scenario exposing (Action(..), Loss(..), schedule)
+import Orders.ScenarioPair as Pair
+import Orders.Table as Table
+import Ref
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Host as Host
+import Ui.Test.Recording as Rec
+import Ui.Test.Simulation as Sim
+
+run : Loss ->{Alloc, State; AssertionFailed} Unit
+let run loss =
+  let state = Ref.make (Server.empty "test" 25)
+  let peer = Pair.create state "operator" loss
+  let steps = List.map_indexed (fun i step -> (i, step)) (schedule loss)
+  List.each (Pair.action [peer] peer) steps
+  let ship = Table.ShipAt { id = "1042"; revision = 1; lose = loss == WarehouseReply }
+  let lookup = if loss == WarehouseReply then [Table.Sync ()] else []
+  expect (Ref.get peer.sent) |> to.equal ([Table.Search "Анна", ship] ++ lookup)
+  let acks = if loss == WarehouseReply then [0, 1, 2, 3] else [0, 1, 2]
+  expect (Ref.get peer.acks) |> to.equal acks
+  let first = { query = ""; page = 1; size = 25 }
+  let filtered = { ...first; query = "Анна" }
+  expect (Server.loads peer.access peer.port (Ref.get state))
+  |> to.equal (Ok [first, filtered, filtered])
+  expect (Server.writes (Ref.get state)) |> to.equal 1
+  expect (Sim.pending (Ref.get peer.link)) |> to.equal 0
+  Pair.close peer
+  expect (Server.ports (Ref.get state)) |> to.equal []
+  let visibility = if loss == BrowserReply then [Rec.Suspend, Rec.Resume] else []
+  expect (Rec.calls peer.lifecycle) |> to.equal ([Rec.Mount] ++ visibility ++ [Rec.Dispose])
+  expect (Rec.calls peer.widget)
+  |> to.equal ([Rec.Mount, Rec.Update] ++ visibility ++ [Rec.Update, Rec.Dispose])
+
+suite "mounted Orders scenario" {
+  test "a lost warehouse response admits one write and one check despite two clicks" {
+    run WarehouseReply
+  }
+
+  test "a lost browser response resumes the committed projection without a check" {
+    run BrowserReply
+  }
+
+  test "a deliberately broken initial checkpoint reports the first safe location" {
+    let peer = Pair.create (Ref.make (Server.empty "test" 25)) "private" WarehouseReply
+    let mismatch = task { Pair.action [peer] peer (0, { at = 0; action = Confirmed }) }
+    expect mismatch |> to.fail_with
+      (Test.AssertionFailed "step=0 path=OrdersPage/OrdersTable generation=1 sequence=1 revision=0 pending=0")
+    Pair.close peer
+  }
+
+  test "another owner sees only its own filtered rows after notification" {
+    let state = Ref.make (Server.empty "test" 25)
+    let a = Pair.create state "first" WarehouseReply
+    let b = Pair.create state "second" WarehouseReply
+    let peers = [a, b]
+    Pair.action peers b (0, { at = 0; action = Edit "Илья" })
+    Pair.action peers b (1, { at = 0; action = Enter })
+    Pair.advance peers b 10
+    List.each (Pair.action peers a) (List.map_indexed (fun i s -> (i, s)) (schedule WarehouseReply))
+    Pair.advance peers b 42
+    expect (Host.model b.root).page.filters.draft |> to.equal "Илья"
+    expect (List.map .id (Host.model b.root).rows) |> to.equal ["1041"]
+    expect (Host.model b.root).page.props.counts |> to.equal { shipped = 0; total = 1 }
+    expect (Ref.get b.acks) |> to.equal [0, 1, 2]
+    Pair.close a
+    Pair.close b
+    expect (Server.ports (Ref.get state)) |> to.equal []
+  }
+}

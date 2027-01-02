@@ -19,12 +19,13 @@ module Orders.Work exposing (
   perform,
 )
 
+import Orders.Receipts as Receipts
 import Ui.Core as Ui
 
 type alias Filter = { query : String; page : Int; size : Int }
 /// The authorized server issues an operation for a particular row version.
 /// This is private state. Only the public row and its action cross the wire.
-type alias Shipment = { id : String; version : Int; operation : String }
+type alias Shipment = Receipts.Operation
 type Status = AwaitingPayment | Ready Shipment | Shipped
   deriving Eq, Show
 type alias Row = { id : String; customer : String; amount : String; status : Status }
@@ -33,13 +34,15 @@ type Outcome = Committed | Rejected | Uncertain
   deriving Eq, Show
 type Phase = Idle | Loading | ReadFailed | Writing Shipment | Checking Shipment | Unknown Shipment
   deriving Eq, Show
-/// Only completed reads count towards the public revision. The initial
-/// result is revision zero, independent of the number of private messages.
+/// Completed reads and uncertain outcomes publish a new public revision.
+/// A terminal receipt identifies the order, never the private operation.
 type alias Model = {
   filter : Filter
   result : Option Page
   phase : Phase
   notice : String
+  settled : String
+  issued : Int
   revision : Int
 }
 type Cmd = Load Filter | ShipOrder Shipment | Receipt Shipment
@@ -50,6 +53,7 @@ type Msg =
   | Refresh
   | Loaded (Option Page)
   | Ship String
+  | ShipAt String Int
   | Resolved Shipment Outcome
   | Sync
   deriving Eq, Show
@@ -61,6 +65,8 @@ let initial size = {
   revision = -1
   phase = Idle
   notice = ""
+  settled = ""
+  issued = -1
 }
 
 policy : Cmd -> (String, Ui.Policy)
@@ -80,7 +86,8 @@ let load m filter =
     Ui.stay m
   else
     let keep = if filter == m.filter then m.result else None
-    Ui.with_cmd { ...m; filter; result = keep; phase = Loading } (Load filter)
+    let notice = if filter == m.filter then m.notice else ""
+    Ui.with_cmd { ...m; filter; result = keep; phase = Loading; notice } (Load filter)
 
 ready : String -> Row -> Option Shipment
 let ready id row =
@@ -93,18 +100,47 @@ let ship m id =
   match (m.phase, m.result) with
   | (Idle, Some page) ->
     match List.head (List.filter_map (ready id) page.rows) with
-    | Some op -> Ui.with_cmd { ...m; phase = Writing op; notice = "" } (ShipOrder op)
+    | Some op ->
+      Ui.with_cmd
+        { ...m; phase = Writing op; notice = ""; issued = m.revision; settled = "" }
+        (ShipOrder op)
     | None -> Ui.stay m
   | _ -> Ui.stay m
+
+/// A stale button may race a new query or an invalidation. Retain the
+/// refusal so that reconnect can distinguish it from a lost shipment.
+ship_at : Model -> String -> Int -> Ui.Next Model Cmd
+let ship_at m id issued =
+  if locked m.phase then
+    Ui.stay m
+  else
+    let next = if issued == m.revision then ship m id else Ui.stay m
+    if List.is_empty (Ui.next_cmds next) then
+      Ui.stay {
+        ...m
+        revision = m.revision + 1
+        issued
+        settled = id
+        notice = "Таблица изменилась. Отгрузка не выполнялась."
+      }
+    else
+      next
 
 resolve : Model -> Shipment -> Outcome -> Ui.Next Model Cmd
 let resolve m op outcome =
   match m.phase with
   | Writing active | Checking active when active == op ->
     match outcome with
-    | Uncertain -> Ui.stay { ...m; phase = Unknown op; notice = "Исход отгрузки неизвестен" }
-    | Committed -> load { ...m; phase = Idle; notice = "Заказ отправлен" } m.filter
-    | Rejected -> load { ...m; phase = Idle; notice = "Отгрузка отклонена" } m.filter
+    | Uncertain ->
+      Ui.stay {
+        ...m
+        phase = Unknown op
+        revision = m.revision + 1
+        notice = "Исход отгрузки неизвестен"
+      }
+    | Committed -> load { ...m; phase = Idle; settled = op.id; notice = "Заказ отправлен" } m.filter
+    | Rejected ->
+      load { ...m; phase = Idle; settled = op.id; notice = "Отгрузка отклонена" } m.filter
   | _ -> Ui.stay m
 
 change_page : Model -> Int -> Ui.Next Model Cmd
@@ -113,6 +149,33 @@ let change_page m page =
   | Some result when page >= 1 && page <= result.pages -> load m { ...m.filter; page }
   | _ -> Ui.stay m
 
+loaded : Model -> Option Page -> Ui.Next Model Cmd
+let loaded m result =
+  if m.phase != Loading then
+    Ui.stay m
+  else
+    Ui.stay {
+      ...m
+      result
+      filter = {
+        ...m.filter
+        page = Int.min m.filter.page (Option.with_default m.filter.page (Option.map .pages result))
+      }
+      revision = m.revision + 1
+      phase = if Option.is_some result then Idle else ReadFailed
+    }
+
+/// An idle retained table already follows the authoritative feed. A late
+/// signal may only retry an absent read or reconcile the original receipt.
+resume : Model -> Ui.Next Model Cmd
+let resume m =
+  match m.phase with
+  | Unknown op ->
+    Ui.with_cmd { ...m; phase = Checking op; notice = "Проверяем результат отгрузки…" } (Receipt op)
+  | Idle when Option.is_none m.result -> load m m.filter
+  | ReadFailed -> load m m.filter
+  | Idle | Loading | Writing _ | Checking _ -> Ui.stay m
+
 /// The managed host accepts completions only for a live run. In particular
 /// Loaded must enter via Host.resolve, never through an untrusted client.
 update : Model -> Msg -> Ui.Next Model Cmd
@@ -120,22 +183,11 @@ let update m = fun
   | Search query -> load m { ...m.filter; query; page = 1 }
   | GoTo page -> change_page m page
   | Refresh -> load m m.filter
-  | Loaded result ->
-    if m.phase != Loading then
-      Ui.stay m
-    else
-      Ui.stay {
-        ...m
-        result
-        revision = m.revision + 1
-        phase = if Option.is_some result then Idle else ReadFailed
-      }
+  | Loaded result -> loaded m result
+  | ShipAt id issued -> ship_at m id issued
   | Ship id -> ship m id
   | Resolved op outcome -> resolve m op outcome
-  | Sync ->
-    match m.phase with
-    | Unknown op -> Ui.with_cmd { ...m; phase = Checking op } (Receipt op)
-    | _ -> Ui.stay m
+  | Sync -> resume m
 
 /// Bind an implementation per authorized session. Expected failures are data.
 /// An ambiguous write must be reconciled by operation, never by list membership.

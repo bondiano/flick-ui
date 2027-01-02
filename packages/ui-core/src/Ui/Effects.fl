@@ -2,10 +2,15 @@
 /// publishes the new state before invoking the driver, including during close.
 module Ui.Effects exposing (
   Key,
+  lifecycle,
+  screen,
   Source,
   Change(..),
   Driver,
   Activity,
+  Checkpoint,
+  checkpoint,
+  replay_from,
   empty,
   commands,
   sources,
@@ -21,10 +26,26 @@ module Ui.Effects exposing (
 
 import Ui.Command as Cmd
 import Ui.Core exposing (InstanceScope)
+import Ui.Lifecycle as Lifecycle
 import Effect
 
 type alias Key = { owner : InstanceScope; name : String }
 type alias Source = { id : Int; key : Key }
+
+/// One always-on observation per screen. Its ticket survives child moves,
+/// changes to foreground subscriptions and temporary loss of visibility.
+lifecycle : InstanceScope -> Key
+let lifecycle owner = { owner; name = "ui.lifecycle" }
+
+/// Put parameter identity in the foreground source's name. Other resources,
+/// including a retained server lease, are declared independently.
+screen : InstanceScope -> Lifecycle.Screen -> List String -> List Key
+let screen owner state foreground =
+  if state.closed then
+    []
+  else
+    let visible = if state.visible then foreground else []
+    [lifecycle owner] ++ List.map (fun name -> { owner; name }) visible
 
 /// Drivers implement synchronous interruption and join. A driver may start
 /// an external operation, retaining its handle under the supplied run ID.
@@ -57,6 +78,18 @@ type alias Activity cmd = {
 empty : Activity cmd
 let empty = { commands = Cmd.empty; sources = []; next = 0; owners = []; events = [] }
 
+/// Pure planner state only. No driver, host root or performed change can be
+/// recovered from a checkpoint. Preserve the source ticket and command fences.
+type Checkpoint cmd = Snapshot Int (Activity cmd)
+
+checkpoint : Activity cmd -> Checkpoint cmd
+let checkpoint st =
+  let (_, commands) = Cmd.take_events st.commands
+  Snapshot 1 { ...st; commands; events = [] }
+
+replay_from : Int -> Checkpoint cmd -> Option (Activity cmd)
+let replay_from version (Snapshot schema state) = if version == schema then Some state else None
+
 commands : Activity cmd -> Cmd.StateOf cmd
 let commands = .commands
 
@@ -85,7 +118,7 @@ let observe seq st = fun
 
 advance : Int -> Cmd.StateOf cmd -> Activity cmd -> Activity cmd
 let advance seq next st =
-  let changes = List.drop (List.length (Cmd.history st.commands)) (Cmd.history next)
+  let changes = Cmd.since st.commands next
   List.fold_left (observe seq) { ...st; commands = next } changes
 
 schedule : Int -> Cmd.Request cmd -> Activity cmd -> Activity cmd

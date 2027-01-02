@@ -1,6 +1,6 @@
 /// Independent, ordered chunks for JS and Go servers. An adapter may stop
 /// after state without computing the view.
-module Ui.Web.Root exposing (state, markup, render)
+module Ui.Web.Root exposing (state, markup, layout_markup, render, render_layout)
 
 import Ui.Web exposing (Application)
 import Ui.Html as Html
@@ -21,17 +21,32 @@ let state app root model =
     Err "Invalid root identifier"
 
 /// Render only after the state chunk has been accepted by the writer.
-markup : Application a msg cmd -> String -> a -> Result String String
-let markup app root model =
+container : Bool -> Application a msg cmd -> String -> a -> Result String String
+let container layout app root model =
   if valid root then
-    let start = "<div data-ui-root=\"" ++ root ++ "\">"
+    let marker = if layout then " data-ui-layout" else ""
+    let start = "<div data-ui-root=\"" ++ root ++ "\"" ++ marker ++ ">"
     Html.render (app.view model) |> Result.map (start ++ _ ++ "</div>")
   else
     Err "Invalid root identifier"
 
-/// A complete, independently hydratable root.
-render : Application a msg cmd -> String -> a -> Result String String
-let render app root model =
+markup : Application a msg cmd -> String -> a -> Result String String
+let markup = container false
+
+/// Include layout.css in the document head before streaming this chunk.
+layout_markup : Application a msg cmd -> String -> a -> Result String String
+let layout_markup = container true
+
+complete : Bool -> Application a msg cmd -> String -> a -> Result String String
+let complete layout app root model =
   match state app root model with
   | Err reason -> Err reason
-  | Ok script -> markup app root model |> Result.map (script ++)
+  | Ok script -> container layout app root model |> Result.map (script ++)
+
+/// A complete, independently hydratable root.
+render : Application a msg cmd -> String -> a -> Result String String
+let render = complete false
+
+/// Opt only this root into the portable layout rules.
+render_layout : Application a msg cmd -> String -> a -> Result String String
+let render_layout = complete true

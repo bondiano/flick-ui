@@ -1,0 +1,102 @@
+/// Bounded, process-local recorder for a host that opts into the demo trace.
+/// A slow collector drops new records. It never waits in a request handler.
+module Orders.Journal exposing (Journal, Batch, create, drain, run)
+
+import BigInt
+import Clock
+import Codec
+import Duration
+import Effect
+import Host
+import Json
+import Orders.Trace as Trace
+import Platform
+import Ref
+
+type alias Record = {
+  trace : String
+  stage : String
+  host : String
+  at : Float
+  fields : Trace.Fields
+} deriving Schema
+
+type alias Batch = { events : List Record; dropped : Int }
+  deriving Schema
+type alias Buffer = { count : Int; batch : Batch }
+type alias Journal = { observe : Trace.Observer; buffer : Ref Buffer; enabled : Bool }
+
+blank : Buffer
+let blank = { count = 0; batch = { events = []; dropped = 0 } }
+
+add : Record -> Buffer -> Buffer
+let add event current =
+  let batch = current.batch
+  if current.count >= 256 then
+    { ...current; batch = { ...batch; dropped = batch.dropped + 1 } }
+  else {
+    count = current.count + 1
+    batch = { ...batch; events = [event] ++ batch.events }
+  }
+
+/// The bounded label vocabulary is independent of request and user keys.
+safe : String -> Trace.Fields -> Bool
+let safe stage fields =
+  let stages = [
+    "receive", "authorized", "rejected", "requested", "admitted", "ignored", "started",
+    "interrupted", "result", "committed", "projection", "send", "handler", "receipt", "failed",
+    "ack", "stale", "cancelled", "missing", "expired", "conflict",
+  ]
+  List.contains stage stages
+    && List.contains fields.command ["", "LoadOrders", "ShipOrder", "Receipt"]
+    && List.contains fields.policy ["", "Latest", "Exhaust"]
+
+create : Bool ->{Alloc, Host.Clock} Journal
+let create enabled =
+  let buffer = Ref.make blank
+  let start = Clock.monotonic_time_nanos ()
+  let record = fun trace stage fields ->
+    if Trace.valid trace && safe stage fields then
+      let at = BigInt.to_number (Clock.monotonic_time_nanos () - start) / 1000000.0
+      Ref.update buffer (add { trace; stage; host = "server"; at; fields })
+  { observe = if enabled then record else Trace.silent; buffer; enabled }
+
+drain : Journal ->{State} Batch
+let drain journal =
+  let batch = Ref.modify journal.buffer (_.batch, blank)
+  { ...batch; events = List.reverse batch.events }
+
+service Local =
+  flush : Unit ->{State} Batch
+
+publish : Unit ->{Local, Host.Console, State} Unit
+let publish () =
+  let batch = Local.flush ()
+  if not (List.is_empty batch.events) then
+    match Codec.encode_result (Codec.json Batch.schema) batch with
+    | Ok value -> Platform.stderr_line (Json.stringify value)
+    | Err _ -> ()
+
+/// Only this scoped child performs console IO. An interrupted debug session
+/// may discard its last incomplete batch. Business state never depends on it.
+run :
+  Journal -> (Unit ->{Async, Host.Console, State | r} Unit) ->{Async, Host.Console, State | r} Unit
+let run journal serve =
+  if not journal.enabled then
+    serve ()
+  else
+    let delay = Result.with_default Duration.zero (Duration.millis 25.0)
+    let local : Local.Impl = { flush = fun () -> drain journal }
+    provide Local local {
+      scope s {
+        let emit = task {
+          Effect.forever
+            (task {
+              Effect.sleep delay
+              publish ()
+            })
+        }
+        ignore (Fiber.spawn s (fun _ -> ()) emit)
+        serve ()
+      }
+    }

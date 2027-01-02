@@ -1,0 +1,95 @@
+module ToolbarTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Layout as L
+import Ui.Node as N
+import Ui.Wgpu.Layout as Layout exposing (Paint(..))
+
+label : String
+let label = "Поиск заказов по номеру или имени клиента"
+
+toolbar : N.Node Unit
+let toolbar =
+  let action name = N.element N.Button [L.width (L.Fixed 96), L.height 28] [] [N.text name]
+  let field = [
+    { name = "value"; value = "Анна" },
+    { name = "aria-label"; value = label },
+    L.width (L.Fixed 160),
+    L.height 32,
+  ]
+  L.stack [L.gap 12, L.padding 8] [
+    L.row [L.gap 8, L.padding 4, L.align L.Center, L.wrap] [
+      N.keyed "query" (N.element N.Input field [] []),
+      N.keyed "search" (action "Найти"),
+      N.keyed "reset" (action "Сбросить"),
+    ],
+    N.element N.Stack [{ name = "role"; value = "status" }] [] [N.text "Отправлено: 0 из 0"],
+    N.stack [N.text label],
+  ]
+
+frame : Int -> (Unit -> N.Node Unit) ->{Alloc, State} Layout.Frame
+let frame width view =
+  let program : Core.Program Unit Unit (N.Node Unit) Unit = {
+    name = "Toolbar"
+    init = ()
+    update = fun model _ -> Core.stay model
+    view
+  }
+  let root = Host.mount program
+  let result = Layout.layout width 200 (Host.snapshot root)
+  Host.close root
+  result
+
+suite "portable layout" {
+  test "fixed columns, content padding and cross-axis centering use logical pixels" {
+    let wide = frame 400 (fun _ -> toolbar)
+    expect (List.map .box wide.hits) |> to.equal [
+      { x = 0; y = 0; width = 400; height = 104 },
+      { x = 8; y = 8; width = 384; height = 40 },
+      { x = 12; y = 12; width = 160; height = 32 },
+      { x = 180; y = 14; width = 96; height = 28 },
+      { x = 284; y = 14; width = 96; height = 28 },
+      { x = 8; y = 60; width = 384; height = 12 },
+      { x = 8; y = 84; width = 384; height = 12 },
+    ]
+    expect (Layout.local (400, 200) (800, 400) (568.0, 28.0)) |> to.equal (Some (284, 14))
+    let reset = Layout.hit wide.hits 284 14
+    expect (Option.map (.element.tag) reset) |> to.equal (Some N.Button)
+  }
+
+  test "wrapping increases the parent height and preserves the visible and hit order" {
+    let narrow = frame 228 (fun _ -> toolbar)
+    expect (List.map .box narrow.hits) |> to.equal [
+      { x = 0; y = 0; width = 228; height = 140 },
+      { x = 8; y = 8; width = 212; height = 76 },
+      { x = 12; y = 12; width = 160; height = 32 },
+      { x = 12; y = 52; width = 96; height = 28 },
+      { x = 116; y = 52; width = 96; height = 28 },
+      { x = 8; y = 96; width = 212; height = 12 },
+      { x = 8; y = 120; width = 212; height = 12 },
+    ]
+    let labels = List.filter_map (fun item ->
+      match item.paint with
+      | Label value _ -> Some value
+      | _ -> None
+    ) narrow.items
+    expect labels |> to.equal ["Анна", "Найти", "Сбросить", "Отправлено: 0 из 0", label]
+    let caption = List.find (fun item ->
+      match item.paint with
+      | Label value _ -> value == label
+      | _ -> false
+    ) narrow.items
+    expect (Option.map .clip caption) |> to.equal (Some { x = 8; y = 120; width = 212; height = 12 })
+  }
+
+  test "empty groups retain padding and the stack aligns fixed children" {
+    let empty = L.row [L.width (L.Fixed 32), L.padding 4, L.wrap] []
+    let group = L.stack [L.align L.End] [empty]
+    expect (List.map .box (frame 100 (fun _ -> group)).hits) |> to.equal [
+      { x = 0; y = 0; width = 100; height = 8 },
+      { x = 68; y = 0; width = 32; height = 8 },
+    ]
+  }
+}

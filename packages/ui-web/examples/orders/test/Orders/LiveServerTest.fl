@@ -1,6 +1,7 @@
 module Orders.LiveServerTest
 
 import Orders.LiveServer as Server exposing (Frame, StateOf)
+import Orders.Server as Orders
 import Orders.Table as Table exposing (Input(..))
 import Test exposing (expect, to)
 import Ui.Core as Core
@@ -44,7 +45,9 @@ let only result =
   | _ -> None
 
 contains : String -> Frame -> Bool
-let contains text frame = String.contains text frame.html
+let contains text frame =
+  let html = Orders.render { query = ""; orders = frame.rows }
+  String.contains text (Result.with_default "" html)
 
 suite "orders live server" {
   test "mount loads once, resume reuses the result and remount reads the latest repository" {
@@ -92,6 +95,7 @@ suite "orders live server" {
   test "same key, distinct pages, independent filters and duplicate Apply events" {
     let (left, current) = Server.send a first (GoTo 2) pair
     expect (Option.map .props (only left)) |> to.equal (Some {
+      ...Table.initial
       locked = false
       counts = { total = 6; shipped = 1 }
       page = 2
@@ -106,7 +110,7 @@ suite "orders live server" {
     let (again, _) = Server.send b second (Search "  вОЛКОВА  ") applied
     expect (Option.map .revision (only again)) |> to.equal (Some 2)
     expect (Option.map .props (only again)) |> to.equal (Option.map .props (only right))
-    expect (Option.map .html (only again)) |> to.equal (Option.map .html (only right))
+    expect (Option.map .rows (only again)) |> to.equal (Option.map .rows (only right))
   }
 
   test "one write publishes the matching summary and rows to each attached peer" {
@@ -137,6 +141,7 @@ suite "orders live server" {
   test "detached peers advance, resume without a second mount, and expire at the deadline" {
     let (_, applied) = Server.send b second (Search "1042") pair
     let waiting = Server.detach b second applied
+    expect (List.sort (Server.listeners waiting)) |> to.equal [1, 2]
     let (result, changed) = Server.send a first (Ship "1042") waiting
     expect (List.map .port (frames result)) |> to.equal [first]
     let (forbidden, _) = Server.attach a path (Some second) changed
@@ -149,10 +154,12 @@ suite "orders live server" {
     let waiting_again = Server.detach { ...b; now = 30000 } second restored
     let expired = Server.expire 60000 waiting_again
     expect (Server.ports expired) |> to.equal [first]
+    expect (Server.listeners expired) |> to.equal [1]
     let (late, _) = Server.attach { ...b; now = 60001 } path (Some second) expired
     expect late |> to.equal (Err Live.Stale)
     let closed = Server.close a first (Server.close a first expired)
     expect (Server.ports closed) |> to.equal []
+    expect (Server.listeners closed) |> to.equal []
   }
 
   test "invalid pages, writes outside the current page and obsolete ports have no effect" {
@@ -167,5 +174,128 @@ suite "orders live server" {
     expect (outcome (Server.send a first (Ship "1042") next)) |> to.equal (Err Live.Forbidden)
     let (_, replaced) = Server.attach a path None (Server.close a first next)
     expect (outcome (Server.send a first (Ship "1042") replaced)) |> to.equal (Err Live.Stale)
+  }
+}
+
+suite "orders reconciliation" {
+  test "an external reply can be lost after the commit and only the owner can reconcile" {
+    let (_, filtered) = Server.send a first (Search "Анна") pair
+    let (unconfirmed, pending) = Server.send a first (ShipAt { id = "1042"; revision = 1; lose = true }) filtered
+    let self = List.find (_.port == first) (frames unconfirmed)
+    let other = List.find (_.port == second) (frames unconfirmed)
+    expect (Option.map (.props.unknown) self) |> to.equal (Some true)
+    expect (Option.map (.props.locked) self) |> to.equal (Some true)
+    expect (Option.map (.props.counts.shipped) other) |> to.equal (Some 2)
+    expect (Option.map (.props.settled) other) |> to.equal (Some "")
+    expect (Server.writes pending) |> to.equal 1
+    let blocked = { ...a; allowed = false }
+    expect (outcome (Server.send blocked first (Sync ()) pending)) |> to.equal (Err Live.Forbidden)
+    expect (outcome (Server.send b first (Sync ()) pending)) |> to.equal (Err Live.Forbidden)
+    expect (outcome (Server.send a first (Ship "1042") pending)) |> to.equal (Ok [])
+    let (feed, delivered) = Server.receive_order 4 pending
+    expect (List.map .port (frames feed)) |> to.equal [second]
+    let (connected, same) = Server.attach a path (Some first) (Server.detach a first delivered)
+    expect (Result.map (.props.unknown) connected) |> to.equal (Ok true)
+    let (checked, done) = Server.send a first (Sync ()) same
+    expect (Option.map (.props.settled) (only checked)) |> to.equal (Some "1042")
+    expect (Option.map (.props.locked) (only checked)) |> to.equal (Some false)
+    expect (Option.map (contains "Анна Волкова") (only checked)) |> to.equal (Some true)
+    expect (Option.map (contains "Отправлен") (only checked)) |> to.equal (Some true)
+    expect (Server.writes done) |> to.equal 1
+    expect (Server.loads a first done) |> to.equal (Ok [
+      { query = ""; page = 1; size = 2 },
+      { query = "Анна"; page = 1; size = 2 },
+      { query = "Анна"; page = 1; size = 2 },
+    ])
+  }
+
+  test "detach during execution preserves one owner, one write and one check" {
+    let (write, writing) = Server.begin a first (ShipAt { id = "1042"; revision = 0; lose = true }) pair
+    match write with
+    | Ok (Some run, _) ->
+      expect (Server.listeners writing) |> to.equal [2]
+      let (resumed, active) = Server.attach a path (Some first) (Server.detach a first writing)
+      expect (Result.map (.props.locked) resumed) |> to.equal (Ok true)
+      expect (outcome (Server.send a first (Sync ()) active)) |> to.equal (Ok [])
+      expect (outcome (Server.complete b run active)) |> to.equal (Err Live.Forbidden)
+      let (frames_out, unresolved) = Server.complete a run (Server.detach a first active)
+      expect (List.map .port (frames frames_out)) |> to.equal [second]
+      expect (Server.writes unresolved) |> to.equal 1
+      expect (Server.listeners unresolved) |> to.equal [2]
+      expect (outcome (Server.complete a run unresolved)) |> to.equal (Err Live.Late)
+      let (_, resumed_again) = Server.attach a path (Some first) unresolved
+      let (read, checking) = Server.begin a first (Sync ()) resumed_again
+      expect (Server.listeners checking) |> to.equal [2]
+      match read with
+      | Ok (Some check, _) ->
+        let (again, attached) = Server.attach a path (Some first) (Server.detach a first checking)
+        expect (Result.map (.props.locked) again) |> to.equal (Ok true)
+        expect (Result.map (.props.unknown) again) |> to.equal (Ok false)
+        expect (outcome (Server.send a first (Sync ()) attached)) |> to.equal (Ok [])
+        let revoked = { ...a; allowed = false }
+        expect (outcome (Server.complete revoked check attached)) |> to.equal (Err Live.Forbidden)
+        let retired = Server.close revoked first attached
+        let (stale, _) = Server.attach a path (Some first) (Server.detach a first retired)
+        expect stale |> to.equal (Err Live.Stale)
+        expect (outcome (Server.complete a check retired)) |> to.equal (Err Live.Stale)
+        expect (Server.ports retired) |> to.equal [second]
+        let (updated, finished) = Server.complete a check attached
+        expect (Option.map (.props.settled) (only updated)) |> to.equal (Some "1042")
+        expect (Server.writes finished) |> to.equal 1
+        expect (List.sort (Server.listeners finished)) |> to.equal [1, 2]
+      | _ -> Test.mismatch "expected an admitted receipt request"
+    | _ -> Test.mismatch "expected an admitted shipment"
+  }
+
+  test "superseded reads cannot retire a different run or a remounted port" {
+    let (old, pending) = Server.begin a first (Search "Анна") pair
+    match old with
+    | Ok (Some run, _) ->
+      let (result, newer) = Server.send a first (Search "Илья") pending
+      expect (Option.map (contains "Илья Соколов") (only result)) |> to.equal (Some true)
+      expect (outcome (Server.complete a run newer)) |> to.equal (Err Live.Late)
+      let (_, replaced) = Server.attach a path None (Server.close a first newer)
+      expect (outcome (Server.complete a run replaced)) |> to.equal (Err Live.Stale)
+    | _ -> Test.mismatch "expected an admitted read"
+  }
+}
+
+suite "orders action admission" {
+  test "a click crossing a newer search gets a correlated refusal retained through resume" {
+    let (active, reading) = Server.begin a first (Search "Илья") pair
+    let stale = ShipAt { id = "1042"; revision = 0; lose = false }
+    let (denied, unchanged) = Server.send a first stale reading
+    expect (Option.map (.props.settled) (only denied)) |> to.equal (Some "1042")
+    expect (Option.map (.props.issued) (only denied)) |> to.equal (Some 0)
+    expect (Option.map (.props.locked) (only denied)) |> to.equal (Some true)
+    expect (Server.writes unchanged) |> to.equal 0
+    match active with
+    | Ok (Some run, _) ->
+      let (_, searched) = Server.complete a run (Server.detach a first unchanged)
+      let (resumed, next) = Server.attach a path (Some first) searched
+      expect (Result.map (.props.settled) resumed) |> to.equal (Ok "1042")
+      expect (Result.map (.props.issued) resumed) |> to.equal (Ok 0)
+      expect (Result.map (.props.locked) resumed) |> to.equal (Ok false)
+      expect (Result.map (contains "Илья Соколов") resumed) |> to.equal (Ok true)
+      expect (Server.writes next) |> to.equal 0
+    | _ -> Test.mismatch "expected an admitted read"
+  }
+
+  test "an old revision cannot ship a still visible row or replace an uncertain operation" {
+    let (_, newer) = Server.send a first (Search "Анна") pair
+    let stale = ShipAt { id = "1042"; revision = 0; lose = false }
+    let (reply, rejected) = Server.send a first stale newer
+    expect (Option.map (.props.settled) (only reply)) |> to.equal (Some "1042")
+    expect (Option.map (.props.issued) (only reply)) |> to.equal (Some 0)
+    expect (Option.map (contains "data-ship") (only reply)) |> to.equal (Some true)
+    expect (Server.writes rejected) |> to.equal 0
+    let submit = ShipAt { id = "1042"; revision = 2; lose = true }
+    let (_, pending) = Server.send a first submit rejected
+    let (duplicate, same) = Server.send a first stale pending
+    expect duplicate |> to.equal (Ok [])
+    let (receipt, done) = Server.send a first (Sync ()) same
+    expect (Option.map (.props.issued) (only receipt)) |> to.equal (Some 2)
+    expect (Option.map (.props.settled) (only receipt)) |> to.equal (Some "1042")
+    expect (Server.writes done) |> to.equal 1
   }
 }

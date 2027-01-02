@@ -1,0 +1,365 @@
+{
+  "schema": 1,
+  "commandSchema": 1,
+  "projectionSchema": 1,
+  "program": "Orders.Client",
+  "path": "OrdersClient/OrdersTable[main]",
+  "interaction": 9,
+  "sources": {
+    "filters": "Orders.Filters",
+    "handlers": [
+      {
+        "message": "DraftChanged",
+        "line": 39,
+        "binding": "bind = draft"
+      },
+      {
+        "message": "Search",
+        "line": 27,
+        "binding": "on Search"
+      },
+      {
+        "message": "Reset",
+        "line": 30,
+        "binding": "on Reset"
+      }
+    ],
+    "ship": {
+      "module": "Orders.TableView",
+      "line": 31
+    },
+    "requests": "Orders.Requests",
+    "commands": [
+      {
+        "command": "LoadOrders",
+        "line": 21,
+        "runLine": 25,
+        "policy": "Latest"
+      },
+      {
+        "command": "ShipOrder",
+        "line": 22,
+        "runLine": 26,
+        "policy": "Exhaust"
+      },
+      {
+        "command": "Receipt",
+        "line": 23,
+        "runLine": 27,
+        "policy": "Exhaust"
+      }
+    ]
+  },
+  "scenario": {
+    "loss": "HttpReply",
+    "draft": "Ilya",
+    "applied": "Anna",
+    "order": "fixture-1042",
+    "generation": 1,
+    "revision": 0,
+    "writes": 1,
+    "operation": "fixture-1"
+  },
+  "checkpoint": {
+    "schema": 1,
+    "seq": 5,
+    "draft": "Anna",
+    "applied": "Anna",
+    "revision": 0,
+    "count": 1,
+    "screen": {
+      "mounted": true,
+      "shown": true,
+      "page": true,
+      "visible": true,
+      "online": true,
+      "closed": false
+    }
+  },
+  "deliveries": [
+    {
+      "seq": 6,
+      "at": 1922.800000011921,
+      "type": "Ship",
+      "generation": 1,
+      "origin": "input",
+      "operation": "fixture-1"
+    },
+    {
+      "seq": 7,
+      "at": 1924.3999999761581,
+      "type": "DraftChanged",
+      "generation": 1,
+      "origin": "input",
+      "draft": "Ilya"
+    },
+    {
+      "seq": 8,
+      "at": 1976.8999999761581,
+      "type": "Failed",
+      "generation": 1,
+      "origin": "delivery"
+    },
+    {
+      "seq": 9,
+      "at": 2060,
+      "type": "Sync",
+      "generation": 1,
+      "origin": "input",
+      "operation": "fixture-1"
+    },
+    {
+      "seq": 10,
+      "at": 2079.899999976158,
+      "type": "Checked",
+      "generation": 1,
+      "origin": "delivery",
+      "operation": "fixture-1",
+      "revision": 1
+    },
+    {
+      "seq": 11,
+      "at": 2099.699999988079,
+      "type": "Loaded",
+      "generation": 1,
+      "origin": "delivery",
+      "count": 1,
+      "revision": 1
+    }
+  ],
+  "resources": [
+    {
+      "stage": "lifecycle",
+      "generation": 1,
+      "ticket": 1,
+      "seq": 2,
+      "action": "Suppressed",
+      "origin": "online",
+      "at": 1924.1000000238419
+    }
+  ],
+  "signals": [
+    {
+      "type": "Network",
+      "value": true,
+      "origin": "online",
+      "seq": 2,
+      "ticket": 1,
+      "generation": 1,
+      "at": 1924
+    }
+  ],
+  "browser": [
+    {
+      "stage": "handler",
+      "at": 1922.800000011921
+    },
+    {
+      "stage": "requested",
+      "at": 1923,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "requestId": 2,
+      "line": 22,
+      "runLine": 26
+    },
+    {
+      "stage": "admitted",
+      "at": 1923.1000000238419,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "line": 22,
+      "runLine": 26
+    },
+    {
+      "stage": "started",
+      "at": 1923.1000000238419,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "line": 22,
+      "runLine": 26
+    },
+    {
+      "stage": "send",
+      "at": 1923.1000000238419,
+      "runId": 2
+    },
+    {
+      "stage": "lost",
+      "at": 1975.199999988079,
+      "runId": 2
+    },
+    {
+      "stage": "failed",
+      "at": 1976.5,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "line": 22,
+      "runLine": 26
+    },
+    {
+      "stage": "handler",
+      "at": 1976.8999999761581
+    },
+    {
+      "stage": "unknown",
+      "at": 1977.1000000238419
+    },
+    {
+      "stage": "handler",
+      "at": 2059.899999976158
+    },
+    {
+      "stage": "requested",
+      "at": 2060.100000023842,
+      "command": "Receipt",
+      "policy": "Exhaust",
+      "requestId": 3,
+      "line": 23,
+      "runLine": 27
+    },
+    {
+      "stage": "admitted",
+      "at": 2060.199999988079,
+      "command": "Receipt",
+      "policy": "Exhaust",
+      "runId": 3,
+      "requestId": 3,
+      "line": 23,
+      "runLine": 27
+    },
+    {
+      "stage": "started",
+      "at": 2060.199999988079,
+      "command": "Receipt",
+      "policy": "Exhaust",
+      "runId": 3,
+      "requestId": 3,
+      "line": 23,
+      "runLine": 27
+    },
+    {
+      "stage": "send",
+      "at": 2060.199999988079,
+      "runId": 3
+    },
+    {
+      "stage": "resolved",
+      "at": 2079.699999988079,
+      "command": "Receipt",
+      "policy": "Exhaust",
+      "runId": 3,
+      "requestId": 3,
+      "line": 23,
+      "runLine": 27
+    },
+    {
+      "stage": "handler",
+      "at": 2079.899999976158,
+      "line": 27
+    },
+    {
+      "stage": "requested",
+      "at": 2080.100000023842,
+      "command": "LoadOrders",
+      "policy": "Latest",
+      "requestId": 4,
+      "line": 21,
+      "runLine": 25
+    },
+    {
+      "stage": "admitted",
+      "at": 2080.100000023842,
+      "command": "LoadOrders",
+      "policy": "Latest",
+      "runId": 4,
+      "requestId": 4,
+      "line": 21,
+      "runLine": 25
+    },
+    {
+      "stage": "started",
+      "at": 2080.100000023842,
+      "command": "LoadOrders",
+      "policy": "Latest",
+      "runId": 4,
+      "requestId": 4,
+      "line": 21,
+      "runLine": 25
+    },
+    {
+      "stage": "send",
+      "at": 2080.100000023842,
+      "runId": 4
+    },
+    {
+      "stage": "resolved",
+      "at": 2099.399999976158,
+      "command": "LoadOrders",
+      "policy": "Latest",
+      "runId": 4,
+      "requestId": 4,
+      "line": 21,
+      "runLine": 25
+    },
+    {
+      "stage": "projection",
+      "at": 2099.5,
+      "revision": 1
+    },
+    {
+      "stage": "handler",
+      "at": 2099.699999988079,
+      "line": 25
+    }
+  ],
+  "server": [
+    {
+      "stage": "handler",
+      "at": 1887.921,
+      "command": "ShipOrder"
+    },
+    {
+      "stage": "committed",
+      "at": 1888.249084,
+      "command": "ShipOrder"
+    },
+    {
+      "stage": "result",
+      "at": 1888.252834,
+      "command": "ShipOrder"
+    },
+    {
+      "stage": "handler",
+      "at": 2001.277042,
+      "command": "Receipt"
+    },
+    {
+      "stage": "receipt",
+      "at": 2001.301792,
+      "command": "Receipt"
+    },
+    {
+      "stage": "handler",
+      "at": 2021.028459,
+      "command": "LoadOrders"
+    },
+    {
+      "stage": "result",
+      "at": 2021.071,
+      "command": "LoadOrders"
+    }
+  ],
+  "expect": {
+    "writes": 1,
+    "executions": 1,
+    "effects": 0,
+    "status": "shipped"
+  }
+}

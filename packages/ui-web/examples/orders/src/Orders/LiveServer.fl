@@ -1,66 +1,165 @@
 /// The application serializes these transitions. Only a completed page's
-/// revision, props and HTML reach a peer. The scheduler and feed stay local.
+/// public data reaches a peer. HTML remains available for web comparisons.
 module Orders.LiveServer exposing (
   StateOf,
   Frame,
   empty,
+  scoped,
+  bounded,
+  history,
+  Policy,
+  full,
+  stats,
+  change,
+  source,
+  signal,
   attach,
+  Ticket,
+  run_id,
+  begin,
+  Job,
+  Completion,
+  prepare,
+  run,
+  deliver,
+  complete,
+  writes,
   send,
   receive_order,
   loads,
   detach,
   expire,
   close,
+  shutdown,
   ports,
+  listeners,
+  owns,
 )
 
+import Bytes
 import Orders.Feed as OrdersFeed
 import Orders.Repository as Repository exposing (Repo)
+import Orders.Server as Orders
 import Orders.Table as Table exposing (Input(..), Props)
 import Orders.Work as Work exposing (Model, Msg, Cmd)
 import Ui.Command as Command
 import Ui.Core as Core
+import Ui.Effects as Effects
 import Ui.Life as Life
 import Ui.Live as Live
 import Ui.Syntax exposing (plugin component)
 
 type alias Frame = {
+  can_ship : Bool
   port : Live.Port
   revision : Int
   props : Props
-  html : String
+  present : Bool
+  rows : List Orders.Order
 }
 
-type alias View = { revision : Int; html : Result String String }
+type alias View = {
+  retry_read : Bool
+  revision : Int
+  present : Bool
+  rows : List Orders.Order
+}
 type alias Projection = { props : Props; view : View }
 type alias Registry = Live.Registry Model Msg Cmd
 type alias Commit = Live.Commit Projection Cmd
 type alias Notification = Live.Notification Projection Cmd
 type alias Delivery = (Result Live.Error (List Frame), StateOf)
-type alias Store = { registry : Registry; repo : Repo; size : Int }
+type alias Policy = Repository.Policy
+type alias Store = {
+  registry : Registry
+  repo : Repo
+  size : Int
+  policy : (String -> Policy)^{}
+  feed : OrdersFeed.Resource
+}
 
-type StateOf = StateOf Store
+opaque type StateOf = StateOf (Store^{})
 
-empty : String -> Int -> StateOf
-let empty epoch page_size =
+full : Policy
+let full = Repository.full
+
+scoped : String -> Int -> (String -> Policy)^{} -> StateOf
+let scoped epoch page_size policy =
   StateOf {
     registry = Live.empty { epoch; grace = 30000; per_owner = 8 }
     repo = Repository.initial
     size = Int.max 1 page_size
+    policy
+    feed = OrdersFeed.empty epoch
   }
+
+/// Only the byte counts survive sizing. Never attach the private page,
+/// operation or command to telemetry or send it to the browser.
+bytes : String -> Int
+let bytes text = Bytes.length (Bytes.encode_utf8 text)
+
+bounded : String -> Int -> (String -> Policy)^{} -> StateOf
+let bounded epoch page_size policy =
+  let settings = { epoch; grace = 30000; per_owner = 8 }
+  let limits = {
+    entries = 128
+    bytes = 65536
+    checkpoint_bytes = 65536
+    model_size = fun (value : Model) -> bytes (show value)
+    message_size = fun (value : Msg) -> bytes (show value)
+    command_size = fun (value : Cmd) -> bytes (show value)
+  }
+  match scoped epoch page_size policy with
+  | StateOf data -> StateOf { ...data; registry = Live.bounded settings limits }
+
+history : Live.Access -> Live.Port -> StateOf -> Result Live.Error Live.Window
+let history access port (StateOf data) = Live.window access port data.registry
+
+empty : String -> Int -> StateOf
+let empty epoch page_size = scoped epoch page_size (fun _ -> full)
+
+retain : Store -> Store
+let retain data =
+  let active = not (List.is_empty (Live.ports data.registry))
+  { ...data; feed = OrdersFeed.sync active data.feed }
+
+store : Store -> StateOf
+let store data = StateOf (retain data)
+
+source : StateOf -> Option Effects.Source
+let source (StateOf data) = OrdersFeed.ticket data.feed
+
+stats : StateOf -> { version : Int; listeners : Int; starts : Int; stops : Int; fanout : Int }
+let stats (StateOf data) = {
+  version = Repository.version data.repo
+  listeners = List.length (Live.ports data.registry)
+  starts = data.feed.starts
+  stops = data.feed.stops
+  fanout = data.feed.fanout
+}
+
+unknown : Work.Phase -> Bool
+let unknown = fun
+  | Work.Unknown _ -> true
+  | Work.Idle | Work.Loading | Work.ReadFailed | Work.Writing _ | Work.Checking _ -> false
 
 component OrdersTable {
   props { page_size : Int }
   input Search String
+  input SlowSearch String
   input GoTo Int
   input Ship String
+  input ShipAt Offer
+  input Sync Unit
 
   let init props = Work.initial props.page_size
 
   let receive = fun
-    | Search value -> Work.Search value
+    | Search value | SlowSearch value -> Work.Search value
     | GoTo page -> Work.GoTo page
     | Ship id -> Work.Ship id
+    | ShipAt offer -> Work.ShipAt offer.id offer.revision
+    | Sync _ -> Work.Sync
 
   let update = Work.update
   let commands = Work.policy
@@ -76,50 +175,76 @@ component OrdersTable {
 
   let expose model =
     match model.result with
-    | None -> Table.initial
+    | None -> { ...Table.initial; settled = model.settled; issued = model.issued; notice = model.notice }
     | Some page -> {
+      can_receive = true
       locked = model.phase != Work.Idle
+      settled = model.settled
+      issued = model.issued
+      notice = model.notice
+      unknown = unknown model.phase
       counts = { total = page.total; shipped = page.shipped }
       page = model.filter.page
       pages = page.pages
     }
 
   let view model =
-    let html =
-      match model.result with
-      | Some page when model.phase == Work.Idle -> Repository.render page
-      | _ -> Err "No completed page"
-    { revision = model.revision; html }
+    let rows = Option.with_default [] (Option.map Repository.public_rows model.result)
+    let retry_read =
+      model.phase == Work.ReadFailed || (model.phase == Work.Idle && Option.is_none model.result)
+    { revision = model.revision; rows; present = Option.is_some model.result; retry_read }
 }
 
 table : Store -> Live.Spec Model Msg Cmd Input Projection
 let table data = spec { page_size = data.size }
 
-frame : Commit -> Result Live.Error Frame
-let frame commit =
+/// Server-only diagnostic identities. A listening table may be detached,
+/// and a mounted writer temporarily unsubscribes during reconciliation.
+listeners : StateOf -> List Int
+let listeners (StateOf data) =
+  List.map .generation (Live.listeners (table data) OrdersFeed.changes data.registry)
+
+frame : Policy -> Commit -> Frame
+let frame policy commit =
   let view = commit.projection.view
-  match view.html with
-  | Err _ -> Err Live.Stale
-  | Ok html ->
-    Ok {
-      port = commit.port
-      revision = view.revision
-      props = commit.projection.props
-      html
-    }
+  {
+    can_ship = policy.can_ship
+    port = commit.port
+    revision = view.revision
+    props = { ...commit.projection.props; can_receive = policy.can_ship }
+    rows = view.rows
+    present = view.present
+  }
 
 /// This demo's repository is an immutable value, so a read needs no IO.
 /// An external repository would finish outside Ref.modify and return the
 /// same port and run ID to Live.resolve.
 load : Store -> Live.Access -> Commit -> Result Live.Error (Frame, Registry)
 let load data access commit =
+  let policy = data.policy access.owner
   match Command.starts commit.events with
   | [{ id; request = { value = Work.Load filter } }] ->
-    let page = Repository.load data.repo filter
-    let response = (commit.port, id, Work.Loaded (Some page))
+    let (message, _) =
+      Repository.perform access.owner (Work.Load filter) (Repository.read_for policy data.repo)
+    let response = (commit.port, id, message)
     let (result, registry) = Live.resolve (table data) access response data.registry
-    result |> Result.bind frame |> Result.map (_, registry)
+    Result.map (fun updated -> (frame policy updated, registry)) result
+  | [] -> Ok (frame policy commit, data.registry)
   | _ -> Err Live.Stale
+
+/// Only a failed or absent idle read needs new work here. An unsettled
+/// shipment stays under its existing run or the explicit receipt protocol.
+resume : Store -> Live.Access -> Live.Port -> (Result Live.Error Frame, StateOf)
+let resume data access previous =
+  let (result, registry) = Live.resume (table data) access previous data.registry
+  match result with
+  | Ok commit when commit.projection.view.retry_read ->
+    let (scheduled, next) = Live.send (table data) access (previous, [Sync ()]) registry
+    let refreshed = Result.bind (load { ...data; registry = next } access) scheduled
+    match refreshed with
+    | Ok (item, ready) -> (Ok item, store { ...data; registry = ready })
+    | Err reason -> (Err reason, StateOf data)
+  | _ -> (Result.map (frame (data.policy access.owner)) result, store { ...data; registry })
 
 attach :
   Live.Access ->
@@ -128,20 +253,22 @@ attach :
   StateOf ->
   (Result Live.Error Frame, StateOf)
 let attach access path port = fun
-  | StateOf data ->
+  | StateOf prior ->
+    // A mount can be the first event after the last detached lease expired.
+    let data = retain { ...prior; registry = Live.expire access.now prior.registry }
     match port with
     | Some previous when previous.path != path -> (Err Live.Stale, StateOf data)
-    | Some previous ->
-      let (result, registry) = Live.resume (table data) access previous data.registry
-      (Result.bind frame result, StateOf { ...data; registry })
+    | Some previous -> resume data access previous
     | None ->
       let (result, registry) = Live.mount (table data) access path data.registry
       match result with
-      | Err reason -> (Err reason, StateOf { ...data; registry })
+      | Err reason -> (Err reason, store { ...data; registry })
       | Ok commit ->
-        match load { ...data; registry } access commit with
+        // Publish subscription and initial read atomically. Every subsequent
+        // mutation sees the listener, even before the first frame is sent.
+        match load (retain { ...data; registry }) access commit with
         | Err reason -> (Err reason, StateOf data)
-        | Ok (item, ready) -> (Ok item, StateOf { ...data; registry = ready })
+        | Ok (item, ready) -> (Ok item, store { ...data; registry = ready })
 
 type alias Pending = Result Live.Error (List Frame, Store)
 
@@ -163,57 +290,166 @@ finish : Store -> Int -> Store -> List Notification -> Delivery
 let finish before now data changes =
   match List.fold_left (refresh now) (Ok ([], data)) changes with
   | Err reason -> (Err reason, StateOf before)
-  | Ok (rev, next) -> (Ok (List.reverse rev), StateOf next)
+  | Ok (rev, next) -> (Ok (List.reverse rev), store next)
 
 invalidate : Int -> Store -> (List Notification, Store)
 let invalidate now data =
   let (listeners, registry) = Live.notify (table data) now OrdersFeed.changes data.registry
-  (listeners, { ...data; registry })
+  let feed = { ...data.feed; fanout = data.feed.fanout + List.length listeners }
+  (listeners, { ...data; registry; feed })
 
-/// The Void application can commit a warehouse event without a browser
-/// message or a mounted page. The next mount reads the same repository.
+publish : Int -> Store -> Option Repo -> Delivery
+let publish now data = fun
+  | None -> (Ok [], store { ...data; registry = Live.expire now data.registry })
+  | Some repo ->
+    let (listeners, next) = invalidate now { ...data; repo }
+    finish data now next listeners
+
+/// A trusted application change also updates the catalog without viewers.
+change : Int -> Int -> OrdersFeed.Change -> StateOf -> Delivery
+let change now version event (StateOf data) =
+  publish now data (Repository.change version event data.repo)
+
+/// External callbacks must still belong to this resource lifetime.
+signal : Int -> Effects.Source -> (Int, OrdersFeed.Change) -> StateOf -> Delivery
+let signal now ticket (version, event) (StateOf data) =
+  let current = store { ...data; registry = Live.expire now data.registry }
+  if source current == Some ticket then change now version event current else (Ok [], current)
+
 receive_order : Int -> StateOf -> Delivery
-let receive_order now = fun
-  | StateOf data ->
-    match Repository.receive_order data.repo with
-    | None -> (Ok [], StateOf data)
-    | Some repo ->
-      let (listeners, next) = invalidate now { ...data; repo }
-      finish data now next listeners
+let receive_order now (StateOf data) = publish now data (Repository.receive_order data.repo)
 
-/// Work only requests a shipment for a visible, ready row. The repository
-/// checks the operation against its current row before changing any data.
-/// The writer is still in Writing when the feed fires. Its receipt starts
-/// its own read, so it never observes two refreshes for a single write.
-ship : Live.Access -> Store -> Store -> Commit -> Delivery
-let ship access before data commit =
-  let forbidden = (Err Live.Forbidden, StateOf before)
-  match Command.starts commit.events with
-  | [{ id; request = { value = Work.ShipOrder operation } }] ->
-    match Repository.ship data.repo operation with
-    | None -> forbidden
-    | Some repo ->
-      let (listeners, changed) = invalidate access.now { ...data; repo }
-      let reply = (commit.port, id, Work.Resolved operation Work.Committed)
-      let (result, registry) = Live.resolve (table changed) access reply changed.registry
-      match result with
-      | Err reason -> (Err reason, StateOf before)
-      | Ok writer ->
-        let self = { owner = access.owner; commit = writer }
-        finish before access.now { ...changed; registry } ([self] ++ listeners)
-  | _ -> forbidden
+/// Keep the admitted payload private. A ticket is valid only for the
+/// original port and run. A worker cannot supply a different order or owner.
+opaque type Ticket = Ticket String Live.Port (Command.Run Cmd) Bool
 
-send : Live.Access -> Live.Port -> Input -> StateOf -> Delivery
-let send access port input = fun
+run_id : Ticket -> Int
+let run_id (Ticket _ _ started _) = started.id
+
+writes : StateOf -> Int
+let writes = fun
+  | StateOf data -> Repository.writes data.repo
+
+type alias Admission = (Result Live.Error (Option Ticket, List Frame), StateOf)
+
+ignored : Policy -> Input -> Commit -> Store -> Admission
+let ignored policy input commit data =
+  let props = commit.projection.props
+  match input with
+  | ShipAt offer when props.settled == offer.id && props.issued == offer.revision -> (
+    Ok (None, [frame policy commit]),
+    StateOf data,
+  )
+  | Ship _ when not props.locked -> (Err Live.Forbidden, StateOf data)
+  | GoTo _ | Search _ | SlowSearch _ when not props.locked -> (Err Live.Stale, StateOf data)
+  | Ship _ | ShipAt _ | Sync _ | GoTo _ | Search _ | SlowSearch _ -> (Ok (None, []), StateOf data)
+
+allowed : Policy -> Input -> Bool
+let allowed policy = fun
+  | Ship id -> Repository.permitted policy id
+  | ShipAt offer -> Repository.permitted policy offer.id
+  | GoTo _ | Search _ | SlowSearch _ | Sync _ -> true
+
+begin : Live.Access -> Live.Port -> Input -> StateOf -> Admission
+let begin access port input = fun
+  | StateOf data when not (allowed (data.policy access.owner) input) -> (
+    Err Live.Forbidden,
+    StateOf data,
+  )
   | StateOf data ->
     let (result, registry) = Live.send (table data) access (port, [input]) data.registry
-    let next = { ...data; registry }
     match result with
-    | Err reason -> (Err reason, StateOf next)
+    | Err reason -> (Err reason, store { ...data; registry })
     | Ok commit ->
-      match input with
-      | Ship _ -> ship access data next commit
-      | Search _ | GoTo _ -> finish data access.now next [{ owner = access.owner; commit }]
+      match Command.starts commit.events with
+      | [run] ->
+        let lose =
+          match input with
+          | ShipAt offer -> offer.lose
+          | Ship _ | GoTo _ | Search _ | SlowSearch _ | Sync _ -> false
+        (Ok (Some (Ticket access.owner port run lose), []), store { ...data; registry })
+      | _ -> ignored (data.policy access.owner) input commit (retain { ...data; registry })
+
+/// A read captures an immutable catalog, without any receipts or sockets.
+/// Only the application loop may touch the authority for a write or lookup.
+opaque type Job = Read Ticket Repo Work.Filter | Protected Ticket
+opaque type Completion = ReadResult Ticket Msg | Transaction Ticket
+
+prepare : Ticket -> StateOf -> Job
+let prepare (Ticket owner port started lose) = fun
+  | StateOf data ->
+    let ticket = Ticket owner port started lose
+    match started.request.value with
+    | Work.Load filter -> Read ticket (Repository.read_for (data.policy owner) data.repo) filter
+    | Work.ShipOrder _ | Work.Receipt _ -> Protected ticket
+
+run : Job -> Completion
+let run = fun
+  | Read ticket repo filter ->
+    let (Ticket owner _ _ _) = ticket
+    let (message, _) = Repository.perform owner (Work.Load filter) repo
+    ReadResult ticket message
+  | Protected ticket -> Transaction ticket
+
+/// The synthetic application stores its order transition and receipt in a
+/// single immutable value. An external service must do both in a transaction.
+execute : Completion -> Repo -> (Msg, Repo)
+let execute completion repo =
+  match completion with
+  | ReadResult _ message -> (message, repo)
+  | Transaction (Ticket owner port started lose) ->
+    // Generations are unique per repository and survive a reconnect. Another
+    // tab of this principal must not inherit the winner's receipt.
+    let principal = Int.to_string port.generation ++ ":" ++ owner
+    let (result, next) = Repository.perform principal started.request.value repo
+    match result with
+    | Work.Resolved op _ when lose -> (Work.Resolved op Work.Uncertain, next)
+    | _ -> (result, next)
+
+authorized : Policy -> Cmd -> Bool
+let authorized policy = fun
+  | Work.Load _ -> true
+  | Work.ShipOrder op | Work.Receipt op -> Repository.permitted policy op.id
+
+/// Invalidate other views while the writer is still locked. Its own read
+/// waits for definitive evidence. Late results cannot commit the candidate.
+deliver : Live.Access -> Completion -> StateOf -> Delivery
+let deliver access completion = fun
+  | StateOf data ->
+    let ticket =
+      match completion with
+      | ReadResult ticket _ | Transaction ticket -> ticket
+    let (Ticket owner port started _) = ticket
+    if not access.allowed
+      || owner != access.owner
+      || not (authorized (data.policy owner) started.request.value) then
+      (Err Live.Forbidden, StateOf data)
+    else
+      let (message, repo) = execute completion data.repo
+      let changed = { ...data; repo }
+      let (listeners, next) =
+        if Repository.writes repo == Repository.writes data.repo then
+          ([], changed)
+        else
+          invalidate access.now changed
+      let reply = (port, started.id, message)
+      let (result, registry) = Live.resolve (table next) access reply next.registry
+      match result with
+      | Err reason -> (Err reason, StateOf data)
+      | Ok commit -> finish data access.now { ...next; registry } ([{ owner; commit }] ++ listeners)
+
+/// Deterministic host used by the pure scenarios. The live host commits
+/// begin before handing the ticket to its asynchronous supervisor.
+complete : Live.Access -> Ticket -> StateOf -> Delivery
+let complete access ticket data = deliver access (run (prepare ticket data)) data
+
+send : Live.Access -> Live.Port -> Input -> StateOf -> Delivery
+let send access port input data =
+  let (admission, next) = begin access port input data
+  match admission with
+  | Err reason -> (Err reason, next)
+  | Ok (None, frames) -> (Ok frames, next)
+  | Ok (Some ticket, _) -> complete access ticket next
 
 /// Server-side inspection only. Replay never invokes the repository.
 loads : Live.Access -> Live.Port -> StateOf -> Result Live.Error (List Work.Filter)
@@ -228,16 +464,36 @@ let loads access port = fun
 
 detach : Live.Access -> Live.Port -> StateOf -> StateOf
 let detach access port = fun
-  | StateOf data -> StateOf { ...data; registry = Live.detach access port data.registry }
+  | StateOf data -> store { ...data; registry = Live.detach access port data.registry }
 
 expire : Int -> StateOf -> StateOf
 let expire now = fun
-  | StateOf data -> StateOf { ...data; registry = Live.expire now data.registry }
+  | StateOf data -> store { ...data; registry = Live.expire now data.registry }
 
 close : Live.Access -> Live.Port -> StateOf -> StateOf
 let close access port = fun
-  | StateOf data -> StateOf { ...data; registry = Live.close access port data.registry }
+  | StateOf data -> store { ...data; registry = Live.close access port data.registry }
+
+/// Terminal state. A restart must use a new resource and epoch.
+shutdown : StateOf -> StateOf
+let shutdown (StateOf data) =
+  StateOf {
+    registry = Live.empty { epoch = data.feed.epoch; grace = 0; per_owner = 0 }
+    repo = Repository.shutdown data.repo
+    size = data.size
+    policy = fun _ -> { can_ship = false; show_amount = false; hidden = [] }
+    feed = OrdersFeed.sync false data.feed
+  }
 
 ports : StateOf -> List Live.Port
 let ports = fun
   | StateOf data -> Live.ports data.registry
+
+/// A blind retry may have lost the first frame before learning the port.
+/// Check ownership without replaying the command history or starting a load.
+owns : Live.Access -> Live.Port -> StateOf -> Bool
+let owns access port = fun
+  | StateOf data ->
+    match Live.snapshot (table data) access port data.registry with
+    | (Ok _, _) | (Err Live.Detached, _) -> true
+    | _ -> false

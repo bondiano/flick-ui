@@ -1,0 +1,287 @@
+{
+  "schema": 1,
+  "commandSchema": 1,
+  "projectionSchema": 1,
+  "program": "Orders.LivePage",
+  "path": "OrdersPage/OrdersTable[main]",
+  "interaction": 9,
+  "sources": {
+    "filters": "Orders.Filters",
+    "handlers": [
+      {
+        "message": "DraftChanged",
+        "line": 39,
+        "binding": "bind = draft"
+      },
+      {
+        "message": "Search",
+        "line": 27,
+        "binding": "on Search"
+      },
+      {
+        "message": "Reset",
+        "line": 30,
+        "binding": "on Reset"
+      }
+    ],
+    "ship": {
+      "module": "Orders.TableView",
+      "line": 31
+    },
+    "requests": "Orders.Work",
+    "server": {
+      "module": "Orders.LiveServer",
+      "line": 146
+    },
+    "commands": [
+      {
+        "command": "ShipOrder",
+        "policy": "Exhaust"
+      },
+      {
+        "command": "Receipt",
+        "policy": "Exhaust"
+      }
+    ]
+  },
+  "scenario": {
+    "loss": "BrowserReply",
+    "draft": "Ilya",
+    "applied": "Anna",
+    "order": "fixture-1042",
+    "generation": 1,
+    "revision": 1,
+    "writes": 1,
+    "operation": "fixture-1"
+  },
+  "checkpoint": {
+    "schema": 1,
+    "seq": 4,
+    "draft": "Anna",
+    "applied": "Anna",
+    "revision": 1,
+    "props": {
+      "total": 1,
+      "shipped": 0,
+      "page": 1,
+      "pages": 1,
+      "unknown": false,
+      "locked": false,
+      "issued": -1,
+      "can_receive": true,
+      "settled": false
+    },
+    "screen": {
+      "mounted": true,
+      "shown": true,
+      "page": true,
+      "visible": true,
+      "online": true,
+      "closed": false
+    }
+  },
+  "deliveries": [
+    {
+      "seq": 5,
+      "at": 2522.899999976158,
+      "type": "Ship",
+      "generation": 1,
+      "origin": "input",
+      "operation": "fixture-1"
+    },
+    {
+      "seq": 6,
+      "at": 2524,
+      "type": "DraftChanged",
+      "generation": 1,
+      "origin": "input",
+      "draft": "Ilya"
+    },
+    {
+      "seq": 7,
+      "at": 2574.099999964237,
+      "type": "Disconnected",
+      "generation": 1,
+      "origin": "delivery"
+    },
+    {
+      "seq": 8,
+      "at": 3122.7999999523163,
+      "type": "Projected",
+      "generation": 1,
+      "origin": "delivery",
+      "props": {
+        "total": 1,
+        "shipped": 1,
+        "page": 1,
+        "pages": 1,
+        "unknown": false,
+        "locked": false,
+        "issued": 1,
+        "can_receive": true,
+        "settled": true
+      },
+      "revision": 2,
+      "operation": "fixture-1"
+    }
+  ],
+  "resources": [
+    {
+      "stage": "lifecycle",
+      "generation": 1,
+      "ticket": 1,
+      "seq": 2,
+      "action": "Suppressed",
+      "origin": "online",
+      "at": 2523.599999964237
+    },
+    {
+      "stage": "source-close",
+      "generation": 1,
+      "at": 2573.699999988079
+    },
+    {
+      "stage": "widget-update",
+      "generation": 0,
+      "instance": 0,
+      "at": 3122.7999999523163
+    },
+    {
+      "stage": "source-open",
+      "generation": 1,
+      "at": 3123.099999964237
+    }
+  ],
+  "signals": [
+    {
+      "type": "Network",
+      "value": true,
+      "origin": "online",
+      "seq": 2,
+      "ticket": 1,
+      "generation": 1,
+      "at": 2523.599999964237
+    }
+  ],
+  "browser": [
+    {
+      "stage": "handler",
+      "at": 2522.899999976158,
+      "revision": 1
+    },
+    {
+      "stage": "send",
+      "at": 2523.399999976158,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "unknown",
+      "at": 2573.599999964237
+    },
+    {
+      "stage": "resumed",
+      "at": 3122.099999964237,
+      "revision": 2,
+      "generation": 1
+    },
+    {
+      "stage": "handler",
+      "at": 3122.7999999523163,
+      "revision": 2
+    },
+    {
+      "stage": "projection",
+      "at": 3123.099999964237,
+      "revision": 2,
+      "generation": 1
+    },
+    {
+      "stage": "ack",
+      "at": 3123.099999964237,
+      "revision": 2,
+      "generation": 1
+    }
+  ],
+  "server": [
+    {
+      "stage": "requested",
+      "at": 2229.680667,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "admitted",
+      "at": 2229.685375,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "started",
+      "at": 2229.714958,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "committed",
+      "at": 2229.8625,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "result",
+      "at": 2229.868792,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 1,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "projection",
+      "at": 2229.90925,
+      "command": "ShipOrder",
+      "policy": "Exhaust",
+      "runId": 2,
+      "requestId": 2,
+      "revision": 2,
+      "generation": 1,
+      "eventId": 2
+    },
+    {
+      "stage": "send",
+      "at": 2229.9505,
+      "revision": 2,
+      "generation": 1
+    }
+  ],
+  "expect": {
+    "writes": 1,
+    "executions": 1,
+    "effects": 0,
+    "status": "shipped"
+  }
+}

@@ -1,0 +1,72 @@
+/// A recording adapter per logical resource. Each acquisition gets a fresh
+/// emitter. Visibility can change without replacing that acquisition.
+module Ui.Test.Recording exposing (
+  Call(..),
+  Recorder,
+  create,
+  commit,
+  visible,
+  dispose,
+  calls,
+  active,
+)
+
+import Ref
+
+type Call = Mount | Update | Suspend | Resume | Dispose | Rejected
+  deriving Eq, Show
+
+type alias StateOf props = {
+  generation : Int
+  props : Option props
+  visible : Bool
+  calls : List Call
+}
+opaque type Recorder props = Recorder (Ref (StateOf props))
+
+create : Unit ->{Alloc} Recorder props
+let create () = Recorder (Ref.make { generation = 0; props = None; visible = true; calls = [] })
+
+calls : Recorder props ->{State} List Call
+let calls (Recorder cell) = List.reverse (Ref.get cell).calls
+
+active : Recorder props ->{State} Bool
+let active (Recorder cell) = Option.is_some (Ref.get cell).props
+
+emit : Ref (StateOf props) -> Int -> Unit ->{State} Bool
+let emit cell generation () =
+  let state = Ref.get cell
+  if state.generation == generation && Option.is_some state.props && state.visible then
+    true
+  else
+    Ref.set cell { ...state; calls = [Rejected] ++ state.calls }
+    false
+
+commit : Eq props => Recorder props -> props ->{State} (Unit ->{State} Bool)
+let commit (Recorder cell) props =
+  let state = Ref.get cell
+  let next =
+    match state.props with
+    | None -> {
+      props = Some props
+      generation = state.generation + 1
+      calls = [Mount] ++ state.calls
+      visible = true
+    }
+    | Some old when old == props -> state
+    | Some _ -> { ...state; props = Some props; calls = [Update] ++ state.calls }
+  Ref.set cell next
+  emit cell next.generation
+
+visible : Recorder props -> Bool ->{State} Unit
+let visible (Recorder cell) shown =
+  let state = Ref.get cell
+  if Option.is_some state.props && state.visible != shown then
+    let change = if shown then Resume else Suspend
+    Ref.set cell { ...state; visible = shown; calls = [change] ++ state.calls }
+
+dispose : Recorder props ->{State} Unit
+let dispose (Recorder cell) =
+  let state = Ref.get cell
+  if Option.is_some state.props then
+    Ref.set cell { ...state; props = None; calls = [Dispose] ++ state.calls }

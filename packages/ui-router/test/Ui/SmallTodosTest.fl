@@ -1,0 +1,92 @@
+module Ui.SmallTodosTest
+
+import Test exposing (expect, to)
+import Ui
+import Ui.Core as C
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Html as Html
+import Ui.Log as Log
+import Ui.Node as N
+
+type alias Todo = { id : String; title : String; done : Bool }
+type alias Model = { items : List Todo; active_only : Bool }
+type Edit = Rename String | Toggle
+type Msg = At String Edit | Reverse | Filter
+
+change : Edit -> Todo -> Todo
+let change edit item =
+  match edit with
+  | Rename title -> { ...item; title }
+  | Toggle -> { ...item; done = not item.done }
+
+update : Model -> Msg -> Model
+let update model = fun
+  | At id edit ->
+    let apply = fun item -> if item.id == id then change edit item else item
+    { ...model; items = List.map apply model.items }
+  | Reverse -> { ...model; items = List.reverse model.items }
+  | Filter -> { ...model; active_only = not model.active_only }
+
+/// Both controls emit local messages. Their parent adds the stable item ID.
+row : Todo -> N.Node Msg
+let row item =
+  let label = { name = "aria-label"; value = "Task " ++ item.id }
+  let editor = N.text_input item.title Rename |> Ui.decorate [label] []
+  N.row [editor, N.action Toggle (if item.done then "Reopen" else "Finish")]
+  |> N.map (At item.id)
+  |> N.keyed item.id
+
+visible : Model -> List Todo
+let visible model = if model.active_only then List.filter (not _.done) model.items else model.items
+
+todos : C.Program Model Msg (N.Node Msg) Unit
+let todos =
+  Ui.sandbox {
+    name = "Todos"
+    init = {
+      items = [
+        { id = "a"; title = "Read"; done = false },
+        { id = "b"; title = "Write"; done = false },
+      ]
+      active_only = false
+    }
+    update
+    view = fun model ->
+      N.stack [
+        N.action Reverse "Reverse",
+        N.action Filter (if model.active_only then "Show all" else "Active only"),
+        N.stack (List.map row (visible model)),
+      ]
+  }
+
+suite "small keyed TodoMVC" {
+  test "the helper preserves the explicit controlled field and accessible name" {
+    let item = { id = "a"; title = "Read"; done = false }
+    let attrs = [{ name = "value"; value = "Read" }, { name = "aria-label"; value = "Task a" }]
+    let input = N.element N.Input attrs [N.on_input Rename] []
+    let explicit = N.keyed "a" (N.row [input, N.action Toggle "Finish"])
+    let expected = Html.render explicit |> Result.with_default ""
+    expect (String.contains "aria-label=\"Task a\"" expected) |> to.equal true
+    expect (Html.render (row item)) |> to.equal (Ok expected)
+  }
+
+  test "a retained input edits its original item after reorder and filtering keeps the draft" {
+    let root = H.mount todos
+    let _ = H.dispatch root (BindingId 2) (N.InputEvent "Read more")
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    let _ = H.dispatch root (BindingId 2) (N.InputEvent "Read less")
+    let _ = H.dispatch root (BindingId 3) N.ClickEvent
+    let _ = H.dispatch root (BindingId 1) N.ClickEvent
+    expect (H.texts root) |> to.equal ["Reverse", "Show all", "Finish"]
+    expect (List.map .id (visible (H.model root))) |> to.equal ["b"]
+    expect (H.dispatch root (BindingId 2) (N.InputEvent "stale")) |> to.equal N.AllowDefault
+    let _ = H.dispatch root (BindingId 1) N.ClickEvent
+    expect (H.model root).items |> to.equal [
+      { id = "b"; title = "Write"; done = false },
+      { id = "a"; title = "Read less"; done = true },
+    ]
+    expect (Log.length (H.log root)) |> to.equal 6
+    expect (List.flat_map .commands (Log.entries (H.log root))) |> to.equal []
+    H.close root
+  }
+}

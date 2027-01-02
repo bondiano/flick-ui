@@ -1,32 +1,102 @@
 /// The demo has one authoritative order book. Each table loads its own
 /// filtered page and keeps only that snapshot until the next invalidation.
-module Orders.Repository exposing (Repo, initial, load, render, ship, receive_order)
+module Orders.Repository exposing (
+  Repo,
+  initial,
+  Policy,
+  full,
+  permitted,
+  read_for,
+  version,
+  change,
+  load,
+  render,
+  public_rows,
+  perform,
+  ship,
+  lookup,
+  writes,
+  read_snapshot,
+  shutdown,
+  receive_order,
+)
 
+import Orders.Feed exposing (Change(..))
+import Orders.Receipts as Receipts exposing (Verdict(..))
 import Orders.Server as Server
-import Orders.Work as Work
+import Orders.Work as Work exposing (OrdersRepo)
 
-opaque type Repo = Repo Server.Model (List String)
+type alias Policy = { can_ship : Bool; show_amount : Bool; hidden : List String }
 
-shipment : String -> Work.Shipment
-let shipment id = { id; version = 1; operation = "orders-private-operation:" ++ id }
+full : Policy
+let full = { can_ship = true; show_amount = true; hidden = [] }
+
+visible : Policy -> String -> Bool
+let visible policy id = not (List.any (== id) policy.hidden)
+
+permitted : Policy -> String -> Bool
+let permitted policy id = policy.can_ship && visible policy id
+
+type alias Stamp = { id : String; version : Int }
+type alias Clock = { current : Int; rows : List Stamp; writes : Int }
+opaque type Repo = Repo Server.Model Receipts.Book Clock
+
+version : Repo -> Int
+let version (Repo _ _ clock) = clock.current
+
+/// A move changes the feed cursor, but only a replacement changes the
+/// expected version of an existing row. A reinsert gets a fresh identity.
+advance : Int -> String -> Clock -> Clock
+let advance current id clock =
+  let other = List.filter (_.id != id) clock.rows
+  { ...clock; current; rows = [{ id; version = current + 1 }] ++ other }
+
+shipment : Clock -> String -> Work.Shipment
+let shipment clock id =
+  let version = Option.with_default 1 (Option.map .version (List.find (_.id == id) clock.rows))
+  let suffix = if version == 1 then "" else ":" ++ Int.to_string version
+  { id; version; operation = "orders-private-operation:" ++ id ++ suffix }
 
 initial : Repo
-let initial =
-  let table = Server.program.init
-  let shipped = List.filter (_.status == Server.Shipped) table.orders
-  Repo table (List.map (fun order -> (shipment order.id).operation) shipped)
+let initial = Repo Server.program.init [] { current = 0; rows = []; writes = 0 }
 
-row : Server.Order -> Work.Row
-let row order =
+/// Apply row and field authority before filtering, counting and pagination.
+/// A worker does not need receipts or clocks for excluded rows.
+read_for : Policy -> Repo -> Repo
+let read_for policy (Repo table _ clock) =
+  let mask = fun order -> if policy.show_amount then order else { ...order; amount = "—" }
+  let orders = List.filter (visible policy _.id) table.orders |> List.map mask
+  let rows = List.filter (visible policy _.id) clock.rows
+  Repo { ...table; orders } [] { ...clock; rows }
+
+read_snapshot : Repo -> Repo
+let read_snapshot = read_for full
+
+writes : Repo -> Int
+let writes (Repo _ _ clock) = clock.writes
+
+/// The process retains diagnostics only, never order data or receipt keys.
+shutdown : Repo -> Repo
+let shutdown (Repo _ _ clock) = Repo { orders = []; query = "" } [] { ...clock; rows = [] }
+
+lookup : String -> Work.Shipment -> Repo -> Work.Outcome
+let lookup owner operation (Repo _ book _) =
+  match Receipts.lookup owner operation book with
+  | Confirmed -> Work.Committed
+  | Denied | Conflict -> Work.Rejected
+  | Expired | Missing -> Work.Uncertain
+
+row : Clock -> Server.Order -> Work.Row
+let row clock order =
   let status =
     match order.status with
-    | Server.Ready -> Work.Ready (shipment order.id)
+    | Server.Ready -> Work.Ready (shipment clock order.id)
     | Server.Shipped -> Work.Shipped
     | Server.Pending -> Work.AwaitingPayment
   { id = order.id; customer = order.customer; amount = order.amount; status }
 
 load : Repo -> Work.Filter -> Work.Page
-let load (Repo table _) filter =
+let load (Repo table _ clock) filter =
   let selected = Server.transition table (Server.Search filter.query)
   let matching = List.filter (Server.matches selected.query) selected.orders
   let size = Int.max 1 filter.size
@@ -34,10 +104,12 @@ let load (Repo table _) filter =
   let shipped = List.length (List.filter (_.status == Server.Shipped) matching)
   let pages = if total == 0 then 1 else 1 + (total - 1) / size
   let rows =
-    if filter.page < 1 || filter.page > pages then
+    if filter.page < 1 then
       []
     else
-      List.drop ((filter.page - 1) * size) matching |> List.take size |> List.map row
+      List.drop ((Int.min pages filter.page - 1) * size) matching
+      |> List.take size
+      |> List.map (row clock)
   { rows; pages; shipped; total }
 
 /// Convert only display fields and status. A Work.Ready operation belongs
@@ -51,27 +123,92 @@ let display item =
     | Work.AwaitingPayment -> Server.Pending
   { id = item.id; customer = item.customer; amount = item.amount; status }
 
-render : Work.Page -> Result String String
-let render page = Server.render { query = ""; orders = List.map display page.rows }
+public_rows : Work.Page -> List Server.Order
+let public_rows page = List.map display page.rows
 
-/// Recheck the original action against the current row. A successful
-/// transition persists the receipt and changed status in one value.
-ship : Repo -> Work.Shipment -> Option Repo
-let ship (Repo table receipts) op =
-  let eligible =
-    List.any (fun order -> order.id == op.id && order.status == Server.Ready) table.orders
-  if not eligible || op != shipment op.id || List.contains op.operation receipts then
+render : Work.Page -> Result String String
+let render page = Server.render { query = ""; orders = public_rows page }
+
+/// Evaluate eligibility against the current row in the same transaction
+/// as receipt publication. A duplicate observes its original outcome.
+decide : String -> Repo -> Work.Shipment -> Work.Outcome
+let decide owner (Repo table book clock) op =
+  match Receipts.lookup owner op book with
+  | Missing ->
+    let eligible =
+      List.any (fun order -> order.id == op.id && order.status == Server.Ready) table.orders
+    if eligible && op == shipment clock op.id then Work.Committed else Work.Rejected
+  | Confirmed -> Work.Committed
+  | Denied | Conflict -> Work.Rejected
+  | Expired -> Work.Uncertain
+
+commit : String -> Work.Shipment -> Work.Outcome -> Repo -> Repo
+let commit owner op outcome (Repo table book clock) =
+  if Receipts.lookup owner op book != Missing || outcome == Work.Uncertain then
+    Repo table book clock
+  else
+    let accepted = outcome == Work.Committed
+    let changed = if accepted then Server.transition table (Server.Ship op.id) else table
+    let next =
+      if accepted then
+        advance (clock.current + 1) op.id { ...clock; writes = clock.writes + 1 }
+      else
+        clock
+    Repo changed (Receipts.record owner op accepted book) next
+
+/// The demo binds the same typed service as the deterministic fake. It
+/// returns a candidate book, installed only after Live.resolve accepts the
+/// original run. The caller can lose the reply but still keep the candidate.
+perform : String -> Work.Cmd -> Repo -> (Work.Msg, Repo)
+let perform owner cmd repo =
+  let api = {
+    list = fun filter -> Some (load repo filter)
+    ship_once = decide owner repo
+    lookup = (lookup owner _ repo)
+  }
+  let message = provide OrdersRepo api { Work.perform cmd }
+  match (cmd, message) with
+  | (Work.ShipOrder op, Work.Resolved _ result) -> (message, commit owner op result repo)
+  | _ -> (message, repo)
+
+ship : String -> Work.Shipment -> Repo -> (Work.Outcome, Repo)
+let ship owner op repo =
+  let (message, changed) = perform owner (Work.ShipOrder op) repo
+  match message with
+  | Work.Resolved _ result -> (result, changed)
+  | _ -> (Work.Uncertain, repo)
+
+replace : Server.Order -> Server.Order -> Server.Order
+let replace row old = if old.id == row.id then row else old
+
+/// Apply the authoritative mutation once before notifying any readers.
+change : Int -> Change -> Repo -> Option Repo
+let change current event (Repo table book clock) =
+  if current <= clock.current then
     None
   else
-    let changed = Server.transition table (Server.Ship op.id)
-    Some (Repo changed ([op.operation] ++ receipts))
+    let install = fun orders next -> Some (Repo { ...table; orders } book next)
+    match event with
+    | Upsert row ->
+      let orders =
+        if List.any (_.id == row.id) table.orders then
+          List.map (replace row) table.orders
+        else
+          [row] ++ table.orders
+      install orders (advance current row.id clock)
+    | Remove id ->
+      let rows = List.filter (_.id != id) clock.rows
+      install (List.filter (_.id != id) table.orders) { ...clock; current; rows }
+    | MoveFirst id ->
+      let (front, rest) = List.partition (_.id == id) table.orders
+      install (front ++ rest) { ...clock; current }
 
 /// The demo's external source may redeliver the same order. Only its first
 /// delivery changes the repository and calls for a new projection.
 receive_order : Repo -> Option Repo
-let receive_order (Repo table receipts) =
+let receive_order (Repo table receipts clock) =
   let order = { id = "1043"; customer = "Елена Зайцева"; amount = "7 260 ₽"; status = Server.Ready }
   if List.any (_.id == order.id) table.orders then
     None
   else
-    Some (Repo { ...table; orders = [order] ++ table.orders } receipts)
+    change (clock.current + 1) (Upsert order) (Repo table receipts clock)

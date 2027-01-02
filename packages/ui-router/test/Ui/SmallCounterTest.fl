@@ -1,0 +1,96 @@
+module Ui.SmallCounterTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui
+import Ui.Core as C
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N
+
+type Msg = Increment | Reset
+  deriving Eq, Show
+
+update : Int -> Msg -> Int
+let update count = fun
+  | Increment -> count + 1
+  | Reset -> 0
+
+view : Int -> N.Node Msg
+let view count = N.row [N.text (show count), N.action Increment "Add", N.action Reset "Reset"]
+
+counter : C.Program Int Msg (N.Node Msg) Unit
+let counter = Ui.sandbox { name = "Counter"; init = 0; update; view }
+
+/// Save owns its result, while the original counter stays reusable.
+type PageMsg = Count Msg | Save | Saved Int
+  deriving Eq, Show
+
+type Cmd = Store Int
+  deriving Eq, Show
+
+type alias Page = { count : Int; saved : Option Int }
+
+page : C.Program Page PageMsg (N.Node PageMsg) Cmd
+let page = {
+  name = "Page"
+  init = { count = counter.init; saved = None }
+  update = fun model msg ->
+    match msg with
+    | Count action -> C.stay { ...model; count = update model.count action }
+    | Save -> C.with_cmd model (Store model.count)
+    | Saved value -> C.stay { ...model; saved = Some value }
+  view = fun model -> N.stack [N.map Count (view model.count), N.action Save "Save"]
+}
+
+suite "small counter" {
+  test "the explicit program uses the same model-only transition" {
+    let explicit = {
+      ...counter
+      update = fun count msg -> C.stay (update count msg)
+      view = fun count ->
+        N.row [
+          N.text (show count),
+          N.button [N.on_click Increment] [N.text "Add"],
+          N.button [N.on_click Reset] [N.text "Reset"],
+        ]
+    }
+    let root = H.mount explicit
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    expect (H.texts root) |> to.equal ["1", "Add", "Reset"]
+    let _ = H.dispatch root (BindingId 1) N.ClickEvent
+    expect (H.model root) |> to.equal 0
+    H.close root
+  }
+
+  test "two local clicks have no commands" {
+    let root = H.mount counter
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    expect (H.texts root) |> to.equal ["2", "Add", "Reset"]
+    expect (Log.replay counter.update 0 (H.log root)) |> to.equal (2, [])
+    H.close root
+  }
+
+  test "saving captures the value at click time and replay leaves the driver alone" {
+    let root = H.mount page
+    let owner = { path = C.root_path page.name; generation = -1 }
+    let calls = Ref.make 0
+    let _ = H.manage root {
+      root = owner
+      describe = fun value -> { owner; name = "save"; policy = C.Exhaust; value }
+      subscriptions = fun _ -> []
+      perform = fun _ -> Ref.update calls (+ 1)
+    }
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    let _ = H.dispatch root (BindingId 2) N.ClickEvent
+    let _ = H.dispatch root (BindingId 1) N.ClickEvent
+    expect (H.resolve root 0 (Saved 1)) |> to.equal true
+    let log = H.log root
+    expect (List.map .msg (Log.entries log)) |> to.equal [Count Increment, Save, Count Reset, Saved 1]
+    expect (List.map .commands (Log.entries log)) |> to.equal [[], [Store 1], [], []]
+    expect (Log.replay page.update page.init log) |> to.equal ({ count = 0; saved = Some 1 }, [Store 1])
+    expect (Ref.get calls) |> to.equal 2
+    H.close root
+  }
+}

@@ -1,6 +1,6 @@
 /// The complete browser-facing surface of the server table. The private
 /// program, session, storage and domain messages live in Orders.LiveServer.
-module Orders.Table exposing (Input(..), Counts, Props, Config, Ports, server, initial)
+module Orders.Table exposing (Input(..), Counts, Offer, Props, Config, Ports, server, initial)
 
 import Ui.Page
 import Ui.Syntax exposing (plugin ports)
@@ -8,10 +8,34 @@ import Ui.Syntax exposing (plugin ports)
 type alias Counts = { total : Int; shipped : Int }
   deriving Schema
 
-type alias Props = { locked : Bool; counts : Counts; page : Int; pages : Int }
+/// The revision binds a user action to the rows actually displayed.
+/// The demo can discard the authority's reply after committing the change.
+type alias Offer = { id : String; revision : Int; lose : Bool }
   deriving Schema
+
+type alias Props = {
+  can_receive : Bool
+  locked : Bool
+  unknown : Bool
+  settled : String
+  issued : Int
+  notice : String
+  counts : Counts
+  page : Int
+  pages : Int
+} deriving Schema
 
 ports OrdersTable {}
 
 initial : Props
-let initial = { locked = true; counts = { total = 0; shipped = 0 }; page = 1; pages = 1 }
+let initial = {
+  can_receive = true
+  locked = true
+  unknown = false
+  settled = ""
+  issued = -1
+  notice = ""
+  counts = { total = 0; shipped = 0 }
+  page = 1
+  pages = 1
+}

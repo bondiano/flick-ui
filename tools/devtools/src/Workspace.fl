@@ -57,7 +57,7 @@ let card item =
     item.key
     (N.stack [
       N.text (item.props.label ++ " / total " ++ show item.stores.total),
-      N.fragment (N.map_nodes (At item.key) [Counter.app.view item.model]),
+      N.map (At item.key) (Counter.app.view item.model),
     ])
 
 view : Model -> N.Node Msg

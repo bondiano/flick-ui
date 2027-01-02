@@ -1,0 +1,92 @@
+/// Portable witness for a validated synthetic fixture. No driver is attached.
+/// The fake authority counts attempts independently of the visible table.
+module Orders.Export exposing (Fixture, live, http)
+
+import Orders.Authority as Authority
+import Orders.Client as Client
+import Orders.Contract as Contract
+import Orders.Filters as Filters
+import Orders.LiveServer as Server
+import Orders.Receipts as Receipt
+import Orders.Requests as Requests
+import Orders.Scenario exposing (Action(..), Loss(..), schedule)
+import Orders.ScenarioPair as Pair
+import Orders.Server as Rows
+import Orders.Table as Table
+import Ref
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Test.Replay as Replay
+import Ui.Test.Story as Story
+
+type alias Fixture = { applied : String; draft : String }
+
+live : Loss -> Fixture ->{Alloc, State; AssertionFailed} Unit
+let live loss fixture =
+  let state = Ref.make (Server.bounded "offline" 25 (fun _ -> Server.full))
+  let peer = Pair.create state "operator" loss
+  let act = fun index step ->
+    match step.action with
+    | Edit _ ->
+      let text = if index == 0 then fixture.applied else fixture.draft
+      Pair.action [peer] peer (index, { ...step; action = Edit text })
+    | Ready | Confirmed -> Pair.advance [peer] peer step.at
+    | Enter | ShipTwice _ | Unknown | SyncTwice | Resume -> Pair.action [peer] peer (index, step)
+  List.each
+    (fun (i, step) -> act i step)
+    (List.map_indexed (fun i step -> (i, step)) (schedule loss))
+  let ship = Table.ShipAt { id = "1042"; revision = 1; lose = loss == WarehouseReply }
+  let lookup = if loss == WarehouseReply then [Table.Sync ()] else []
+  expect (Ref.get peer.sent) |> to.equal ([Table.Search fixture.applied, ship] ++ lookup)
+  let page = (Host.model peer.root).page
+  expect (page.filters.draft, page.pending, page.props.unknown)
+  |> to.equal (fixture.draft, "", false)
+  let orders = (Host.model peer.root).rows
+  let shipped = List.any (fun row -> row.id == "1042" && row.status == "shipped") orders
+  expect (shipped, Server.writes (Ref.get state)) |> to.equal (true, 1)
+  expect (List.contains "Отправлен" (Host.texts peer.root)) |> to.equal true
+  Pair.close peer
+  expect (Server.ports (Ref.get state)) |> to.equal []
+
+http : Fixture ->{Alloc, State; AssertionFailed} Unit
+let http fixture =
+  let table = Rows.transition Rows.program.init (Rows.Search fixture.applied)
+  let start = {
+    ...Client.program.init
+    applied = fixture.applied
+    filters = { draft = fixture.applied }
+    count = List.length (List.filter (Rows.matches table.query) table.orders)
+  }
+  let spec = { ...Client.program; init = start }
+  let root = Story.given spec start
+  let op = { id = "1042"; operation = "fixture-1"; version = 1; query = fixture.applied }
+  Story.send root (Client.Ship op.id op.operation)
+  let (reply, book) = Authority.apply "operator" (Authority.Submit op) Authority.initial
+  match reply with
+  | Authority.Sent _ 1 -> ()
+  | _ -> Test.mismatch "expected one committed shipment before the lost reply"
+  Story.send root Client.Failed
+  expect (Client.uncertain (Host.model root)) |> to.equal true
+  Story.send root (Client.Filter (Filters.DraftChanged fixture.draft))
+  Story.send root (Client.Ship op.id "other")
+  Story.send root Client.Sync
+  let (receipt, after) = Authority.apply "operator" (Authority.Lookup op) book
+  expect receipt |> to.equal (Authority.ResultOf Receipt.Confirmed 1)
+  Story.send root (Client.Received (Requests.Checked (Contract.Committed op 1)))
+  let page = { count = start.count; revision = 1 }
+  Story.send root (Client.Received (Requests.Loaded page))
+  let log = Host.log root
+  let commands = List.flat_map .commands (Log.entries log)
+  expect commands
+  |> to.equal [
+    Client.Http (Requests.ShipOrder op),
+    Client.Http (Requests.Receipt op),
+    Client.Http (Requests.LoadOrders { query = fixture.applied }),
+  ]
+  let final = Host.model root
+  expect (final.applied, final.filters.draft) |> to.equal (fixture.applied, fixture.draft)
+  expect (final.phase, Authority.revision after) |> to.equal (Client.Idle, 1)
+  Host.close root
+  let replayed = Replay.run spec log
+  expect (Option.map .model (List.last replayed)) |> to.equal (Some final)

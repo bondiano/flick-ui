@@ -1,0 +1,63 @@
+/// Symbolic commands contain no platform handles and cannot grant user
+/// activation. Keep an owner's type constructor and profile module-private.
+module Ui.Local exposing (
+  Profile,
+  Capabilities,
+  FocusCapability(..),
+  ScrollCapability(..),
+  Target,
+  Marker,
+  Request,
+  Operation(..),
+  Outcome(..),
+  require,
+  target,
+  marker,
+  focus,
+  scroll,
+  inspect,
+)
+
+type FocusCapability = CanFocus
+type ScrollCapability = CanScroll
+
+/// Each adapter supplies these witnesses where the owner is declared.
+/// A gesture-gated picker is intentionally absent from this profile.
+type alias Capabilities = { focus : FocusCapability; scroll : ScrollCapability }
+
+opaque type Profile owner = Profile
+
+require : owner -> Capabilities -> Profile owner
+let require _ _ = Profile
+
+/// Public projection data. The host supplies the committed root, instance
+/// scope and target generation, none of which can be set by these values.
+type alias Marker = { target : String; key : String }
+
+opaque type Target owner = Target Marker
+
+target : Profile owner -> String -> String -> Target owner
+let target _ name key = Target { target = name; key }
+
+marker : Profile owner -> Target owner -> Marker
+let marker _ (Target value) = value
+
+type Operation = Focus | Scroll
+  deriving Eq, Show
+
+opaque type Request owner = Request Operation (Target owner)
+
+focus : Profile owner -> Target owner -> Request owner
+let focus _ ref = Request Focus ref
+
+scroll : Profile owner -> Target owner -> Request owner
+let scroll _ ref = Request Scroll ref
+
+/// Hosts and test recorders read the same pure description.
+inspect : Profile owner -> Request owner -> (Operation, Marker)
+let inspect profile (Request op ref) = (op, marker profile ref)
+
+/// Only this finite result crosses back into update. Cancelled and Denied
+/// refer to a local gesture; a replay cannot synthesize the gesture itself.
+type Outcome = Applied | Absent | Hidden | Replaced | Unsupported | Cancelled | Denied | Failed
+  deriving Eq, Show, Schema
