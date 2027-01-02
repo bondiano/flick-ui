@@ -12,7 +12,7 @@ module Ui.Desktop exposing (
 import Scope
 import Ui.Core exposing (Program)
 import Ui.Desktop.Frame exposing (boxes, event)
-import Ui.Host as H exposing (BindingId(..), MountedRoot)
+import Ui.Host as H exposing (BindingId(..), MountedRoot, NodeId(..))
 import Ui.Log as Log
 import Ui.Node exposing (Node)
 
@@ -29,6 +29,9 @@ commit :
   Bool
 foreign commit from "host:desktop" "commit"
 
+reorder : (Int, List Int) ->{IO} Bool
+foreign reorder from "host:desktop" "reorder"
+
 receive : Unit ->{IO} (Int, String, String)
 foreign receive from "host:desktop" "receive"
 
@@ -43,6 +46,12 @@ let request name payload = request_pair (name, payload)
 
 flush : MountedRoot m e c ->{IO, State} Bool
 let flush root = commit (List.flat_map (boxes (-1)) (H.snapshot root))
+
+flush_since : MountedRoot m e c -> Int ->{IO, State} Bool
+let flush_since root before =
+  match H.order_since root before with
+  | Some (NodeId parent, children) -> reorder (parent, List.map (fun (NodeId id) -> id) children)
+  | None -> flush root
 
 type alias Execute cmd msg = cmd ->{IO, Alloc, State} Option msg
 
@@ -86,7 +95,7 @@ let rec loop root handler cursor pending =
   | Some rest ->
     if (H.stats root).commits == before then
       loop root handler cursor rest
-    else if flush root then
+    else if flush_since root before then
       let entries = Log.entries (H.log root)
       let commands = List.flat_map .commands (List.drop cursor entries)
       loop root handler (List.length entries) (List.append rest commands)

@@ -42,6 +42,19 @@ then creates a new B. The [renderer](../renderer/) owns native windows.
   producers may post `Inbox::poll()` to have the guest read a result.
   With an existing root use `run_service_root root execute poll` and defer
   `close_root root` in the owning scope.
+- For a model change that only permutes keyed siblings, register
+  `Ui.Host.track_order root project`. The pure callback compares the old
+  and new models. Return `Some { path = [0, 1]; keys }` for the second
+  element under the single root element, with every new child key in
+  order. Return `None` if any content, attribute, event payload or handler
+  behavior changes. Paths use child indices after flattening fragments.
+  Invalid paths and incomplete permutations use regular reconciliation.
+  Batched deliveries and missed commits always send full frames.
+- The guest calls `host:desktop.reorder` with a parent ID and the ordered
+  child IDs. The runner validates the permutation against the last accepted
+  preorder and moves complete subtrees before offering the usual receipt.
+  Rebuild the external runner when updating the guest package. An older
+  runner lacks this host function.
 - `Runner::launch(image, module, wake)` starts one worker under the VM's
   untrusted sandbox. Link errors report `Error::Launch`. The worker runs
   Reference in 32,768-fuel slices. At a suspended host call it parks on

@@ -5,6 +5,7 @@ import Desk.Port as Port exposing (Port)
 import Desk.Sessions as D exposing (Change, Command(..), Sessions)
 import Scope
 import Ui.Desktop as Desktop
+import Ui.Host as Host
 import Ui.Store as Store
 
 publish : Store.Provider Sessions Change -> List Change ->{State} Option Msg
@@ -30,6 +31,7 @@ let run port = scope {
   | None -> Store.close provider
   | Some root ->
     Scope.defer (fun _ -> Desktop.close_root root)
+    Host.track_order root App.order_change
     if Store.bind provider root Changed then
       Desktop.run_service_root root (execute provider port) (fun () ->
         publish provider (port.poll ())

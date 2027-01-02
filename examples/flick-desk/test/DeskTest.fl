@@ -15,6 +15,7 @@ suite "Desk" {
   test "controlled drafts, stable rows and deterministic service" {
     let provider = Store.create D.definition (fun () -> ())
     let root = Host.mount (App.program D.definition.init)
+    Host.track_order root App.order_change
     expect (Store.bind provider root Changed) |> to.equal true
     let requests = fun () -> Story.commands root (Core.root_path "Desk")
     let publish = fun change ->
@@ -28,7 +29,12 @@ suite "Desk" {
     ignore (Scene.type_text root (Label "Prompt") "second")
     expect (requests ()) |> to.equal [Write (Draft "Beta" "second")]
     publish (Draft "Beta" "second")
+    let before = (Host.stats root).commits
+    let beta = (Scene.find root (Text "Beta")).id
     ignore (Scene.click root (Text "Reorder"))
+    expect (Option.map (fun (_, ids) -> ids) (Host.order_since root before))
+      |> to.equal (Some [beta, alpha])
+    Scene.expect_attr root (Label "Prompt") "value" (Some "second")
     expect (Scene.find root (Text "Alpha")).id |> to.equal alpha
     ignore (Scene.click root (Text "Alpha"))
     Scene.expect_attr root (Label "Prompt") "value" (Some "first")

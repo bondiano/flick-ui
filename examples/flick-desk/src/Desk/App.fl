@@ -1,10 +1,11 @@
-module Desk.App exposing (Model, Msg(..), program)
+module Desk.App exposing (Model, Msg(..), program, order_change)
 
 import Desk.Composer as C
 import Desk.Selection as S
 import Desk.Sessions as D exposing (Change(..), Command(..), Session, Sessions)
 import Desk.Transcript as T
 import Ui.Core as Core
+import Ui.Host exposing (ChildOrder)
 import Ui.Node as N exposing (Node)
 import Ui.Store as Store
 
@@ -35,11 +36,26 @@ let row selection item =
   let node = S.view (row_props id) selection
   N.fragment (N.map_nodes (Select id) [N.keyed id node])
 
+ordered_sessions : Bool -> Sessions -> Sessions
+let ordered_sessions reversed sessions = if reversed then List.reverse sessions else sessions
+
+// Only the session row (second child of the outer stack) depends on reversed.
+// Its buttons always select their captured session ID, regardless of position.
+order_change : Model -> Model -> Option ChildOrder
+let order_change before after =
+  let reversed = after.selection.reversed
+  let selection = { ...before.selection; reversed }
+  if before.selection.reversed == reversed || { ...before; selection } != after then
+    None
+  else
+    let keys = List.map .key.id (ordered_sessions reversed after.sessions)
+    Some { path = [0, 1]; keys }
+
 draw : Model ->{Store.Read Sessions} Node Msg
 let draw model =
   let selected = model.selection.selected
   let sessions = Option.with_default [] (Store.read ())
-  let ordered = if model.selection.reversed then List.reverse sessions else sessions
+  let ordered = ordered_sessions model.selection.reversed sessions
   match D.find sessions selected with
   | None -> N.empty
   | Some item ->

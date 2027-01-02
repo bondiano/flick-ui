@@ -18,7 +18,7 @@ struct State {
     queue: VecDeque<Input>,
     active: HashSet<(i32, String)>,
     pending: Option<Vec<Node>>,
-    accepted: bool,
+    accepted: Option<Vec<Node>>,
     failure: Option<Error>,
     stats: Stats,
 }
@@ -27,6 +27,7 @@ impl State {
     fn close(&mut self) {
         self.closed = true;
         self.pending = None;
+        self.accepted = None;
         self.queue.clear();
         self.active.clear();
     }
@@ -110,7 +111,9 @@ impl Frame {
                 input.binding == -2 || bindings.contains(&(input.binding, input.event.clone()))
             });
             state.active = bindings;
-            state.accepted = true;
+            // Return the copied preorder to the VM worker as the base for a
+            // subsequent move. Never retain a rejected or pending projection.
+            state.accepted = Some(std::mem::take(&mut self.nodes));
             state.stats.commits += 1;
             mailbox.ready.notify_one();
         }
@@ -151,7 +154,7 @@ impl Mailbox {
             return false;
         }
         state.pending = Some(nodes);
-        state.accepted = false;
+        state.accepted = None;
         true
     }
 
@@ -171,9 +174,13 @@ impl Mailbox {
         let state = self.state.lock().unwrap();
         let state = self
             .ready
-            .wait_while(state, |s| !s.accepted && !s.closed)
+            .wait_while(state, |s| s.accepted.is_none() && !s.closed)
             .unwrap();
         !state.closed
+    }
+
+    pub(crate) fn take_accepted(&self) -> Option<Vec<Node>> {
+        self.state.lock().unwrap().accepted.take()
     }
 
     pub(crate) fn wait_for_input(&self) -> Option<Input> {

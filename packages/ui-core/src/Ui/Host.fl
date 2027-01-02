@@ -8,6 +8,9 @@ module Ui.Host exposing (
   MountedRoot,
   mount,
   mount_runtime,
+  ChildOrder,
+  track_order,
+  order_since,
   scopes,
   on_scope_close,
   on_close,
@@ -132,7 +135,15 @@ type alias Runtime model msg cmd = {
   release : model -> model
 }
 
+/// Child indices from the root container and the complete new key order.
+/// As in reconciliation, fragments and empty nodes consume no sibling slot.
+type alias ChildOrder = { path : List Int; keys : List String }
+
+type alias Move = (NodeId, List NodeId)
+
 type alias RootState model msg cmd = {
+  projection : Option (model -> model -> Option ChildOrder)
+  moved : Option Move
   runtime : Runtime model msg cmd
   model : model
   tree : MountedNode
@@ -358,11 +369,10 @@ let node_slot index = fun
 
 // Each old slot can be claimed once. Even malformed duplicate keys must
 // neither share a binding nor leave an unreachable node mounted.
-index_children : List MountedNode -> List (Node msg) -> (List MountedNode, List MountedNode)
-let index_children old next =
+index_children : List MountedNode -> List Slot -> (List MountedNode, List MountedNode)
+let index_children old slots =
   let entries = List.map_indexed (fun i node -> (mounted_slot i node, (i, node))) old
   let index = HashMap.from_list EqHash.canonical entries
-  let slots = List.map_indexed node_slot next
   let (used, aligned) =
     List.map_accum
       HashSet.empty
@@ -389,7 +399,52 @@ let align_children old next =
     // Positional slots retain their indices and cannot qualify.
     match (previous, current) with
     | ([a, b], [x, y]) when a == y && b == x -> (List.reverse old, [])
-    | _ -> index_children old next
+    | _ -> index_children old current
+
+// Claim each old key exactly once. Reuse the normal keyed matcher, including
+// its duplicate-key handling, for permutations longer than a simple swap.
+ordered_children : List MountedNode -> List String -> Option (List MountedNode, List NodeId)
+let ordered_children old keys =
+  if List.length old != List.length keys then
+    None
+  else
+    match (old, keys) with
+    | ([MElement a, MElement b], [x, y]) when x != y && a.key == Some y && b.key == Some x ->
+      Some (List.reverse old, [b.id, a.id])
+    | _ ->
+      let (aligned, stale) = index_children old (List.map ByKey keys)
+      let ids =
+        List.filter_map
+          (fun
+            | MElement child -> Some child.id
+            | MEmpty -> None
+            | MText _ _ -> None
+            | MFragment _ -> None
+            | MBoundary _ _ -> None
+          )
+          aligned
+      if List.is_empty stale && List.length ids == List.length keys then
+        Some (aligned, ids)
+      else
+        None
+
+move_at : List MountedNode -> List Int -> List String -> Option (List MountedNode, Move)
+let rec move_at nodes path keys =
+  match path with
+  | [] -> None
+  | [index, ...rest] ->
+    match List.get index nodes with
+    | Some (MElement el) ->
+      let replace = fun children -> List.set index (MElement { ...el; children }) nodes
+      if List.is_empty rest then
+        Option.map
+          (fun (children, ids) -> (replace children, (el.id, ids)))
+          (ordered_children el.children keys)
+      else
+        Option.map
+          (fun (children, moved) -> (replace children, moved))
+          (move_at el.children rest keys)
+    | _ -> None
 
 rec {
   patch_children :
@@ -485,6 +540,8 @@ let prepare ready runtime initial =
   }
   let (tree, patch) = mount_node (Fragment [runtime.view initial]) initial_patch
   let state = {
+    projection = None
+    moved = None
     runtime
     model = initial
     tree
@@ -526,6 +583,34 @@ let program_runtime program =
 mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
 let mount program = mount_runtime (program_runtime program) program.init
 
+/// Opt in only when the two models produce identical content and handler
+/// behavior except for one keyed sibling permutation. Return None otherwise.
+/// Invalid paths, missing children and duplicate keys fall back to a full patch.
+track_order : MountedRoot model msg cmd -> (model -> model -> Option ChildOrder) ->{State} Unit
+let track_order root project =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      if st.closed then ((), st) else ((), { ...st; projection = Some project })
+    )
+
+/// A delta is valid only against the immediately preceding committed tree.
+order_since : MountedRoot model msg cmd -> Int ->{State} Option (NodeId, List NodeId)
+let order_since root previous =
+  match root with
+  | MountedRoot cell ->
+    let st = Ref.get cell
+    if st.closed || not st.ready || st.commits != previous + 1 then None else st.moved
+
+project_order : RootState model msg cmd -> model -> Option (List MountedNode, Move)
+let project_order st model =
+  match (st.projection, st.tree) with
+  | (Some project, MFragment nodes) ->
+    match project st.model model with
+    | Some order -> move_at nodes order.path order.keys
+    | None -> None
+  | _ -> None
+
 refresh : Int -> RootState model msg cmd -> RootState model msg cmd
 let refresh seq st =
   match st.driver with
@@ -554,8 +639,12 @@ let reduce st (source, msg) =
   | [] -> st
   | [first, ...rest] ->
     let deliveries = List.append [{ ...first; source }] rest
-    let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
-    let updated = { ...st; model; tree; patch }
+    let updated =
+      match project_order st model with
+      | Some (nodes, move) -> { ...st; model; tree = MFragment nodes; moved = Some move }
+      | None ->
+        let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
+        { ...st; model; tree; patch; moved = None }
     List.fold_left record_delivery (refresh (Log.length st.log) updated) deliveries
 
 batch : RootState model msg cmd -> List (MsgSource, msg) -> RootState model msg cmd
@@ -564,7 +653,8 @@ let batch st messages =
   if Log.length next.log == Log.length st.log then
     st
   else
-    { ...next; patch = commit next.patch; commits = st.commits + 1 }
+    let moved = if List.length messages == 1 then next.moved else None
+    { ...next; moved; patch = commit next.patch; commits = st.commits + 1 }
 
 apply_message : RootState model msg cmd -> MsgSource -> msg -> RootState model msg cmd
 let apply_message st source msg = batch st [(source, msg)]
@@ -602,6 +692,8 @@ let close_state st =
       {
         ...st
         tree = MEmpty
+        projection = None
+        moved = None
         activity = Fx.shutdown (Log.length st.log) st.activity
         queue = []
         model = st.runtime.release st.model
