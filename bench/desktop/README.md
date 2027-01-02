@@ -98,6 +98,55 @@ release и p99 до 8,3 мс включительно. Сравнивайте п
 Проба истории приложения учитывает очередь событий и не входит в три
 целевых сценария. Бюджет без окна не гарантирует 120 кадров/с на дисплее.
 
+## Release results · Результаты release
+
+All three budgets are enforced. The [Linux run](https://github.com/bondiano/flick-ui/actions/runs/53276492234)
+used UI `ba1db61894e0fc7295b1e818b2a45358ee86662c` and VM
+[`bf5f71080efdedfc47b0037f7acfb0ed114cbfdc`](https://github.com/bondiano/flick-lang/commit/bf5f71080efdedfc47b0037f7acfb0ed114cbfdc).
+One x64 Intel Xeon 6975P-C runner, Linux 7.0.0-1021-aws, Rust 1.100.1,
+Flick 0.5.0. Three fresh processes with five warmups and 120 timed frames
+each, seed 0, stride 197. Each timing cell below gives p50 / p99 in ms.
+The budgets record the complete sample summary from the run with the
+highest p99 for each workload. No frames were discarded after warmup.
+
+| Workload | [Run 1](linux-x64/1.json) | [Run 2](linux-x64/2.json) | [Run 3](linux-x64/3.json) | Allocations per frame |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 rows | 0.260 / 0.357 | 0.265 / 0.303 | 0.263 / 0.348 | 203 |
+| 1,000 widgets | 0.026 / 0.035 | 0.026 / 0.037 | 0.032 / 0.048 | 83 |
+| Event stream | 0.016 / 0.041 | 0.017 / 0.040 | 0.020 / 0.044 | 120 |
+| History probe | 0.965 / 1.201 | 0.934 / 0.993 | 0.932 / 0.997 | 5,419–5,422 |
+
+Все три порога включены. В каждой ячейке таблицы приведены p50 и p99
+в миллисекундах за отдельный запуск. Последний столбец показывает число
+выделений памяти на кадр. Для каждого сценария в бюджете сохранены данные
+запуска с наибольшим p99. Все 120 кадров каждого запуска вошли в расчёт.
+
+### Profiling · Профилирование
+
+Before changing the representation, a separate Samply profile on an M4 Max
+at UI `ec0499a54157fde043c11b5a251d8f9e91803a7c` (original VM below)
+put 91.6% of weighted samples on the benchmark thread under
+`EmbeddedVm::step`, 80.9% under Reference `Machine::step` and 15.9%
+under `returned_frame`. These inclusive shares overlap. The three timed
+list frames allocated 2,736,919 to 2,737,051 times each. To compare the
+current executors with the same inputs, build with `just perf` first and
+run from the repository root with Samply installed.
+
+```sh
+for executor in reference-list vm-int-columns; do
+  samply record -s --unstable-presymbolicate -r 500 -o "bench/desktop/dist/$executor.json.gz" \
+    "${CARGO_TARGET_DIR:-desktop/target}/release/desktop-perf" \
+    bench/desktop/dist/library.fvm 1 36 desktop/runner/examples/dist/library.fvm 3 "$executor"
+done
+```
+
+Профиль исходного варианта на M4 Max показал, что основное время уходит
+на выполнение шагов интерпретатора. Поэтому новый вариант передаёт целые
+столбцы за один вызов каждой операции. Повторный вызов того же экспорта
+использует результат проверки графа до смены программы, прав или привязок.
+Машины и нагрузка в исходной и новой сериях различаются. Делить их
+показатели времени для оценки ускорения на одной машине нельзя.
+
 ## Original list series · Исходная серия со списками
 
 [Raw samples](m4-max-reference.json) from UI

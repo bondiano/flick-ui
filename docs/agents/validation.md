@@ -40,7 +40,7 @@ Commands run from the repository root. `just` exports `FLICK_NO_CHECKOUT_STD=1` 
 | #19 Terminal | `just test-terminal` in CI runs screen expectations, a real PTY and cleanup checks. Run `just e2e-js` for the whole JS path. |
 | #2, #3, #5 Desktop VM | `just test-desktop-wasm` uses both stock VM tiers. `just desktop-test` covers the external runner. See [the CLI boundary and trap test](../../packages/ui-desktop-wasm/README.md). |
 | #4, #6, #7 Window and Desk | `just renderer-test`, `just desk-test` and the [macOS window checks](../../desktop/README.md#window-ownership). Live provider tests require a separate opt-in. |
-| #1 Frame budget | `just perf` records raw timings and allocations. `just ratchet` reports p99 against 8.3 ms. Enable a threshold only after repeatable release runs. |
+| #1 Frame budget | `just perf` records raw timings and allocations. `just ratchet` enforces 8.3 ms p99 for list, widgets and stream. Run `node --test tools/perf/ratchet.test.mjs` and preserve three independent release reports when updating the baseline. |
 | [#28](https://github.com/bondiano/flick-ui/issues/28) `Gpu.surface` on the desktop VM | Run the [triangle example](../../README.md#drawing-inside-a-desktop-view) in a zgui window. Check known pixels offscreen before and after Clear. Verify clipping and pointer coordinates across resize, scaling and scrolling. Replay without GPU effects. Check that unrelated updates leave the surface idle. Cover keyed moves, device recovery, cleanup and diagnostics on unsupported hosts. |
 
 ## Independent expectations

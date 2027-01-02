@@ -17,7 +17,7 @@ zgui commit `6fabe3ba2758bb132260ca18dd43ec3aa05eaf9b` into `.flick/zgui`.
 | `just desktop-smoke` | Real windows for the four guests, scripted mailbox input and zgui document checks |
 | `just desk` and `just desk-test` | [Flick Desk](../examples/flick-desk/README.md) with local data and an isolated test process |
 | `just test-desktop-wasm` | [Stock VM plugin](../packages/ui-desktop-wasm/README.md) with a memory host and FFI denied |
-| `just perf` and `just ratchet` | [VM frame timings](../bench/desktop/README.md) in report mode |
+| `just perf` and `just ratchet` | [VM frame timings](../bench/desktop/README.md) with an 8.3 ms p99 gate |
 
 ## Window ownership
 

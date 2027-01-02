@@ -1,0 +1,1983 @@
+{
+  "profile": "release",
+  "flickProfile": "release",
+  "warmup": 5,
+  "samples": 120,
+  "repetitions": 1,
+  "permutationStride": 197,
+  "seed": 0,
+  "executor": "vm-int-columns",
+  "vmTier": "Reference",
+  "platform": [
+    "linux",
+    "7.0.0-1021-aws",
+    "x64",
+    "Intel(R) Xeon(R) 6975P-C"
+  ],
+  "compiler": "flick 0.5.0",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "dirty": false,
+  "ui": "ba1db61894e0fc7295b1e818b2a45358ee86662c",
+  "vm": "bf5f71080efdedfc47b0037f7acfb0ed114cbfdc",
+  "results": {
+    "list": {
+      "samples": 120,
+      "p50Ms": 0.262547,
+      "p99Ms": 0.347789,
+      "allocationsPerFrame": 203
+    },
+    "widgets": {
+      "samples": 120,
+      "p50Ms": 0.031801,
+      "p99Ms": 0.047958,
+      "allocationsPerFrame": 83
+    },
+    "stream": {
+      "samples": 120,
+      "p50Ms": 0.020296,
+      "p99Ms": 0.043875,
+      "allocationsPerFrame": 120
+    },
+    "history": {
+      "samples": 120,
+      "p50Ms": 0.931936,
+      "p99Ms": 0.996672,
+      "allocationsPerFrame": 5421.466666666666
+    }
+  },
+  "raw": {
+    "list": [
+      {
+        "ns": 258941,
+        "allocations": 203
+      },
+      {
+        "ns": 347789,
+        "allocations": 203
+      },
+      {
+        "ns": 352719,
+        "allocations": 203
+      },
+      {
+        "ns": 295183,
+        "allocations": 203
+      },
+      {
+        "ns": 274530,
+        "allocations": 203
+      },
+      {
+        "ns": 278579,
+        "allocations": 203
+      },
+      {
+        "ns": 265123,
+        "allocations": 203
+      },
+      {
+        "ns": 274547,
+        "allocations": 203
+      },
+      {
+        "ns": 311002,
+        "allocations": 203
+      },
+      {
+        "ns": 299440,
+        "allocations": 203
+      },
+      {
+        "ns": 275448,
+        "allocations": 203
+      },
+      {
+        "ns": 296975,
+        "allocations": 203
+      },
+      {
+        "ns": 264906,
+        "allocations": 203
+      },
+      {
+        "ns": 302771,
+        "allocations": 203
+      },
+      {
+        "ns": 266366,
+        "allocations": 203
+      },
+      {
+        "ns": 260587,
+        "allocations": 203
+      },
+      {
+        "ns": 270818,
+        "allocations": 203
+      },
+      {
+        "ns": 278568,
+        "allocations": 203
+      },
+      {
+        "ns": 271786,
+        "allocations": 203
+      },
+      {
+        "ns": 263089,
+        "allocations": 203
+      },
+      {
+        "ns": 292264,
+        "allocations": 203
+      },
+      {
+        "ns": 267661,
+        "allocations": 203
+      },
+      {
+        "ns": 278894,
+        "allocations": 203
+      },
+      {
+        "ns": 265634,
+        "allocations": 203
+      },
+      {
+        "ns": 261732,
+        "allocations": 203
+      },
+      {
+        "ns": 267268,
+        "allocations": 203
+      },
+      {
+        "ns": 283378,
+        "allocations": 203
+      },
+      {
+        "ns": 268572,
+        "allocations": 203
+      },
+      {
+        "ns": 262747,
+        "allocations": 203
+      },
+      {
+        "ns": 287332,
+        "allocations": 203
+      },
+      {
+        "ns": 267894,
+        "allocations": 203
+      },
+      {
+        "ns": 294981,
+        "allocations": 203
+      },
+      {
+        "ns": 263500,
+        "allocations": 203
+      },
+      {
+        "ns": 259730,
+        "allocations": 203
+      },
+      {
+        "ns": 271580,
+        "allocations": 203
+      },
+      {
+        "ns": 278360,
+        "allocations": 203
+      },
+      {
+        "ns": 269618,
+        "allocations": 203
+      },
+      {
+        "ns": 264897,
+        "allocations": 203
+      },
+      {
+        "ns": 278282,
+        "allocations": 203
+      },
+      {
+        "ns": 266991,
+        "allocations": 203
+      },
+      {
+        "ns": 279881,
+        "allocations": 203
+      },
+      {
+        "ns": 264730,
+        "allocations": 203
+      },
+      {
+        "ns": 262210,
+        "allocations": 203
+      },
+      {
+        "ns": 346547,
+        "allocations": 203
+      },
+      {
+        "ns": 341310,
+        "allocations": 203
+      },
+      {
+        "ns": 279601,
+        "allocations": 203
+      },
+      {
+        "ns": 269442,
+        "allocations": 203
+      },
+      {
+        "ns": 257891,
+        "allocations": 203
+      },
+      {
+        "ns": 252249,
+        "allocations": 203
+      },
+      {
+        "ns": 253905,
+        "allocations": 203
+      },
+      {
+        "ns": 249970,
+        "allocations": 203
+      },
+      {
+        "ns": 267002,
+        "allocations": 203
+      },
+      {
+        "ns": 260628,
+        "allocations": 203
+      },
+      {
+        "ns": 266963,
+        "allocations": 203
+      },
+      {
+        "ns": 254635,
+        "allocations": 203
+      },
+      {
+        "ns": 252092,
+        "allocations": 203
+      },
+      {
+        "ns": 253806,
+        "allocations": 203
+      },
+      {
+        "ns": 314410,
+        "allocations": 203
+      },
+      {
+        "ns": 254502,
+        "allocations": 203
+      },
+      {
+        "ns": 254299,
+        "allocations": 203
+      },
+      {
+        "ns": 265732,
+        "allocations": 203
+      },
+      {
+        "ns": 250002,
+        "allocations": 203
+      },
+      {
+        "ns": 264812,
+        "allocations": 203
+      },
+      {
+        "ns": 255075,
+        "allocations": 203
+      },
+      {
+        "ns": 255214,
+        "allocations": 203
+      },
+      {
+        "ns": 253380,
+        "allocations": 203
+      },
+      {
+        "ns": 250249,
+        "allocations": 203
+      },
+      {
+        "ns": 265850,
+        "allocations": 203
+      },
+      {
+        "ns": 253991,
+        "allocations": 203
+      },
+      {
+        "ns": 265706,
+        "allocations": 203
+      },
+      {
+        "ns": 253310,
+        "allocations": 203
+      },
+      {
+        "ns": 274121,
+        "allocations": 203
+      },
+      {
+        "ns": 254276,
+        "allocations": 203
+      },
+      {
+        "ns": 249370,
+        "allocations": 203
+      },
+      {
+        "ns": 274080,
+        "allocations": 203
+      },
+      {
+        "ns": 251536,
+        "allocations": 203
+      },
+      {
+        "ns": 273349,
+        "allocations": 203
+      },
+      {
+        "ns": 254530,
+        "allocations": 203
+      },
+      {
+        "ns": 248279,
+        "allocations": 203
+      },
+      {
+        "ns": 257968,
+        "allocations": 203
+      },
+      {
+        "ns": 260813,
+        "allocations": 203
+      },
+      {
+        "ns": 272427,
+        "allocations": 203
+      },
+      {
+        "ns": 252594,
+        "allocations": 203
+      },
+      {
+        "ns": 269265,
+        "allocations": 203
+      },
+      {
+        "ns": 251809,
+        "allocations": 203
+      },
+      {
+        "ns": 250035,
+        "allocations": 203
+      },
+      {
+        "ns": 256002,
+        "allocations": 203
+      },
+      {
+        "ns": 248125,
+        "allocations": 203
+      },
+      {
+        "ns": 270717,
+        "allocations": 203
+      },
+      {
+        "ns": 255817,
+        "allocations": 203
+      },
+      {
+        "ns": 264345,
+        "allocations": 203
+      },
+      {
+        "ns": 253841,
+        "allocations": 203
+      },
+      {
+        "ns": 249018,
+        "allocations": 203
+      },
+      {
+        "ns": 262547,
+        "allocations": 203
+      },
+      {
+        "ns": 248562,
+        "allocations": 203
+      },
+      {
+        "ns": 268497,
+        "allocations": 203
+      },
+      {
+        "ns": 249113,
+        "allocations": 203
+      },
+      {
+        "ns": 256852,
+        "allocations": 203
+      },
+      {
+        "ns": 253133,
+        "allocations": 203
+      },
+      {
+        "ns": 257948,
+        "allocations": 203
+      },
+      {
+        "ns": 255635,
+        "allocations": 203
+      },
+      {
+        "ns": 248852,
+        "allocations": 203
+      },
+      {
+        "ns": 265965,
+        "allocations": 203
+      },
+      {
+        "ns": 249541,
+        "allocations": 203
+      },
+      {
+        "ns": 257221,
+        "allocations": 203
+      },
+      {
+        "ns": 255181,
+        "allocations": 203
+      },
+      {
+        "ns": 248741,
+        "allocations": 203
+      },
+      {
+        "ns": 254951,
+        "allocations": 203
+      },
+      {
+        "ns": 260337,
+        "allocations": 203
+      },
+      {
+        "ns": 261960,
+        "allocations": 203
+      },
+      {
+        "ns": 249889,
+        "allocations": 203
+      },
+      {
+        "ns": 260210,
+        "allocations": 203
+      },
+      {
+        "ns": 257139,
+        "allocations": 203
+      },
+      {
+        "ns": 250125,
+        "allocations": 203
+      },
+      {
+        "ns": 254997,
+        "allocations": 203
+      },
+      {
+        "ns": 249941,
+        "allocations": 203
+      },
+      {
+        "ns": 260037,
+        "allocations": 203
+      },
+      {
+        "ns": 263037,
+        "allocations": 203
+      },
+      {
+        "ns": 265179,
+        "allocations": 203
+      },
+      {
+        "ns": 255441,
+        "allocations": 203
+      }
+    ],
+    "widgets": [
+      {
+        "ns": 25999,
+        "allocations": 83
+      },
+      {
+        "ns": 49328,
+        "allocations": 83
+      },
+      {
+        "ns": 26878,
+        "allocations": 83
+      },
+      {
+        "ns": 26402,
+        "allocations": 83
+      },
+      {
+        "ns": 26315,
+        "allocations": 83
+      },
+      {
+        "ns": 26455,
+        "allocations": 83
+      },
+      {
+        "ns": 26212,
+        "allocations": 83
+      },
+      {
+        "ns": 26474,
+        "allocations": 83
+      },
+      {
+        "ns": 26474,
+        "allocations": 83
+      },
+      {
+        "ns": 26364,
+        "allocations": 83
+      },
+      {
+        "ns": 31741,
+        "allocations": 83
+      },
+      {
+        "ns": 33070,
+        "allocations": 83
+      },
+      {
+        "ns": 47958,
+        "allocations": 83
+      },
+      {
+        "ns": 42678,
+        "allocations": 83
+      },
+      {
+        "ns": 35479,
+        "allocations": 83
+      },
+      {
+        "ns": 33138,
+        "allocations": 83
+      },
+      {
+        "ns": 31801,
+        "allocations": 83
+      },
+      {
+        "ns": 32505,
+        "allocations": 83
+      },
+      {
+        "ns": 36349,
+        "allocations": 83
+      },
+      {
+        "ns": 33239,
+        "allocations": 83
+      },
+      {
+        "ns": 32846,
+        "allocations": 83
+      },
+      {
+        "ns": 31449,
+        "allocations": 83
+      },
+      {
+        "ns": 32221,
+        "allocations": 83
+      },
+      {
+        "ns": 31022,
+        "allocations": 83
+      },
+      {
+        "ns": 31778,
+        "allocations": 83
+      },
+      {
+        "ns": 31944,
+        "allocations": 83
+      },
+      {
+        "ns": 32047,
+        "allocations": 83
+      },
+      {
+        "ns": 31080,
+        "allocations": 83
+      },
+      {
+        "ns": 31433,
+        "allocations": 83
+      },
+      {
+        "ns": 31078,
+        "allocations": 83
+      },
+      {
+        "ns": 31247,
+        "allocations": 83
+      },
+      {
+        "ns": 31321,
+        "allocations": 83
+      },
+      {
+        "ns": 31035,
+        "allocations": 83
+      },
+      {
+        "ns": 32338,
+        "allocations": 83
+      },
+      {
+        "ns": 32511,
+        "allocations": 83
+      },
+      {
+        "ns": 35261,
+        "allocations": 83
+      },
+      {
+        "ns": 31601,
+        "allocations": 83
+      },
+      {
+        "ns": 31913,
+        "allocations": 83
+      },
+      {
+        "ns": 31427,
+        "allocations": 83
+      },
+      {
+        "ns": 31601,
+        "allocations": 83
+      },
+      {
+        "ns": 31465,
+        "allocations": 83
+      },
+      {
+        "ns": 31638,
+        "allocations": 83
+      },
+      {
+        "ns": 31642,
+        "allocations": 83
+      },
+      {
+        "ns": 31331,
+        "allocations": 83
+      },
+      {
+        "ns": 32006,
+        "allocations": 83
+      },
+      {
+        "ns": 31511,
+        "allocations": 83
+      },
+      {
+        "ns": 31996,
+        "allocations": 83
+      },
+      {
+        "ns": 31378,
+        "allocations": 83
+      },
+      {
+        "ns": 31972,
+        "allocations": 83
+      },
+      {
+        "ns": 34285,
+        "allocations": 83
+      },
+      {
+        "ns": 35298,
+        "allocations": 83
+      },
+      {
+        "ns": 36142,
+        "allocations": 83
+      },
+      {
+        "ns": 36763,
+        "allocations": 83
+      },
+      {
+        "ns": 34077,
+        "allocations": 83
+      },
+      {
+        "ns": 32245,
+        "allocations": 83
+      },
+      {
+        "ns": 33550,
+        "allocations": 83
+      },
+      {
+        "ns": 32292,
+        "allocations": 83
+      },
+      {
+        "ns": 31362,
+        "allocations": 83
+      },
+      {
+        "ns": 31506,
+        "allocations": 83
+      },
+      {
+        "ns": 31041,
+        "allocations": 83
+      },
+      {
+        "ns": 33572,
+        "allocations": 83
+      },
+      {
+        "ns": 31395,
+        "allocations": 83
+      },
+      {
+        "ns": 31769,
+        "allocations": 83
+      },
+      {
+        "ns": 31303,
+        "allocations": 83
+      },
+      {
+        "ns": 31728,
+        "allocations": 83
+      },
+      {
+        "ns": 31913,
+        "allocations": 83
+      },
+      {
+        "ns": 31074,
+        "allocations": 83
+      },
+      {
+        "ns": 31055,
+        "allocations": 83
+      },
+      {
+        "ns": 31566,
+        "allocations": 83
+      },
+      {
+        "ns": 37246,
+        "allocations": 83
+      },
+      {
+        "ns": 37884,
+        "allocations": 83
+      },
+      {
+        "ns": 36139,
+        "allocations": 83
+      },
+      {
+        "ns": 38331,
+        "allocations": 83
+      },
+      {
+        "ns": 37875,
+        "allocations": 83
+      },
+      {
+        "ns": 38649,
+        "allocations": 83
+      },
+      {
+        "ns": 38662,
+        "allocations": 83
+      },
+      {
+        "ns": 34347,
+        "allocations": 83
+      },
+      {
+        "ns": 34370,
+        "allocations": 83
+      },
+      {
+        "ns": 37126,
+        "allocations": 83
+      },
+      {
+        "ns": 34427,
+        "allocations": 83
+      },
+      {
+        "ns": 32684,
+        "allocations": 83
+      },
+      {
+        "ns": 32333,
+        "allocations": 83
+      },
+      {
+        "ns": 31471,
+        "allocations": 83
+      },
+      {
+        "ns": 31145,
+        "allocations": 83
+      },
+      {
+        "ns": 35337,
+        "allocations": 83
+      },
+      {
+        "ns": 31902,
+        "allocations": 83
+      },
+      {
+        "ns": 31626,
+        "allocations": 83
+      },
+      {
+        "ns": 31307,
+        "allocations": 83
+      },
+      {
+        "ns": 31216,
+        "allocations": 83
+      },
+      {
+        "ns": 32434,
+        "allocations": 83
+      },
+      {
+        "ns": 32963,
+        "allocations": 83
+      },
+      {
+        "ns": 30887,
+        "allocations": 83
+      },
+      {
+        "ns": 31936,
+        "allocations": 83
+      },
+      {
+        "ns": 31474,
+        "allocations": 83
+      },
+      {
+        "ns": 31541,
+        "allocations": 83
+      },
+      {
+        "ns": 31915,
+        "allocations": 83
+      },
+      {
+        "ns": 32204,
+        "allocations": 83
+      },
+      {
+        "ns": 31873,
+        "allocations": 83
+      },
+      {
+        "ns": 31807,
+        "allocations": 83
+      },
+      {
+        "ns": 31671,
+        "allocations": 83
+      },
+      {
+        "ns": 30946,
+        "allocations": 83
+      },
+      {
+        "ns": 35068,
+        "allocations": 83
+      },
+      {
+        "ns": 31195,
+        "allocations": 83
+      },
+      {
+        "ns": 31746,
+        "allocations": 83
+      },
+      {
+        "ns": 32112,
+        "allocations": 83
+      },
+      {
+        "ns": 32277,
+        "allocations": 83
+      },
+      {
+        "ns": 31083,
+        "allocations": 83
+      },
+      {
+        "ns": 31130,
+        "allocations": 83
+      },
+      {
+        "ns": 31577,
+        "allocations": 83
+      },
+      {
+        "ns": 31416,
+        "allocations": 83
+      },
+      {
+        "ns": 31671,
+        "allocations": 83
+      },
+      {
+        "ns": 31036,
+        "allocations": 83
+      },
+      {
+        "ns": 32047,
+        "allocations": 83
+      },
+      {
+        "ns": 31837,
+        "allocations": 83
+      },
+      {
+        "ns": 31350,
+        "allocations": 83
+      },
+      {
+        "ns": 31284,
+        "allocations": 83
+      },
+      {
+        "ns": 31761,
+        "allocations": 83
+      },
+      {
+        "ns": 35125,
+        "allocations": 83
+      },
+      {
+        "ns": 46128,
+        "allocations": 83
+      },
+      {
+        "ns": 32190,
+        "allocations": 83
+      }
+    ],
+    "stream": [
+      {
+        "ns": 14794,
+        "allocations": 120
+      },
+      {
+        "ns": 19982,
+        "allocations": 120
+      },
+      {
+        "ns": 20907,
+        "allocations": 120
+      },
+      {
+        "ns": 21727,
+        "allocations": 120
+      },
+      {
+        "ns": 22733,
+        "allocations": 120
+      },
+      {
+        "ns": 22265,
+        "allocations": 120
+      },
+      {
+        "ns": 21796,
+        "allocations": 120
+      },
+      {
+        "ns": 20991,
+        "allocations": 120
+      },
+      {
+        "ns": 20604,
+        "allocations": 120
+      },
+      {
+        "ns": 20666,
+        "allocations": 120
+      },
+      {
+        "ns": 20863,
+        "allocations": 120
+      },
+      {
+        "ns": 20532,
+        "allocations": 120
+      },
+      {
+        "ns": 20590,
+        "allocations": 120
+      },
+      {
+        "ns": 20543,
+        "allocations": 120
+      },
+      {
+        "ns": 20478,
+        "allocations": 120
+      },
+      {
+        "ns": 20296,
+        "allocations": 120
+      },
+      {
+        "ns": 20275,
+        "allocations": 120
+      },
+      {
+        "ns": 20059,
+        "allocations": 120
+      },
+      {
+        "ns": 20445,
+        "allocations": 120
+      },
+      {
+        "ns": 21978,
+        "allocations": 120
+      },
+      {
+        "ns": 21252,
+        "allocations": 120
+      },
+      {
+        "ns": 24914,
+        "allocations": 120
+      },
+      {
+        "ns": 22961,
+        "allocations": 120
+      },
+      {
+        "ns": 22712,
+        "allocations": 120
+      },
+      {
+        "ns": 21168,
+        "allocations": 120
+      },
+      {
+        "ns": 20923,
+        "allocations": 120
+      },
+      {
+        "ns": 21324,
+        "allocations": 120
+      },
+      {
+        "ns": 23339,
+        "allocations": 120
+      },
+      {
+        "ns": 22308,
+        "allocations": 120
+      },
+      {
+        "ns": 20669,
+        "allocations": 120
+      },
+      {
+        "ns": 21764,
+        "allocations": 120
+      },
+      {
+        "ns": 20841,
+        "allocations": 120
+      },
+      {
+        "ns": 45913,
+        "allocations": 120
+      },
+      {
+        "ns": 26475,
+        "allocations": 120
+      },
+      {
+        "ns": 22791,
+        "allocations": 120
+      },
+      {
+        "ns": 20906,
+        "allocations": 120
+      },
+      {
+        "ns": 23280,
+        "allocations": 120
+      },
+      {
+        "ns": 20373,
+        "allocations": 120
+      },
+      {
+        "ns": 20606,
+        "allocations": 120
+      },
+      {
+        "ns": 20312,
+        "allocations": 120
+      },
+      {
+        "ns": 20703,
+        "allocations": 120
+      },
+      {
+        "ns": 20287,
+        "allocations": 120
+      },
+      {
+        "ns": 20324,
+        "allocations": 120
+      },
+      {
+        "ns": 20444,
+        "allocations": 120
+      },
+      {
+        "ns": 20533,
+        "allocations": 120
+      },
+      {
+        "ns": 20247,
+        "allocations": 120
+      },
+      {
+        "ns": 20402,
+        "allocations": 120
+      },
+      {
+        "ns": 20715,
+        "allocations": 120
+      },
+      {
+        "ns": 20106,
+        "allocations": 120
+      },
+      {
+        "ns": 21127,
+        "allocations": 120
+      },
+      {
+        "ns": 23229,
+        "allocations": 120
+      },
+      {
+        "ns": 20669,
+        "allocations": 120
+      },
+      {
+        "ns": 20599,
+        "allocations": 120
+      },
+      {
+        "ns": 20323,
+        "allocations": 120
+      },
+      {
+        "ns": 20204,
+        "allocations": 120
+      },
+      {
+        "ns": 23335,
+        "allocations": 120
+      },
+      {
+        "ns": 21293,
+        "allocations": 120
+      },
+      {
+        "ns": 20103,
+        "allocations": 120
+      },
+      {
+        "ns": 20516,
+        "allocations": 120
+      },
+      {
+        "ns": 20130,
+        "allocations": 120
+      },
+      {
+        "ns": 19987,
+        "allocations": 120
+      },
+      {
+        "ns": 20081,
+        "allocations": 120
+      },
+      {
+        "ns": 20461,
+        "allocations": 120
+      },
+      {
+        "ns": 20014,
+        "allocations": 120
+      },
+      {
+        "ns": 20093,
+        "allocations": 120
+      },
+      {
+        "ns": 19919,
+        "allocations": 120
+      },
+      {
+        "ns": 19860,
+        "allocations": 120
+      },
+      {
+        "ns": 19958,
+        "allocations": 120
+      },
+      {
+        "ns": 20047,
+        "allocations": 120
+      },
+      {
+        "ns": 39846,
+        "allocations": 120
+      },
+      {
+        "ns": 23405,
+        "allocations": 120
+      },
+      {
+        "ns": 20639,
+        "allocations": 120
+      },
+      {
+        "ns": 24093,
+        "allocations": 120
+      },
+      {
+        "ns": 22732,
+        "allocations": 120
+      },
+      {
+        "ns": 22794,
+        "allocations": 120
+      },
+      {
+        "ns": 20514,
+        "allocations": 120
+      },
+      {
+        "ns": 20416,
+        "allocations": 120
+      },
+      {
+        "ns": 19972,
+        "allocations": 120
+      },
+      {
+        "ns": 19809,
+        "allocations": 120
+      },
+      {
+        "ns": 19782,
+        "allocations": 120
+      },
+      {
+        "ns": 19749,
+        "allocations": 120
+      },
+      {
+        "ns": 19687,
+        "allocations": 120
+      },
+      {
+        "ns": 19868,
+        "allocations": 120
+      },
+      {
+        "ns": 19965,
+        "allocations": 120
+      },
+      {
+        "ns": 19754,
+        "allocations": 120
+      },
+      {
+        "ns": 19634,
+        "allocations": 120
+      },
+      {
+        "ns": 19657,
+        "allocations": 120
+      },
+      {
+        "ns": 19648,
+        "allocations": 120
+      },
+      {
+        "ns": 19968,
+        "allocations": 120
+      },
+      {
+        "ns": 19686,
+        "allocations": 120
+      },
+      {
+        "ns": 19746,
+        "allocations": 120
+      },
+      {
+        "ns": 20061,
+        "allocations": 120
+      },
+      {
+        "ns": 19672,
+        "allocations": 120
+      },
+      {
+        "ns": 19832,
+        "allocations": 120
+      },
+      {
+        "ns": 19596,
+        "allocations": 120
+      },
+      {
+        "ns": 19783,
+        "allocations": 120
+      },
+      {
+        "ns": 20046,
+        "allocations": 120
+      },
+      {
+        "ns": 19648,
+        "allocations": 120
+      },
+      {
+        "ns": 19910,
+        "allocations": 120
+      },
+      {
+        "ns": 19802,
+        "allocations": 120
+      },
+      {
+        "ns": 19647,
+        "allocations": 120
+      },
+      {
+        "ns": 19843,
+        "allocations": 120
+      },
+      {
+        "ns": 19629,
+        "allocations": 120
+      },
+      {
+        "ns": 19714,
+        "allocations": 120
+      },
+      {
+        "ns": 19720,
+        "allocations": 120
+      },
+      {
+        "ns": 19754,
+        "allocations": 120
+      },
+      {
+        "ns": 19760,
+        "allocations": 120
+      },
+      {
+        "ns": 19668,
+        "allocations": 120
+      },
+      {
+        "ns": 43875,
+        "allocations": 120
+      },
+      {
+        "ns": 21132,
+        "allocations": 120
+      },
+      {
+        "ns": 19967,
+        "allocations": 120
+      },
+      {
+        "ns": 19716,
+        "allocations": 120
+      },
+      {
+        "ns": 19730,
+        "allocations": 120
+      },
+      {
+        "ns": 19914,
+        "allocations": 120
+      },
+      {
+        "ns": 19738,
+        "allocations": 120
+      },
+      {
+        "ns": 19881,
+        "allocations": 120
+      },
+      {
+        "ns": 19822,
+        "allocations": 120
+      },
+      {
+        "ns": 19706,
+        "allocations": 120
+      },
+      {
+        "ns": 19767,
+        "allocations": 120
+      },
+      {
+        "ns": 19757,
+        "allocations": 120
+      }
+    ],
+    "history": [
+      {
+        "ns": 906160,
+        "allocations": 5375
+      },
+      {
+        "ns": 897368,
+        "allocations": 5371
+      },
+      {
+        "ns": 888463,
+        "allocations": 5377
+      },
+      {
+        "ns": 896612,
+        "allocations": 5379
+      },
+      {
+        "ns": 886831,
+        "allocations": 5379
+      },
+      {
+        "ns": 886019,
+        "allocations": 5379
+      },
+      {
+        "ns": 911389,
+        "allocations": 5381
+      },
+      {
+        "ns": 894216,
+        "allocations": 5381
+      },
+      {
+        "ns": 875356,
+        "allocations": 5383
+      },
+      {
+        "ns": 886667,
+        "allocations": 5383
+      },
+      {
+        "ns": 912328,
+        "allocations": 5383
+      },
+      {
+        "ns": 903649,
+        "allocations": 5383
+      },
+      {
+        "ns": 880590,
+        "allocations": 5383
+      },
+      {
+        "ns": 880560,
+        "allocations": 5385
+      },
+      {
+        "ns": 883269,
+        "allocations": 5386
+      },
+      {
+        "ns": 916646,
+        "allocations": 5386
+      },
+      {
+        "ns": 888185,
+        "allocations": 5386
+      },
+      {
+        "ns": 897726,
+        "allocations": 5387
+      },
+      {
+        "ns": 876599,
+        "allocations": 5388
+      },
+      {
+        "ns": 921893,
+        "allocations": 5390
+      },
+      {
+        "ns": 903936,
+        "allocations": 5390
+      },
+      {
+        "ns": 908652,
+        "allocations": 5392
+      },
+      {
+        "ns": 902497,
+        "allocations": 5393
+      },
+      {
+        "ns": 912354,
+        "allocations": 5393
+      },
+      {
+        "ns": 923795,
+        "allocations": 5394
+      },
+      {
+        "ns": 898012,
+        "allocations": 5394
+      },
+      {
+        "ns": 897734,
+        "allocations": 5395
+      },
+      {
+        "ns": 901945,
+        "allocations": 5396
+      },
+      {
+        "ns": 924895,
+        "allocations": 5396
+      },
+      {
+        "ns": 881609,
+        "allocations": 5397
+      },
+      {
+        "ns": 903150,
+        "allocations": 5398
+      },
+      {
+        "ns": 908174,
+        "allocations": 5398
+      },
+      {
+        "ns": 926685,
+        "allocations": 5398
+      },
+      {
+        "ns": 921145,
+        "allocations": 5399
+      },
+      {
+        "ns": 910033,
+        "allocations": 5401
+      },
+      {
+        "ns": 896854,
+        "allocations": 5401
+      },
+      {
+        "ns": 913248,
+        "allocations": 5401
+      },
+      {
+        "ns": 943261,
+        "allocations": 5402
+      },
+      {
+        "ns": 916854,
+        "allocations": 5403
+      },
+      {
+        "ns": 908484,
+        "allocations": 5403
+      },
+      {
+        "ns": 947146,
+        "allocations": 5403
+      },
+      {
+        "ns": 974217,
+        "allocations": 5405
+      },
+      {
+        "ns": 924556,
+        "allocations": 5406
+      },
+      {
+        "ns": 1006132,
+        "allocations": 5406
+      },
+      {
+        "ns": 948862,
+        "allocations": 5406
+      },
+      {
+        "ns": 931638,
+        "allocations": 5409
+      },
+      {
+        "ns": 908974,
+        "allocations": 5412
+      },
+      {
+        "ns": 917646,
+        "allocations": 5412
+      },
+      {
+        "ns": 921137,
+        "allocations": 5413
+      },
+      {
+        "ns": 924986,
+        "allocations": 5414
+      },
+      {
+        "ns": 953706,
+        "allocations": 5415
+      },
+      {
+        "ns": 933571,
+        "allocations": 5416
+      },
+      {
+        "ns": 948346,
+        "allocations": 5416
+      },
+      {
+        "ns": 935634,
+        "allocations": 5417
+      },
+      {
+        "ns": 949543,
+        "allocations": 5418
+      },
+      {
+        "ns": 939687,
+        "allocations": 5420
+      },
+      {
+        "ns": 913004,
+        "allocations": 5419
+      },
+      {
+        "ns": 932791,
+        "allocations": 5421
+      },
+      {
+        "ns": 943749,
+        "allocations": 5422
+      },
+      {
+        "ns": 913799,
+        "allocations": 5422
+      },
+      {
+        "ns": 941761,
+        "allocations": 5422
+      },
+      {
+        "ns": 996672,
+        "allocations": 5423
+      },
+      {
+        "ns": 974025,
+        "allocations": 5425
+      },
+      {
+        "ns": 928980,
+        "allocations": 5425
+      },
+      {
+        "ns": 930780,
+        "allocations": 5425
+      },
+      {
+        "ns": 927964,
+        "allocations": 5426
+      },
+      {
+        "ns": 917314,
+        "allocations": 5427
+      },
+      {
+        "ns": 936951,
+        "allocations": 5427
+      },
+      {
+        "ns": 928311,
+        "allocations": 5427
+      },
+      {
+        "ns": 931772,
+        "allocations": 5429
+      },
+      {
+        "ns": 945714,
+        "allocations": 5431
+      },
+      {
+        "ns": 959291,
+        "allocations": 5428
+      },
+      {
+        "ns": 949987,
+        "allocations": 5430
+      },
+      {
+        "ns": 935594,
+        "allocations": 5432
+      },
+      {
+        "ns": 931936,
+        "allocations": 5434
+      },
+      {
+        "ns": 955240,
+        "allocations": 5434
+      },
+      {
+        "ns": 914834,
+        "allocations": 5435
+      },
+      {
+        "ns": 921035,
+        "allocations": 5436
+      },
+      {
+        "ns": 939229,
+        "allocations": 5437
+      },
+      {
+        "ns": 954048,
+        "allocations": 5437
+      },
+      {
+        "ns": 926753,
+        "allocations": 5437
+      },
+      {
+        "ns": 927090,
+        "allocations": 5438
+      },
+      {
+        "ns": 940238,
+        "allocations": 5439
+      },
+      {
+        "ns": 938460,
+        "allocations": 5442
+      },
+      {
+        "ns": 955640,
+        "allocations": 5442
+      },
+      {
+        "ns": 950666,
+        "allocations": 5443
+      },
+      {
+        "ns": 939020,
+        "allocations": 5445
+      },
+      {
+        "ns": 929203,
+        "allocations": 5444
+      },
+      {
+        "ns": 954422,
+        "allocations": 5444
+      },
+      {
+        "ns": 941485,
+        "allocations": 5445
+      },
+      {
+        "ns": 945785,
+        "allocations": 5447
+      },
+      {
+        "ns": 953708,
+        "allocations": 5447
+      },
+      {
+        "ns": 978187,
+        "allocations": 5447
+      },
+      {
+        "ns": 946248,
+        "allocations": 5448
+      },
+      {
+        "ns": 922539,
+        "allocations": 5449
+      },
+      {
+        "ns": 955712,
+        "allocations": 5449
+      },
+      {
+        "ns": 977774,
+        "allocations": 5449
+      },
+      {
+        "ns": 943735,
+        "allocations": 5451
+      },
+      {
+        "ns": 941562,
+        "allocations": 5452
+      },
+      {
+        "ns": 945244,
+        "allocations": 5452
+      },
+      {
+        "ns": 966098,
+        "allocations": 5452
+      },
+      {
+        "ns": 957764,
+        "allocations": 5454
+      },
+      {
+        "ns": 949686,
+        "allocations": 5456
+      },
+      {
+        "ns": 952573,
+        "allocations": 5456
+      },
+      {
+        "ns": 953697,
+        "allocations": 5457
+      },
+      {
+        "ns": 972157,
+        "allocations": 5458
+      },
+      {
+        "ns": 940720,
+        "allocations": 5459
+      },
+      {
+        "ns": 943492,
+        "allocations": 5459
+      },
+      {
+        "ns": 952022,
+        "allocations": 5459
+      },
+      {
+        "ns": 982694,
+        "allocations": 5460
+      },
+      {
+        "ns": 959532,
+        "allocations": 5461
+      },
+      {
+        "ns": 953673,
+        "allocations": 5462
+      },
+      {
+        "ns": 961034,
+        "allocations": 5462
+      },
+      {
+        "ns": 980933,
+        "allocations": 5463
+      },
+      {
+        "ns": 962392,
+        "allocations": 5464
+      },
+      {
+        "ns": 958001,
+        "allocations": 5465
+      },
+      {
+        "ns": 944854,
+        "allocations": 5465
+      },
+      {
+        "ns": 969107,
+        "allocations": 5467
+      },
+      {
+        "ns": 965849,
+        "allocations": 5468
+      },
+      {
+        "ns": 942223,
+        "allocations": 5468
+      }
+    ]
+  },
+  "history": {
+    "quarter": 30,
+    "firstMeanMs": 0.8981985,
+    "lastMeanMs": 0.9559665
+  }
+}

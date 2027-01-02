@@ -83,7 +83,7 @@ from the release graph.
 | [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | [Stock CLI memory host](../packages/ui-desktop-wasm/README.md) |
 | [#7](https://github.com/bondiano/flick-ui/issues/7) | Flick Desk reference desktop app (Flick-only UI + session store) | `examples/flick-desk/` | [Local Desk](../examples/flick-desk/README.md) |
 | [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Opt-in process and scripted provider tests |
-| [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | [Report only](../bench/desktop/README.md) |
+| [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | [Enforced for Reference with integer columns](../bench/desktop/README.md) |
 
 #### Native wgpu host
 

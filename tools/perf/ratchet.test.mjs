@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check, summarize } from './ratchet.mjs';
@@ -97,4 +98,30 @@ test('enforcement requires both release profiles, the measured executor and 100+
   short.report.raw.list.length = 99;
   short.report.results.list = summarize('list', short.report.raw.list);
   assert.throws(() => check(short.report, short.budgets), /list requires/);
+});
+
+test('the published budgets trace each worst p99 to one of three complete release reports', () => {
+  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+  const budgets = read('./budgets.json');
+  const reports = [1, 2, 3].map(n => {
+    const path = `bench/desktop/linux-x64/${n}.json`;
+    const report = read('../../' + path);
+    check(report, budgets);
+    assert.equal(report.dirty, false);
+    return { path, report };
+  });
+  for (const { report } of reports) {
+    for (const key of ['ui', 'vm', 'platform', 'warmup', 'samples', 'compiler', 'rust']) {
+      assert.deepEqual(report[key], reports[0].report[key]);
+    }
+  }
+  for (const name of ['list', 'widgets', 'stream']) {
+    const budget = budgets[name];
+    const worst = reports.reduce((a, b) =>
+      a.report.results[name].p99Ms >= b.report.results[name].p99Ms ? a : b);
+    assert.equal(budget.enforce, true);
+    assert.equal(budget.p99Ms, 8.3);
+    assert.equal(budget.report, worst.path);
+    assert.deepEqual(budget.observed, worst.report.results[name]);
+  }
 });
