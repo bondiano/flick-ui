@@ -1,0 +1,152 @@
+module Orders.ScenarioFaultsTest
+
+import Orders.LiveServer as Server
+import Orders.Scenario exposing (Loss(..))
+import Orders.ScenarioChannel as Channel
+import Orders.ScenarioPair as Pair exposing (Pair)
+import Orders.Table as Table exposing (Input(..))
+import Orders.Window as Window
+import Orders.Wire as Wire
+import Ref
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Host as Host
+import Ui.Live as Live
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Recording as Recording
+import Ui.Test.Scene as Scene
+import Ui.Test.Simulation as Sim exposing (Packet(..), Fault(..))
+
+start : Unit ->{Alloc, State; AssertionFailed} Pair
+let start () = Pair.create (Ref.make (Server.empty "test" 25)) "viewer" WarehouseReply
+
+project : Pair -> String ->{State; AssertionFailed} Wire.Frame
+let project peer query =
+  let response = Ref.modify peer.state (Server.send peer.access peer.port (Search query))
+  match response with
+  | Ok [frame] -> Window.projection "" frame
+  | _ -> Fail.fail (Test.AssertionFailed "expected an isolated projection")
+
+ship : Table.Input
+let ship = ShipAt { id = "1042"; revision = 0; lose = false }
+
+suite "Orders scenario faults" {
+  test "a disconnected sender cannot submit even a currently valid shipment" {
+    let peer = start ()
+    expect (Pair.send peer Disconnect (Search "Илья")) |> to.equal true
+    expect (Pair.send peer (After 0) ship) |> to.equal false
+    Pair.advance [peer] peer 100
+    expect (Ref.get peer.sent) |> to.equal [Search "Илья"]
+    expect (Server.writes (Ref.get peer.state)) |> to.equal 0
+    expect (Ref.get peer.acks) |> to.equal [0]
+    Pair.close peer
+  }
+
+  test "duplicated delivery and an old button cannot create a second transaction" {
+    let peer = start ()
+    let button = Scene.find peer.root (Scene.Label "Отправить заказ 1042")
+    expect (Pair.send peer (Duplicate 2 4) ship) |> to.equal true
+    Pair.advance [peer] peer 1
+    expect (Server.writes (Ref.get peer.state)) |> to.equal 0
+    Pair.advance [peer] peer 2
+    let before = Log.length (Host.log peer.root)
+    match button.events with
+    | [(N.Click, binding)] ->
+      expect (Host.dispatch peer.root binding N.ClickEvent) |> to.equal N.AllowDefault
+    | _ -> Test.mismatch "expected an original row button"
+    Pair.advance [peer] peer 4
+    expect (Log.length (Host.log peer.root)) |> to.equal before
+    expect (Server.writes (Ref.get peer.state)) |> to.equal 1
+    expect (Ref.get peer.acks) |> to.equal [0, 1]
+    Pair.close peer
+  }
+
+  test "a missing base leaves the original screen and credit intact until resume" {
+    let peer = start ()
+    let old = Host.model peer.root
+    let a = project peer "Анна"
+    let b = project peer "Илья"
+    ignore (Ref.modify peer.link (Sim.offer Drop (ToClient (Wire.encode a))))
+    let patch = Wire.patch (Wire.diff a b)
+    ignore (Ref.modify peer.link (Sim.offer (Duplicate 4 5) (ToClient patch)))
+    Pair.advance [peer] peer 5
+    expect (Host.model peer.root) |> to.equal old
+    expect (Ref.get peer.acks) |> to.equal [0]
+    Ref.update peer.state (Server.detach peer.access peer.port)
+    Pair.resume peer
+    expect (Host.model peer.root).page.revision |> to.equal 2
+    expect (List.map .id (Host.model peer.root).rows) |> to.equal ["1041"]
+    expect (Ref.get peer.acks) |> to.equal [0, 2]
+    Pair.close peer
+  }
+
+  test "waiting packets do not survive revocation or expiry" {
+    let peer = start ()
+    expect (Pair.send peer (After 30000) ship) |> to.equal true
+    let (due, _) = Sim.advance 30000 (Ref.get peer.link)
+    let packet =
+      match due with
+      | [ToServer raw] -> Channel.consume peer.channel raw
+      | _ -> None
+    expect packet |> to.equal (Some ship)
+    let state = Ref.get peer.state
+    let detached = Server.detach peer.access peer.port state
+    let denied = { ...peer.access; allowed = false }
+    let (revoked, _) = Server.attach denied peer.port.path (Some peer.port) detached
+    expect revoked |> to.equal (Err Live.Forbidden)
+    let expired = Server.expire 30000 detached
+    let late = { ...peer.access; now = 30000 }
+    let (lost, _) = Server.attach late peer.port.path (Some peer.port) expired
+    expect lost |> to.equal (Err Live.Stale)
+    match packet with
+    | Some input ->
+      let (stale, _) = Server.send late peer.port input expired
+      expect stale |> to.equal (Err Live.Stale)
+    | None -> Test.mismatch "expected the delayed request"
+    expect (Server.writes expired) |> to.equal 0
+    Pair.close peer
+  }
+
+  test "a superseded service result cannot replace the newer query or its new owner" {
+    let peer = start ()
+    let admitted = Ref.modify peer.state (Server.begin peer.access peer.port (Search "Анна"))
+    match admitted with
+    | Ok (Some ticket, _) ->
+      let job = Server.prepare ticket (Ref.get peer.state)
+      expect (Pair.send peer (After 1) (Search "Илья")) |> to.equal true
+      Pair.advance [peer] peer 1
+      let stale = Ref.modify peer.state (Server.deliver peer.access (Server.run job))
+      expect stale |> to.equal (Err Live.Late)
+      expect (List.map .id (Host.model peer.root).rows) |> to.equal ["1041"]
+      Pair.close peer
+      let next = Pair.create peer.state peer.access.owner WarehouseReply
+      let result = Ref.modify peer.state (Server.deliver peer.access (Server.run job))
+      expect result |> to.equal (Err Live.Stale)
+      expect (Ref.get next.acks) |> to.equal [0]
+      Pair.close next
+    | _ -> Test.mismatch "expected delayed read"
+  }
+
+  test "the recording adapter rejects hidden and retired emissions across key reuse" {
+    let adapter = Recording.create ()
+    let old = Recording.commit adapter "progress"
+    let _ = Recording.commit adapter "progress"
+    expect (old ()) |> to.equal true
+    Recording.visible adapter false
+    Recording.visible adapter false
+    expect (old ()) |> to.equal false
+    Recording.visible adapter true
+    let _ = Recording.commit adapter "updated"
+    Recording.dispose adapter
+    let current = Recording.commit adapter "progress"
+    expect (old ()) |> to.equal false
+    expect (current ()) |> to.equal true
+    Recording.dispose adapter
+    Recording.dispose adapter
+    expect (Recording.calls adapter) |> to.equal [
+      Recording.Mount, Recording.Suspend, Recording.Rejected, Recording.Resume,
+      Recording.Update, Recording.Dispose, Recording.Mount, Recording.Rejected, Recording.Dispose,
+    ]
+    expect (Recording.active adapter) |> to.equal false
+  }
+}

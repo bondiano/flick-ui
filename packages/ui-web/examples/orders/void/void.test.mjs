@@ -1,5 +1,6 @@
 import { peer } from '../peer.test-helper.mjs';
 import { staticDeliveryCases } from '../static-delivery.test.mjs';
+import { scenarioCases } from '../scenario.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -20,6 +21,7 @@ async function server(t) {
   throw new Error('Void host failed to start');
 }
 
+scenarioCases(server, { voidHost: true });
 staticDeliveryCases(server, { voidHost: true });
 
 test('Void owns the API, headers, session issuance and revocation', { timeout: 10000 }, async t => {

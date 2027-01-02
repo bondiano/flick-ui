@@ -141,7 +141,7 @@ clean:
 # Verify SSR and hydration against a compiled Flick view in Chromium.
 test-web: build test-go orders-build
     flick build --project tools/devtools --target js --warnings-as-errors
-    node --test packages/ui-web/test/driver.test.mjs packages/ui-web/test/trace.test.mjs packages/ui-web/test/lean-dom.test.mjs packages/ui-web/test/schema-client.test.mjs tools/components/*.test.mjs
+    node --test packages/ui-web/test/driver.test.mjs packages/ui-web/test/trace.test.mjs packages/ui-web/test/history.test.mjs packages/ui-web/test/lean-dom.test.mjs packages/ui-web/test/schema-client.test.mjs tools/components/*.test.mjs
     node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
@@ -191,6 +191,23 @@ orders-check:
     flick check --project {{orders_dir}} --warnings-as-errors
     flick check --project {{orders_dir}}/http --warnings-as-errors
     flick check --project {{orders_dir}}/host --warnings-as-errors
+
+# Offline scenario loop. Both suites run on virtual time.
+orders-scenario:
+    flick test --offline -p ui-test --target vm --native off --filter 'scheduled peers' --forbid-only --warnings-as-errors
+    cd {{orders_dir}} && flick test --offline --target vm --native off --filter 'Orders scenario' --forbid-only --warnings-as-errors test/Orders/Scenario*Test.fl
+
+# Verify v1 fixtures, keyed commits and peer admission against the Go host.
+orders-wire: orders-build
+    node --test --test-name-pattern='wire v1:' {{orders_dir}}/orders.test.mjs
+
+# Print the local browser and Go observations for one interaction.
+orders-trace: orders-build
+    node --test --test-name-pattern='trace:' {{orders_dir}}/orders.test.mjs
+
+# Verify shared orders, revocation and foreground recovery across isolated browsers.
+orders-sharing: orders-build
+    node --test --test-name-pattern='sharing:|screen:' {{orders_dir}}/orders.test.mjs
 
 # Exercise the pure components, the HTTP adapter and the browser together.
 orders-test: orders-check orders-build

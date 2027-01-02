@@ -1,0 +1,75 @@
+/// The fake peer has the same two independent commit points as WebSocket.
+/// The renderer consumes bytes. Only its acknowledgement grants server credit.
+module Orders.ScenarioChannel exposing (Channel, create, packet, event, consume, candidate, ack)
+
+import Orders.LiveServer as Server
+import Orders.Table as Table
+import Orders.Window as Window
+import Orders.Wire as Wire
+import Ref
+import Test exposing (AssertionFailed)
+
+type alias Channel = {
+  window : Ref Window.Window
+  visible : Ref (Option Wire.Frame)
+  sequence : Ref Int
+  seen : Ref Int
+}
+
+create : Unit ->{Alloc} Channel
+let create () = {
+  window = Ref.make Window.empty
+  visible = Ref.make None
+  sequence = Ref.make 0
+  seen = Ref.make 0
+}
+
+packet : Channel -> Bool -> Server.Frame ->{State; AssertionFailed} String
+let packet channel mount frame =
+  let before = if mount then Window.empty else Ref.get channel.window
+  let (result, window) = Window.take (Window.push frame before)
+  Ref.set channel.window window
+  match result with
+  | Window.Write raw -> raw
+  | Window.Wait | Window.Disconnect _ -> Fail.fail (Test.AssertionFailed "no projection available")
+
+event : Channel -> Table.Input ->{State} String
+let event channel input =
+  match Ref.get channel.visible with
+  | None -> ""
+  | Some frame ->
+    Wire.envelope {
+      version = 1
+      root = frame.root
+      epoch = frame.epoch
+      generation = frame.generation
+      revision = frame.revision
+      eventId = Ref.update_and_get channel.sequence (+ 1)
+      trace = ""
+      binding = Wire.binding input
+      input
+    }
+
+consume : Channel -> String ->{State} Option Table.Input
+let consume channel raw =
+  match (Window.committed (Ref.get channel.window), Wire.read_event raw) with
+  | (Some current, Some request) when request.eventId > Ref.get channel.seen
+    && Wire.permitted current request ->
+    Ref.set channel.seen request.eventId
+    Some request.input
+  | _ -> None
+
+candidate : Channel -> String ->{State} Option Wire.Frame
+let candidate channel raw =
+  match Wire.read_patch raw with
+  | Some patch -> Option.bind (Wire.apply _ patch) (Ref.get channel.visible)
+  | None -> Wire.read raw
+
+ack : Channel -> Wire.Frame ->{State; AssertionFailed} Unit
+let ack channel frame =
+  let sent = Ref.get channel.window
+  match Window.ack frame.revision sent with
+  | Some next when Window.committed next == Some frame ->
+    Ref.set channel.visible (Some frame)
+    Ref.set channel.window next
+  | _ -> Test.mismatch "acknowledgement did not match the delivered frame"

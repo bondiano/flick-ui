@@ -1,6 +1,15 @@
+import { localCases } from './local.test.mjs';
 import { checkScriptTransfer, staticDeliveryCases } from './static-delivery.test.mjs';
+import { sharingCases } from './sharing.test.mjs';
+import { wireCases } from './wire.test.mjs';
 import { createInterface } from 'node:readline';
+import { traceCases } from './trace-host.test.mjs';
 import { test } from 'node:test';
+import './driver.test.mjs';
+import './live-connection.test.mjs';
+import { hostCases } from './live-host.test.mjs';
+import { scenarioCases } from './scenario.test.mjs';
+import { browserCases } from './live-browser.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -39,7 +48,14 @@ async function server(t, options = {}) {
   throw new Error('Orders host failed to start');
 }
 
+hostCases(server);
 staticDeliveryCases(server);
+sharingCases(server);
+browserCases(server);
+localCases(server);
+wireCases(server);
+scenarioCases(server);
+traceCases(server);
 
 test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
   const url = await server(t);

@@ -1,0 +1,408 @@
+{
+  "mounts": [
+    {
+      "name": "unicode-and-wide-id", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": ""}]
+      }
+    },
+    {
+      "name": "empty", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"shipped": 0, "total": 0}, "page": 1, "pages": 1},
+        "rows": []
+      }
+    },
+    {
+      "name": "unsupported-version", "valid": false,
+      "value": {
+        "version": 2,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": ""}]
+      }
+    },
+    {
+      "name": "unsupported-widget", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 2,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": ""}]
+      }
+    },
+    {
+      "name": "forged-binding", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": "ship:1040"}]
+      }
+    },
+    {
+      "name": "non-adjacent-duplicate", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}]
+      }
+    },
+    {
+      "name": "invalid-counts", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"shipped": 4, "total": 3}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": ""}]
+      }
+    },
+    {
+      "name": "unknown-property", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1041", "customer": "Илья Соколов", "amount": "3 690 ₽", "status": "pending", "binding": ""}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "shipped", "binding": ""}],
+        "shader": "not executable"
+      }
+    }
+  ],
+  "patches": [
+    {
+      "name": "one-status-change", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "90071992547409931234", "issued": 4, "notice": "", "counts": {"shipped": 2, "total": 3}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "shipped", "binding": ""}],
+        "base": 4,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    },
+    {
+      "name": "reorder", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 4,
+        "order": ["1040", "1041", "90071992547409931234"]
+      }
+    },
+    {
+      "name": "revoke-without-text-change", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Анна \"<&>\" 👩‍💻", "amount": "12 480 ₽", "status": "ready", "binding": ""}],
+        "base": 4,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    },
+    {
+      "name": "delete-all", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"shipped": 0, "total": 0}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 4,
+        "order": []
+      }
+    },
+    {
+      "name": "wrong-root", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000002",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 4,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    },
+    {
+      "name": "wrong-epoch", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "previous",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 4,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    },
+    {
+      "name": "missing-base", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 3,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    },
+    {
+      "name": "dangling-key", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [],
+        "base": 4,
+        "order": ["1041", "0"]
+      }
+    },
+    {
+      "name": "bad-last-upsert", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 5,
+        "trace": "",
+        "widget": 1,
+        "present": true,
+        "props": {"can_receive": true, "locked": false, "unknown": false, "settled": "", "issued": -1, "notice": "", "counts": {"total": 3, "shipped": 1}, "page": 1, "pages": 1},
+        "rows": [{"id": "90071992547409931234", "customer": "Updated", "amount": "12 480 ₽", "status": "ready", "binding": "ship:90071992547409931234"}, {"id": "1040", "customer": "Мария Орлова", "amount": "8 200 ₽", "status": "invalid", "binding": ""}],
+        "base": 4,
+        "order": ["90071992547409931234", "1041", "1040"]
+      }
+    }
+  ],
+  "events": [
+    {
+      "name": "public-search", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 1,
+        "binding": "search",
+        "input": {"_tag": "Search", "_0": "Анна"}
+      }
+    },
+    {
+      "name": "bound-action", "valid": true,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 2,
+        "binding": "ship:90071992547409931234",
+        "input": {"_tag": "ShipAt", "_0": {"id": "90071992547409931234", "revision": 4, "lose": false}}
+      }
+    },
+    {
+      "name": "unbound-action", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 2,
+        "binding": "ship:1041",
+        "input": {"_tag": "ShipAt", "_0": {"id": "90071992547409931234", "revision": 4, "lose": false}}
+      }
+    },
+    {
+      "name": "obsolete-generation", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 1,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 2,
+        "binding": "ship:90071992547409931234",
+        "input": {"_tag": "ShipAt", "_0": {"id": "90071992547409931234", "revision": 4, "lose": false}}
+      }
+    },
+    {
+      "name": "obsolete-revision", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 3,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 2,
+        "binding": "ship:90071992547409931234",
+        "input": {"_tag": "ShipAt", "_0": {"id": "90071992547409931234", "revision": 3, "lose": false}}
+      }
+    },
+    {
+      "name": "replaced-input", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 1,
+        "binding": "search",
+        "input": {"_tag": "Loaded", "_0": "private"}
+      }
+    },
+    {
+      "name": "extra-field", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 1,
+        "binding": "search",
+        "input": {"_tag": "Search", "_0": "Анна", "operation": "forged"}
+      }
+    },
+    {
+      "name": "empty-event-id", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 0,
+        "binding": "search",
+        "input": {"_tag": "Search", "_0": "Анна"}
+      }
+    },
+    {
+      "name": "unsupported-action", "valid": false,
+      "value": {
+        "version": 1,
+        "root": "00000000-0000-0000-0000-000000000001",
+        "epoch": "1733852717750011223",
+        "generation": 2,
+        "revision": 4,
+        "trace": "abcdef0123456789abcdef0123456789",
+        "eventId": 1,
+        "binding": "sync",
+        "input": {"_tag": "Sync", "_0": null}
+      }
+    }
+  ]
+}
