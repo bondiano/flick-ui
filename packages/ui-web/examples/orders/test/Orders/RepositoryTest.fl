@@ -31,22 +31,37 @@ suite "orders repository" {
       { ...op; id = "1039" },
       { ...op; id = "1041"; operation = "orders-private-operation:1041" },
     ]
-    expect (List.all (fun value -> Option.is_none (Repo.ship Repo.initial value)) invalid) |> to.equal true
-    let changed = Repo.ship Repo.initial op
-    let page = Option.map (Repo.load _ first) changed
-    expect (Option.map .shipped page) |> to.equal (Some 2)
-    expect (Option.map (List.map .status _.rows) page) |> to.equal (Some [Work.Shipped, Work.AwaitingPayment])
-    expect (Option.is_none (Option.bind (Repo.ship _ op) changed)) |> to.equal true
+    let invalid_result = fun value ->
+      let (reply, repo) = Repo.ship "first" value Repo.initial
+      (reply, Repo.writes repo)
+    expect (List.all (fun value -> invalid_result value == (Work.Rejected, 0)) invalid) |> to.equal true
+    let (result, changed) = Repo.ship "first" op Repo.initial
+    expect result |> to.equal Work.Committed
+    let page = Repo.load changed first
+    expect page.shipped |> to.equal 2
+    expect (List.map .status page.rows) |> to.equal [Work.Shipped, Work.AwaitingPayment]
+    expect (Repo.lookup "second" op changed) |> to.equal Work.Uncertain
+    expect (Repo.lookup "first" op changed) |> to.equal Work.Committed
+    let (duplicate, same) = Repo.ship "first" op changed
+    expect (duplicate, Repo.writes same) |> to.equal (Work.Committed, 1)
+    let (conflict, still_same) = Repo.ship "first" { ...op; id = "1039" } same
+    expect (conflict, Repo.writes still_same) |> to.equal (Work.Rejected, 1)
+    let (other, checked) = Repo.ship "second" op still_same
+    expect (other, Repo.writes checked) |> to.equal (Work.Rejected, 1)
+    expect (Repo.lookup "second" op checked) |> to.equal Work.Rejected
+    expect (Repo.lookup "first" op checked) |> to.equal Work.Committed
   }
 
   test "redelivery of an external order leaves one row and preserves earlier shipments" {
-    let received = Repo.ship Repo.initial op |> Option.bind Repo.receive_order
+    let (_, after_write) = Repo.ship "first" op Repo.initial
+    let received = Repo.receive_order after_write
     let page = Option.map (Repo.load _ first) received
     expect (Option.map .pages page) |> to.equal (Some 4)
     expect (Option.map .total page) |> to.equal (Some 7)
     expect (Option.map .shipped page) |> to.equal (Some 2)
     expect (Option.map (List.map .id _.rows) page) |> to.equal (Some ["1043", "1042"])
     expect (Option.is_none (Option.bind Repo.receive_order received)) |> to.equal true
-    expect (Option.is_none (Option.bind (Repo.ship _ op) received)) |> to.equal true
+    expect (Option.map (Repo.lookup "first" op) received) |> to.equal (Some Work.Committed)
+    expect (Option.map Repo.writes received) |> to.equal (Some 1)
   }
 }

@@ -10,29 +10,17 @@ import Http.ServerError
 import Http.ServerRequest as Request exposing (ServerRequest)
 import Http.ServerResponse as Response exposing (ServerResponse)
 import Http.StaticServer as Static
-import Orders.Contract as Contract
+import Ledger
+import Orders.Authority as Authority
+import Fixtures
+import Orders.Journal as Journal
+import Orders.Receipts exposing (Verdict(..))
+import Orders.Static as Assets
+import Orders.Trace as Trace
 import Orders.LiveRoutes as LiveRoutes
 import Orders.Routes as Routes
-import Orders.Server as Orders
 import Platform
 import PlatformError
-import Ref
-
-/// Only the list is shared. Each request supplies its own filter.
-demo :
-  Ref (List Orders.Order) ->
-  ServerRequest ->
-  Contract.Request ->{State}
-  Result ServerResponse Orders.Model
-let demo store _ input =
-  Ref.modify store (fun orders ->
-    let filtered = Orders.transition { query = ""; orders } (Orders.Search input.query)
-    let model =
-      match input.order with
-      | None -> filtered
-      | Some id -> Orders.transition filtered (Orders.Ship id)
-    (Ok model, model.orders)
-  )
 
 /// Anonymous loopback sandbox only. The Void host verifies real sessions.
 authorize : ServerRequest ->{Async, State, Host.Clock} Result ServerResponse String
@@ -45,21 +33,83 @@ let authorize request =
   else
     Err (Response.empty { ...Response.defaults; status = Some 403 })
 
-main : Unit ->{State, Host.Console, Host.Clock, Async; AppError} Unit
+setting : String -> Int -> Int ->{Host.Environment} Int
+let setting name upper fallback =
+  match Option.bind Int.parse (Platform.env name) with
+  | Some value when value > 0 && value <= upper -> value
+  | _ -> fallback
+
+/// A completed lookup can still leave the business outcome unknown.
+outcome : Authority.Request -> Authority.Reply -> String
+let outcome input reply =
+  match (input, reply) with
+  | (Authority.Lookup _, Authority.ResultOf Confirmed _) -> "receipt"
+  | (_, Authority.ResultOf Denied _) -> "rejected"
+  | (_, Authority.ResultOf Missing _) -> "missing"
+  | (_, Authority.ResultOf Expired _) -> "expired"
+  | (_, Authority.ResultOf Conflict _) -> "conflict"
+  | _ -> "result"
+
+handle :
+  Trace.Observer ->
+  Ledger.Store ->
+  ServerRequest ->
+  Authority.Request ->{Async, State, Host.Clock}
+  Result ServerResponse Authority.Reply
+let handle observe store request input =
+  let id = Option.with_default "" (Headers.get "x-orders-trace" (Request.headers request))
+  let command =
+    match input with
+    | Authority.Search _ -> "LoadOrders"
+    | Authority.Submit _ -> "ShipOrder"
+    | Authority.Lookup _ -> "Receipt"
+  let mark = fun name -> observe id name { ...Trace.empty; command }
+  mark "receive"
+  match authorize request with
+  | Err response ->
+    mark "rejected"
+    Err response
+  | Ok owner ->
+    mark "authorized"
+    mark "handler"
+    let (result, changed) = Ledger.handle store owner input
+    if changed then mark "committed"
+    match result with
+    | Ok reply -> mark (outcome input reply)
+    | Err _ -> mark "failed"
+    result
+
+main : Unit ->{State, Host.Console, Host.Clock, Host.Environment, Async; AppError} Unit
 let main () =
-  let store = Ref.make Orders.program.init.orders
   try
+    let store = Ledger.open_store (Platform.env "FLICK_ORDERS_STORE")
+    let journal = Journal.create (Platform.env "FLICK_ORDERS_TRACE" == Some "1")
+    let demo = handle journal.observe store
     scope {
       let files =
-        Static.route (Static.static_options "packages/ui-web/examples/orders/dist/public") ""
-      let live = LiveRoutes.create authorize
+        if Platform.env "FLICK_ORDERS_MODULES" == Some "1" then
+          Static.route (Static.static_options "packages/ui-web/examples/orders/dist/modules") ""
+        else
+          Assets.route ()
+      let defaults = LiveRoutes.defaults
+      let config = {
+        page_size = setting "FLICK_ORDERS_PAGE_SIZE" 25 defaults.page_size
+        idle_ms = setting "FLICK_ORDERS_IDLE_MS" 3600000 defaults.idle_ms
+        connections = setting "FLICK_ORDERS_CONNECTIONS" 1024 defaults.connections
+      }
+      let group = Fixtures.create ()
+      let access = Fixtures.access group authorize
+      let live = LiveRoutes.create_scoped config Fixtures.policy access journal.observe
       let received = Http.Router.route (Some Method.POST) "/api/orders/received" live.receive_order
-      let routes = Routes.routes (demo store) ++ live.routes ++ [received, files]
+      let special = Fixtures.routes group access live
+      let http = if group.scoped then [] else Routes.routes demo
+      let routes = http ++ live.routes ++ special ++ [received, files]
       let handler = Http.Router.router Http.Router.config routes
-      let options = { host = "127.0.0.1"; port = 0; gracefulShutdownTimeout = None }
+      let port = Int.to_float (setting "FLICK_ORDERS_PORT" 65535 0)
+      let options = { host = "127.0.0.1"; port; gracefulShutdownTimeout = None }
       let server = Server.serve options handler
       Platform.stdout_line (Server.format_address (Server.address server))
-      LiveRoutes.maintain live
+      Journal.run journal (fun () -> LiveRoutes.maintain live)
     }
   with
   | Http.ServerError.ServeError message -> App.fail message

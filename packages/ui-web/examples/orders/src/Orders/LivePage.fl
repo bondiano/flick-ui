@@ -42,9 +42,21 @@ type alias Model = {
   props : OrdersTable.Props
   revision : Int
   online : Bool
-} deriving Schema
+  pending : String
+  orphaned : Bool
+  issued : Int
+  reading : Bool
+}
 
-type Msg = Filter Filters.Msg | Projected Int OrdersTable.Props | Disconnected
+type Msg =
+  | Filter Filters.Msg
+  | Projected Int OrdersTable.Props
+  | Disconnected
+  | NotSent
+  | GenerationLost
+  | Revoked
+  | RequestShip String Bool
+  | Reconcile
   deriving Eq, Show
 
 event_name : Msg -> String
@@ -54,18 +66,93 @@ let event_name = fun
   | Filter (Filters.DraftChanged _) -> "DraftChanged"
   | Projected _ _ -> "Projected"
   | Disconnected -> "Disconnected"
+  | NotSent -> "NotSent"
+  | GenerationLost -> "GenerationLost"
+  | Revoked -> "Revoked"
+  | RequestShip _ _ -> "Ship"
+  | Reconcile -> "Reconcile"
+
+/// Only the original server table can confirm its order. A fresh mount
+/// or a newer list alone says nothing about an unacknowledged shipment.
+projected : Model -> Int -> OrdersTable.Props -> Model
+let projected model revision props =
+  let pending =
+    if not model.orphaned && props.settled == model.pending && props.issued == model.issued then
+      ""
+    else
+      model.pending
+  let visible =
+    if pending == "" || props.locked then
+      props
+    else
+      {
+        ...props
+        locked = true
+        notice =
+          "Проверьте отгрузку №" ++ pending ++ " у оператора. Повторная отправка заблокирована."
+      }
+  { ...model; props = visible; revision; online = true; pending; reading = false }
+
+request_ship : Model -> String -> Bool -> Core.Next Model Cmd
+let request_ship model id lose =
+  if not model.online || model.props.locked || model.reading then
+    Core.stay model
+  else
+    let event = OrdersTable.ShipAt { id; revision = model.revision; lose }
+    let props = {
+      ...model.props
+      locked = true
+      settled = ""
+      notice = "Ожидаем подтверждение отгрузки…"
+    }
+    Core.with_cmd { ...model; props; pending = id; issued = model.revision } (Emit event)
+
+filters : Model -> Filters.Msg -> Core.Next Model Cmd
+let filters model msg =
+  let layout = orders_page.layout model.props
+  let next = layout.update model.filters msg
+  let cmds = Core.next_cmds next
+  let reading = model.reading || not (List.is_empty cmds)
+  Core.with_cmds { ...model; filters = Core.next_model next; reading } cmds
+
+accept : Model -> Int -> OrdersTable.Props -> Core.Next Model Cmd
+let accept model revision props =
+  if model.online && revision <= model.revision then
+    Core.stay model
+  else
+    Core.stay (projected model revision props)
+
+reconcile : Model -> Core.Next Model Cmd
+let reconcile model =
+  if model.online && model.props.unknown && not model.orphaned then
+    let props = { ...model.props; unknown = false; notice = "Проверяем результат отгрузки…" }
+    Core.with_cmd { ...model; props } (Emit (OrdersTable.Sync ()))
+  else
+    Core.stay model
 
 update : Model -> Msg -> Core.Next Model Cmd
 let update model = fun
-  | Filter msg ->
-    let layout = orders_page.layout model.props
-    let next = layout.update model.filters msg
-    Core.with_cmds { ...model; filters = Core.next_model next } (Core.next_cmds next)
-  | Projected revision props ->
-    if model.online && revision <= model.revision then
-      Core.stay model
-    else
-      Core.stay { ...model; props; revision; online = true }
+  | Filter msg -> filters model msg
+  | Projected revision props -> accept model revision props
+  | RequestShip id lose -> request_ship model id lose
+  | Reconcile -> reconcile model
+  | NotSent when not model.orphaned ->
+    // Transport has positive evidence that this click never left the client.
+    Core.stay { ...model; pending = ""; issued = -1 }
+  | NotSent -> Core.stay model
+  | GenerationLost ->
+    // A replacement may reuse both the visible order id and revision.
+    // No receipt in the new lifetime can settle a prior unacknowledged click.
+    Core.stay { ...model; orphaned = model.pending != "" }
+  | Revoked ->
+    Core.stay {
+      ...model
+      online = false
+      reading = false
+      props = OrdersTable.initial
+      revision = -1
+      orphaned = model.pending != ""
+    }
   | Disconnected ->
     Core.stay { ...model; online = false; props = { ...model.props; locked = true } }
 
@@ -77,15 +164,29 @@ let view model =
 program : Core.Program Model Msg (N.Node Msg) Cmd
 let program = {
   name = "OrdersPage"
-  init = { filters = Filters.init; props = OrdersTable.initial; revision = -1; online = false }
+  init = {
+    filters = Filters.init
+    props = OrdersTable.initial
+    revision = -1
+    online = false
+    pending = ""
+    orphaned = false
+    issued = -1
+    reading = false
+  }
   update
   view
 }
 
-app : Web.Application Model Msg Cmd
-let app = Web.application Model.schema program
+app : Web.Client Model Msg Cmd
+let app = Web.client program
 
 command : Cmd -> { op : String; value : String }
 let command = fun
-  | Run (Filters.Focus target) -> { op = "focus"; value = target }
+  | Run (Filters.Focus target) -> { op = "focus"; value = Filters.local_name target }
+  | Run (Filters.Scroll target) -> { op = "scroll"; value = Filters.local_name target }
+  | Emit (OrdersTable.ShipAt offer) -> {
+    op = "ship"
+    value = Wire.event (OrdersTable.ShipAt offer)
+  }
   | Emit event -> { op = "send"; value = Wire.event event }

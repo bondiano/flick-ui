@@ -1,6 +1,7 @@
 module Orders.RequestsTest
 
 import Orders.Client as Client exposing (Cmd(..), Msg(..))
+import Orders.Contract as Contract
 import Orders.Filters as Filters
 import Orders.Requests as Requests exposing (Handlers)
 import Ref
@@ -17,6 +18,7 @@ policy : Cmd -> (String, Core.Policy)
 let policy = fun
   | Http cmd -> Requests.policy cmd
   | Focus _ -> ("Focus", Core.Latest)
+  | Scroll _ -> ("Scroll", Core.Latest)
 
 delayed : Ref (List String) -> Cmd -> Play.Command Msg
 let delayed calls cmd =
@@ -27,11 +29,12 @@ let delayed calls cmd =
       let repo = {
         load_orders = fun filter ->
           Ref.update calls (List.append _ [filter.query])
-          { count = 1 }
-        ship_order = fun _ -> { count = 0 }
+          { count = 1; revision = 0 }
+        ship_order = Contract.Rejected
+        receipt = Contract.Uncertain
       }
       Received (provide Handlers repo { Requests.perform request })
-    | Focus _ -> Failed
+    | Focus _ | Scroll _ -> Failed
   { name; policy; delay_ms = 10; execute }
 
 suite "orders named commands" {
@@ -54,7 +57,7 @@ suite "orders named commands" {
     expect (List.map (.request.value) starts) |> to.equal inputs
     expect (List.map .id starts) |> to.equal [0, 1]
     expect (Host.reject root 0 "late" Failed) |> to.equal false
-    expect (Host.model root).pending |> to.equal (Some { query = "Илья"; order = None })
+    expect (Host.model root).phase |> to.equal (Client.Reading "Илья")
     expect (Ref.get calls) |> to.equal []
     Play.advance player 10
     expect (Ref.get calls) |> to.equal ["Илья"]
@@ -75,10 +78,10 @@ suite "orders named commands" {
     Story.send root (Filter (Filters.DraftChanged "Анна"))
     Story.send root (Filter Filters.Search)
     expect (Host.reject root 0 "unavailable" Failed) |> to.equal true
-    expect (Host.model root).pending |> to.equal None
-    expect (Host.model root).uncertain |> to.equal false
+    expect (Host.model root).phase |> to.equal Client.Idle
+    expect (Client.uncertain (Host.model root)) |> to.equal false
     Story.send root Sync
-    expect (Host.resolve root 1 (Received (Requests.Loaded { count = 1 }))) |> to.equal true
+    expect (Host.resolve root 1 (Received (Requests.Loaded { count = 1; revision = 0 }))) |> to.equal true
     expect (Host.model root).applied |> to.equal "Анна"
     expect (List.map .id (Command.starts (Play.history player))) |> to.equal [0, 1]
     Host.close root

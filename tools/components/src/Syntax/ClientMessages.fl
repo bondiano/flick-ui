@@ -127,7 +127,11 @@ let rec unique seen = fun
 
 combine : Actions.Env -> List Handler -> Messages -> Result B.Diagnostic Messages
 let combine env bindings user =
-  let tags = if List.is_empty env.refs then [] else ["Focus"]
+  let tags =
+    if List.is_empty env.refs then
+      []
+    else
+      ["Focus", "Scroll"] ++ List.map (fun (key, _) -> key) env.refs
   let reserved = tags ++ List.get_somes [env.output]
   let generated = from_handlers bindings
   let all = generated.variants ++ user.variants

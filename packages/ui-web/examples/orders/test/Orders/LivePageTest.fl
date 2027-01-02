@@ -4,6 +4,7 @@ import Orders.Filters as Filters
 import Orders.LivePage as Page exposing (Msg(..))
 import Orders.LiveServer as Server
 import Orders.Table as Table exposing (Input(..))
+import Orders.Window as Window
 import Orders.Wire as Wire
 import Test exposing (AssertionFailed, expect, to)
 import Ui.Component exposing (Action(..))
@@ -88,12 +89,12 @@ suite "orders page placement" {
     let _ = Scene.click root (Scene.Text "Сбросить")
     Scene.expect_attr root input "value" (Some "")
     let commands = Story.commands root path
-    expect commands |> to.equal [Emit (Search ""), Run (Filters.Focus "SearchField")]
-    match List.last commands with
-    | None -> Test.mismatch "expected focus after reset"
-    | Some cmd ->
-      let focus = Page.command cmd
+    match commands with
+    | [Emit (Search ""), Run (Filters.Focus target)] ->
+      let focus = Page.command (Run (Filters.Focus target))
+      expect focus |> to.equal { op = "focus"; value = "SearchField" }
       Scene.command root { op = focus.op; target = focus.value; value = "" }
+    | _ -> Test.mismatch "expected apply and focus after reset"
     Scene.expect_focus root input
     Host.close root
   }
@@ -117,19 +118,59 @@ suite "orders page placement" {
     match result with
     | Err _ -> Test.mismatch "could not mount the table"
     | Ok committed ->
-      let frame = {
-        epoch = committed.port.epoch
-        generation = committed.port.generation
-        revision = committed.revision
-        props = committed.props
-        html = committed.html
-      }
+      let frame = Window.projection "" committed
       let encoded = Wire.encode frame
       expect (Wire.read encoded) |> to.equal (Some frame)
       expect (Wire.input encoded) |> to.equal None
       expect frame.props |> to.equal ready
-      expect (String.contains "Анна Волкова" frame.html) |> to.equal true
+      expect (List.map .customer frame.rows |> List.head) |> to.equal (Some "Анна Волкова")
+      expect (String.contains "<table" encoded) |> to.equal false
       expect (String.contains "orders-private-operation:" encoded) |> to.equal false
       expect (String.contains access.owner encoded) |> to.equal false
+  }
+}
+
+suite "orders local recovery" {
+  test "a search in flight blocks stale rows but allows a newer query" {
+    let root = Host.mount Page.program
+    let path = Core.root_path Page.program.name
+    Story.send root (Projected 0 ready)
+    Story.send root (Filter Filters.Search)
+    Story.send root (RequestShip "1042" false)
+    expect (Story.commands root path) |> to.equal []
+    let _ = Scene.type_text root input "Илья"
+    Story.send root (Filter Filters.Search)
+    expect (Story.commands root path) |> to.equal [Emit (Search "Илья")]
+    Story.send root (Projected 1 ready)
+    expect (Host.model root).reading |> to.equal false
+    Host.close root
+  }
+
+  test "even a matching receipt from a new generation cannot establish a prior shipment" {
+    let root = Host.mount Page.program
+    let path = Core.root_path Page.program.name
+    Story.send root (Projected 4 ready)
+    Story.send root (RequestShip "1042" false)
+    expect (Story.commands root path) |> to.equal [Emit (ShipAt { id = "1042"; revision = 4; lose = false })]
+    Story.send root Disconnected
+    Story.send root GenerationLost
+    let _ = Scene.type_text root input "Илья"
+    Story.send root (Projected 0 ready)
+    expect (Host.model root).pending |> to.equal "1042"
+    expect (Host.model root).props.locked |> to.equal true
+    expect (String.contains "оператора" (Host.model root).props.notice) |> to.equal true
+    Story.send root (Projected 1 { ...ready; settled = "1039"; issued = 4 })
+    Story.send root (Projected 2 { ...ready; settled = "1042"; issued = 3 })
+    Story.send root (Projected 3 { ...ready; settled = "1042"; issued = 4 })
+    expect (Host.model root).orphaned |> to.equal true
+    Story.send root (RequestShip "1042" false)
+    expect (Story.commands root path) |> to.equal []
+    Story.send root Reconcile
+    expect (Story.commands root path) |> to.equal []
+    expect (Host.model root).pending |> to.equal "1042"
+    Scene.expect_attr root input "value" (Some "Илья")
+    let frames = Replay.run Page.program (Host.log root)
+    expect (List.flat_map .commands frames) |> to.equal [Emit (ShipAt { id = "1042"; revision = 4; lose = false })]
+    Host.close root
   }
 }

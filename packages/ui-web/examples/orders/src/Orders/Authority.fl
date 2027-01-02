@@ -1,0 +1,79 @@
+/// The standalone demo is a ledger of facts over the immutable seed orders.
+/// A committed receipt IS the domain transition. Both survive replacement of
+/// the on-disk snapshot together. Production applications own the transaction.
+module Orders.Authority exposing (
+  Request(..),
+  Reply(..),
+  StateOf,
+  initial,
+  apply,
+  revision,
+  encode,
+  decode,
+)
+
+import Codec
+import Json
+import Orders.Contract exposing (Shipment)
+import Orders.Receipts as R exposing (Verdict(..))
+import Orders.Server as Orders
+
+type Request = Search String | Submit Shipment | Lookup Shipment
+type Reply = Page Orders.Model Int | ResultOf Verdict Int | Sent Orders.Model Int
+  deriving Eq, Show
+
+type alias StateOf = { format : Int; entries : List R.Entry }
+  deriving Schema
+
+initial : StateOf
+let initial = { format = 1; entries = [] }
+
+encode : StateOf -> Option String
+let encode state =
+  Codec.encode_result (Codec.json StateOf.schema) state
+  |> Result.map Json.stringify
+  |> Result.to_option
+
+decode : String -> Option StateOf
+let decode source =
+  match Json.parse source |> Result.bind (Codec.decode_result (Codec.json StateOf.schema)) with
+  | Ok state when state.format == 1 -> Some state
+  | _ -> None
+
+revision : StateOf -> Int
+let revision state = List.length (List.filter .committed state.entries)
+
+table : StateOf -> String -> Orders.Model
+let table state query =
+  let shipped = List.filter .committed state.entries |> List.map (.target.id)
+  let current = Orders.transition Orders.program.init (Orders.Search query)
+  let restore = fun row ->
+    if List.contains row.id shipped then { ...row; status = Orders.Shipped } else row
+  { ...current; orders = List.map restore current.orders }
+
+target : Shipment -> R.Operation
+let target op = { id = op.id; version = op.version; operation = op.operation }
+
+submit : String -> Shipment -> StateOf -> (Reply, StateOf)
+let submit owner op state =
+  let action = target op
+  let before = table state op.query
+  let verdict = R.lookup owner action state.entries
+  match verdict with
+  | Confirmed -> (Sent before (revision state), state)
+  | Denied | Conflict | Expired -> (ResultOf verdict (revision state), state)
+  | Missing ->
+    let after = Orders.transition before (Orders.Ship op.id)
+    let accepted = op.version == 1 && after != before
+    let entries = R.record owner action accepted state.entries
+    let next = { ...state; entries }
+    let reply = if accepted then Sent after (revision next) else ResultOf Denied (revision state)
+    (reply, next)
+
+/// The application must authorize the current principal before every call.
+apply : String -> Request -> StateOf -> (Reply, StateOf)
+let apply owner request state =
+  match request with
+  | Search query -> (Page (table state query) (revision state), state)
+  | Submit op -> submit owner op state
+  | Lookup op -> (ResultOf (R.lookup owner (target op) state.entries) (revision state), state)

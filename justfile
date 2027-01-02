@@ -32,6 +32,7 @@ setup:
     flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
     flick install --locked --project packages/ui-web/fixtures/auto-view
+    flick install --locked --project bench/web
     flick install --locked --project tools/components
     flick install --locked --project packages/ui-syntax
     flick install --locked --project {{orders_dir}}
@@ -55,6 +56,7 @@ install-offline:
     flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
     flick install --locked --offline --project packages/ui-web/fixtures/auto-view
+    flick install --locked --offline --project bench/web
     flick install --locked --offline --project tools/components
     flick install --locked --offline --project packages/ui-syntax
     flick install --locked --offline --project {{orders_dir}}
@@ -73,7 +75,7 @@ fix:
     flick fmt --project tools/components
     flick fmt --project packages/ui-syntax
     flick fmt --project {{orders_dir}}
-    flick fmt {{orders_dir}}/http/src {{orders_dir}}/host/src
+    flick fmt {{orders_dir}}/http/src {{orders_dir}}/http/test {{orders_dir}}/host/src
     flick fmt --project targets/demo
     flick fmt targets/demo/checks/test
     flick fmt targets/generator/src
@@ -102,10 +104,14 @@ build:
     flick build --target vm --warnings-as-errors
     flick build --target js --warnings-as-errors
 
-# Infer browser dependencies from ordinary Flick views before bundling.
+# Infer browser dependencies, then bundle and precompress release applications.
 build-web project profile="release":
     flick build --project "{{project}}" --target js --profile "{{profile}}" --emit-ir=json --offline --warnings-as-errors
     node packages/ui-web/compiler/compile.mjs "{{project}}/dist"
+    if [[ "{{profile}}" == release && "{{project}}" -ef "{{orders_dir}}" ]]; then \
+      node packages/ui-web/compiler/widgets.mjs "{{project}}/dist" "{{project}}/widgets.mjs" && \
+      node "{{project}}/stage.mjs"; \
+    else node packages/ui-web/compiler/bundle.mjs "{{project}}" "{{profile}}"; fi
 
 # Run tests on all three Flick VM execution tiers.
 test-vm:
@@ -133,9 +139,9 @@ clean:
     flick clean
 
 # Verify SSR and hydration against a compiled Flick view in Chromium.
-test-web: build test-go
+test-web: build test-go orders-build
     flick build --project tools/devtools --target js --warnings-as-errors
-    node --test packages/ui-web/test/driver.test.mjs tools/components/*.test.mjs
+    node --test packages/ui-web/test/driver.test.mjs packages/ui-web/test/trace.test.mjs packages/ui-web/test/lean-dom.test.mjs packages/ui-web/test/schema-client.test.mjs tools/components/*.test.mjs
     node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
@@ -161,9 +167,7 @@ orders-expand:
     flick expand --project {{orders_dir}} {{orders_dir}}/src/Orders/Filters.fl {{orders_dir}}/src/Orders/Requests.fl {{orders_dir}}/src/Orders/LivePage.fl {{orders_dir}}/src/Orders/Table.fl {{orders_dir}}/src/Orders/LiveServer.fl
 
 # Two independent builds. Only the client files go into the static directory.
-orders-build:
-    flick build --project {{orders_dir}} --profile release --target js --warnings-as-errors
-    node {{orders_dir}}/stage.mjs
+orders-build: (build-web orders_dir)
     flick build --project {{orders_dir}}/host --target go --warnings-as-errors
 
 # Local Go demo. An existing HTTP application can mount Orders.Routes directly.
@@ -183,7 +187,7 @@ orders-void-test: orders-void-build
 # Check the authored modules with the compiler plugin, without building any hosts.
 orders-check:
     flick fmt --check --project {{orders_dir}}
-    flick fmt --check {{orders_dir}}/http/src {{orders_dir}}/host/src
+    flick fmt --check {{orders_dir}}/http/src {{orders_dir}}/http/test {{orders_dir}}/host/src
     flick check --project {{orders_dir}} --warnings-as-errors
     flick check --project {{orders_dir}}/http --warnings-as-errors
     flick check --project {{orders_dir}}/host --warnings-as-errors
@@ -193,6 +197,7 @@ orders-test: orders-check orders-build
     flick test --project {{orders_dir}} --target vm --forbid-only --warnings-as-errors
     flick test --project {{orders_dir}} --target js --forbid-only --warnings-as-errors
     flick test --project {{orders_dir}} --target go --forbid-only --warnings-as-errors
+    flick test --project {{orders_dir}}/http --target go --forbid-only --warnings-as-errors
     node --test {{orders_dir}}/orders.test.mjs
 
 # Verify mount diagnostics and the counter's optimized metadata.

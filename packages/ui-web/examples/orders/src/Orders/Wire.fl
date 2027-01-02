@@ -1,21 +1,102 @@
-/// A closed public protocol. Server messages, command identities, owner and
-/// subscription handles never participate in these codecs.
-module Orders.Wire exposing (Hello, Frame, hello, read_hello, encode, read, event, input)
+/// Version 1 exchanges public values. A transport owns authentication
+/// and replay protection. It must never dispatch the local input codec.
+module Orders.Wire exposing (
+  Hello,
+  Row,
+  Frame,
+  Patch,
+  Event,
+  hello,
+  read_hello,
+  encode,
+  read,
+  patch,
+  read_patch,
+  diff,
+  apply,
+  ack,
+  read_ack,
+  event,
+  input,
+  binding,
+  envelope,
+  read_event,
+  permitted,
+  valid_trace,
+)
 
+import Bytes
 import Codec
 import Json
+import JsonPatch
 import Orders.Table as Table
 
-type alias Hello = { key : String; tab : String; epoch : String; generation : Int }
-  deriving Schema
+type alias Hello = { key : String; tab : String; epoch : String; generation : Int; revision : Int }
 
-type alias Frame = {
+type alias Greeting = {
+  key : String
+  tab : String
   epoch : String
   generation : Int
   revision : Int
-  props : Table.Props
-  html : String
+  version : Int
+  widget : Int
 } deriving Schema
+
+/// IDs remain strings even when they exceed the JS safe integer range.
+/// The effective binding identity also includes the owner and revision.
+type alias Row = {
+  id : String
+  customer : String
+  amount : String
+  status : String
+  binding : String
+} deriving Schema
+
+type alias Frame = {
+  version : Int
+  widget : Int
+  root : String
+  epoch : String
+  generation : Int
+  revision : Int
+  trace : String
+  present : Bool
+  props : Table.Props
+  rows : List Row
+} deriving Schema
+
+/// A complete ordered key vector plus upserts. Omission from order deletes
+/// a row. A move requires only a key, even when the labels are unchanged.
+type alias Patch = {
+  version : Int
+  widget : Int
+  root : String
+  epoch : String
+  generation : Int
+  revision : Int
+  trace : String
+  present : Bool
+  props : Table.Props
+  rows : List Row
+  base : Int
+  order : List String
+} deriving Schema
+
+type alias Event = {
+  version : Int
+  root : String
+  epoch : String
+  generation : Int
+  revision : Int
+  eventId : Int
+  trace : String
+  binding : String
+  input : Table.Input
+} deriving Schema
+
+type alias Ack = { ack : Int }
+  deriving Schema
 
 write : Schema a -> a -> String
 let write schema value =
@@ -23,24 +104,234 @@ let write schema value =
   |> Result.map Json.stringify
   |> Result.with_default ""
 
-decode : Schema a -> String -> Option a
-let decode schema text =
-  Json.parse text |> Result.bind (Codec.decode_result (Codec.json schema)) |> Result.to_option
+/// A derived decoder may skip extra fields on a variant. Comparing inert
+/// JSON objects after decoding rejects those too without imposing key order.
+exact : Schema a -> Unknown -> Option a
+let exact schema source =
+  let codec = Codec.json schema
+  match Codec.decode_result codec source with
+  | Err _ -> None
+  | Ok value ->
+    match (Codec.decode_result Json.json source, Codec.encode_result codec value) with
+    | (Ok original, Ok encoded) when List.is_empty (JsonPatch.get original encoded) -> Some value
+    | _ -> None
+
+decode : Int -> Schema a -> String -> Option a
+let decode limit schema text =
+  if String.length text > limit || Bytes.length (Bytes.encode_utf8 text) > limit then
+    None
+  else
+    Json.parse text |> Result.to_option |> Option.bind (exact schema)
+
+compatible : Int -> Int -> Bool
+let compatible version widget = version == 1 && widget == 1
 
 hello : Hello -> String
-let hello = write Hello.schema
+let hello value = write Greeting.schema { ...value; version = 1; widget = 1 }
 
 read_hello : String -> Option Hello
-let read_hello = decode Hello.schema
+let read_hello text =
+  match decode 4096 Greeting.schema text with
+  | Some greet when compatible greet.version greet.widget ->
+    Some {
+      key = greet.key
+      tab = greet.tab
+      epoch = greet.epoch
+      generation = greet.generation
+      revision = greet.revision
+    }
+  | _ -> None
+
+valid_trace : String -> Bool
+let valid_trace id =
+  String.length id == 32
+    && id != "00000000000000000000000000000000"
+    && List.all (String.contains _ "0123456789abcdef") (String.chars id)
+
+valid_id : String -> Bool
+let valid_id id =
+  id != "" && String.length id <= 128 && List.all (String.contains _ "0123456789") (String.chars id)
+
+valid_row : Row -> Bool
+let valid_row row =
+  let binding =
+    match row.status with
+    | "ready" -> row.binding == "" || row.binding == "ship:" ++ row.id
+    | "pending" | "shipped" -> row.binding == ""
+    | _ -> false
+  valid_id row.id && binding
+
+valid_pending : Table.Props -> Int -> Bool
+let valid_pending props revision =
+  props.issued == -1 || (props.locked && props.issued >= 0 && props.issued <= revision)
+
+valid_receipt : Frame -> Bool
+let valid_receipt frame =
+  let p = frame.props
+  let earlier = p.issued >= 0 && p.issued < frame.revision
+  if p.unknown then
+    frame.present && p.locked && p.settled == "" && earlier
+  else if p.settled != "" then
+    valid_id p.settled && earlier
+  else
+    valid_pending p frame.revision
+
+/// Counts cover the whole filter. Each visible row contributes to one side.
+valid_props : Frame -> Bool
+let valid_props frame =
+  let props = frame.props
+  let shipped = List.length (List.filter (_.status == "shipped") frame.rows)
+  let other = List.length frame.rows - shipped
+  props.page > 0
+    && props.page <= props.pages
+    && props.counts.shipped >= shipped
+    && props.counts.total - props.counts.shipped >= other
+    && valid_receipt frame
+
+valid_scope : String -> String -> Int -> Int -> Bool
+let valid_scope root epoch generation revision =
+  root != "" && String.length root <= 128 && epoch != "" && generation > 0 && revision >= 0
+
+valid : Frame -> Bool
+let valid frame =
+  let ids = List.map .id frame.rows
+  let available =
+    if frame.present then
+      List.length ids <= frame.props.counts.total
+    else
+      frame.props.locked && List.is_empty ids
+  compatible frame.version frame.widget
+    && valid_scope frame.root frame.epoch frame.generation frame.revision
+    && (frame.trace == "" || valid_trace frame.trace)
+    && available
+    && valid_props frame
+    && ids == List.dedupe ids
+    && List.all valid_row frame.rows
 
 encode : Frame -> String
 let encode = write Frame.schema
 
 read : String -> Option Frame
-let read = decode Frame.schema
+let read text = decode 16384 Frame.schema text |> Option.filter valid
 
+diff : Frame -> Frame -> Patch
+let diff before after =
+  let rows = List.filter (fun row -> not (List.contains row before.rows)) after.rows
+  { ...after; rows; base = before.revision; order = List.map .id after.rows }
+
+target : Patch -> List Row -> Frame
+let target p rows = {
+  version = p.version
+  widget = p.widget
+  root = p.root
+  epoch = p.epoch
+  generation = p.generation
+  revision = p.revision
+  trace = p.trace
+  present = p.present
+  props = p.props
+  rows
+}
+
+valid_patch : Patch -> Bool
+let valid_patch p =
+  let changed = List.map .id p.rows
+  p.present
+    && p.base >= 0
+    && p.base < p.revision
+    && valid (target p p.rows)
+    && p.order == List.dedupe p.order
+    && List.all valid_id p.order
+    && List.filter (List.contains _ changed) p.order == changed
+    && List.length p.order <= p.props.counts.total
+
+patch : Patch -> String
+let patch = write Patch.schema
+
+read_patch : String -> Option Patch
+let read_patch text = decode 16384 Patch.schema text |> Option.filter valid_patch
+
+/// Construct the whole candidate before exposing any changed bindings.
+apply : Frame -> Patch -> Option Frame
+let apply current p =
+  let owner =
+    current.root == p.root && current.epoch == p.epoch && current.generation == p.generation
+  if not (owner && current.present && current.revision == p.base && valid_patch p) then
+    None
+  else
+    let candidates = p.rows ++ current.rows
+    let find = fun id -> List.find (_.id == id) candidates
+    let rows = List.filter_map find p.order
+    let next = target p rows
+    if List.length rows == List.length p.order
+      && valid next
+      && Bytes.length (Bytes.encode_utf8 (encode next)) <= 16384 then
+      Some next
+    else
+      None
+
+ack : Int -> String
+let ack revision = write Ack.schema { ack = revision }
+
+read_ack : String -> Option Int
+let read_ack value = Option.map .ack (decode 4096 Ack.schema value)
+
+/// Local authoring API. Only a scoped envelope can enter the server.
 event : Table.Input -> String
 let event = write Table.Input.schema
 
 input : String -> Option Table.Input
-let input = decode Table.Input.schema
+let input = decode 4096 Table.Input.schema
+
+envelope : Event -> String
+let envelope = write Event.schema
+
+binding : Table.Input -> String
+let binding = fun
+  | Table.Search _ | Table.SlowSearch _ -> "search"
+  | Table.GoTo _ -> "page"
+  | Table.Sync _ -> "sync"
+  | Table.ShipAt offer -> "ship:" ++ offer.id
+  | Table.Ship _ -> ""
+
+bound : Event -> Bool
+let bound e =
+  let snapshot =
+    match e.input with
+    | Table.GoTo page -> page > 0
+    | Table.ShipAt offer -> offer.revision == e.revision && valid_id offer.id
+    | Table.Ship _ -> false
+    | Table.Search _ | Table.SlowSearch _ | Table.Sync _ -> true
+  snapshot && e.binding == binding e.input
+
+valid_event : Event -> Bool
+let valid_event e =
+  e.version == 1
+    && e.eventId > 0
+    && e.eventId <= 2147483647
+    && valid_scope e.root e.epoch e.generation e.revision
+    && (e.trace == "" || valid_trace e.trace)
+    && bound e
+
+read_event : String -> Option Event
+let read_event raw = decode 4096 Event.schema raw |> Option.filter valid_event
+
+available : Frame -> Event -> Bool
+let available frame e =
+  let enabled = frame.present && not frame.props.locked
+  match e.input with
+  | Table.Search _ | Table.SlowSearch _ -> enabled
+  | Table.GoTo page -> enabled && page <= frame.props.pages
+  | Table.Sync _ -> frame.props.unknown
+  | Table.ShipAt _ -> enabled && List.any (_.binding == e.binding) frame.rows
+  | Table.Ship _ -> false
+
+/// Replay and authorization are checked atomically by the owning host.
+permitted : Frame -> Event -> Bool
+let permitted frame e =
+  valid_event e
+    && frame.root == e.root
+    && frame.generation == e.generation
+    && frame.epoch == e.epoch
+    && frame.revision == e.revision
+    && available frame e

@@ -1,0 +1,60 @@
+/// One writer per file. Replace the complete synthetic order history before
+/// publishing a result. A missing file starts a demo, corruption stops it.
+module Ledger exposing (Store, open_store, handle)
+
+import App
+import Effect
+import FileSystem as Fs
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Orders.Authority as Authority exposing (StateOf, Reply, Request)
+import PlatformError exposing (PlatformError)
+import SynchronizedRef as Serial
+
+type alias Store = { path : Option String; state : Serial.SynchronizedRef StateOf }
+
+restore : String ->{Async, Fs.FileSystem; PlatformError, AppError} StateOf
+let restore path =
+  if Fs.exists path then
+    match Authority.decode (Fs.read_file_string path) with
+    | Some state -> state
+    | None -> App.fail "Invalid orders ledger"
+  else
+    Authority.initial
+
+open_store : Option String ->{Alloc, Async; PlatformError, AppError} Store
+let open_store path =
+  let initial =
+    match path with
+    | None -> Authority.initial
+    | Some file -> provide Fs.node { restore file }
+  { path; state = Serial.make initial }
+
+persist : String -> StateOf ->{Async, Fs.FileSystem; PlatformError} Bool
+let persist path next =
+  match Authority.encode next with
+  | None -> false
+  | Some text ->
+    let temp = path ++ ".next"
+    Fs.write_file_string { flag = None; mode = Some 384 } temp text
+    Fs.rename temp path
+    true
+
+save : Option String -> StateOf ->{Async} Bool
+let save path next =
+  match path with
+  | None -> true
+  | Some file ->
+    try provide Fs.node { persist file next } with
+    | PlatformError.PlatformError _ -> false
+
+handle : Store -> String -> Request ->{Async} (Result ServerResponse Reply, Bool)
+let handle store owner input =
+  let transaction = fun state ->
+    let (result, next) = Authority.apply owner input state
+    if next == state then
+      ((Ok result, false), state)
+    else if save store.path next then
+      ((Ok result, Authority.revision next > Authority.revision state), next)
+    else
+      ((Err (Response.empty { ...Response.defaults; status = Some 503 }), false), state)
+  Effect.uninterruptible (task { Serial.modify transaction store.state })

@@ -121,6 +121,14 @@ pre { font: .78rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhe
 .live [data-ui=stack] { display: grid; min-width: 0; gap: 1rem; grid-template-columns: minmax(0, 1fr) }
 .live [data-ui=row], .live [data-summary] { margin: 0 }
 .live [data-summary] { font-weight: 550; font-variant-numeric: tabular-nums }
+.live [data-summary] [role=status] { gap: .45rem }
+.live [data-widget=OrdersProgress] { display: block; line-height: 0 }
+.live [data-widget=OrdersProgress] progress { width: 100%; height: .55rem; accent-color: var(--accent) }
+.live [data-widget=OrdersProgress] progress.compact { height: .35rem }
+.live #invoice { margin-top: .9rem; font-size: .88rem }
+.live #invoice [data-ui=stack] { gap: .45rem; justify-items: start }
+.live #invoice [role=status]:empty { display: none }
+.live #invoice button { font-size: inherit; text-align: left }
 .live [data-server] { overflow: auto; background: white; border: 1px solid var(--line); border-radius: .85rem }
 .live [data-server]:empty { border: none }
 .live [data-server] p { padding: .8rem 1rem 1.4rem }

@@ -1,0 +1,142 @@
+module Orders.SlotTest
+
+import Orders.Explicit as Explicit
+import Orders.Filters as Filters
+import Orders.LivePage as Page
+import Orders.Summary as Summary
+import Orders.Table as Table
+import Test exposing (AssertionFailed, expect, to)
+import Ui
+import Ui.Component exposing (Action(..))
+import Ui.Context as Context
+import Ui.Core as C
+import Ui.Host as H
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Slot as S
+import Ui.Test.Scene as Scene
+import Ui.Tree as Tree
+
+type Msg = Project Table.Props | Send Table.Input
+
+/// Filters can submit a search. Neither version has access to a shipment
+/// port, even though the enclosing page has one.
+type alias Search = { disabled : Bool; search : String -> Table.Input }
+
+/// Naming a generated form preserves the submit handler and its bound input.
+named : N.Node msg -> N.Node msg
+let named form = Ui.decorate [{ name = "aria-label"; value = "Фильтры" }] [] form
+
+compact : Unit ->{Context.Read Search} S.Part Msg Filters.Model Filters.Msg Filters.Cmd
+let compact () =
+  let orders : Search = Context.read ()
+  let program = Filters.program { disabled = orders.disabled }
+  let view = fun model -> program.view model |> named
+  S.child "main" { ...program; view } (fun (Filters.Apply query) -> Send (orders.search query))
+
+explicit : Unit ->{Context.Read Search} S.Part Msg Explicit.Model Explicit.Msg Explicit.Cmd
+let explicit () =
+  let orders : Search = Context.read ()
+  let program = Explicit.program { disabled = orders.disabled }
+  let view = fun model -> program.view model |> named
+  S.child "main" { ...program; view } (fun (Explicit.Apply query) -> Send (orders.search query))
+
+/// Summary is stateless and only needs the public counts for its widget.
+summary : Unit ->{Context.Read Table.Counts} N.Node Msg
+let summary () =
+  let client = Summary.client { counts = Context.read () }
+  client.view ()
+
+page :
+  (Unit ->{Context.Read Search} S.Part Msg model event cmd) -> S.App Table.Props Msg model event cmd
+let page filters =
+  let server = Table.server Page.orders_page.config
+  let view = fun props ->
+    let orders = server.connect props
+    let search = { disabled = orders.props.locked; search = orders.search }
+    [
+      Context.with_value search filters,
+      S.content [Context.with_value orders.props.counts summary],
+    ]
+  let update = fun props msg ->
+    match msg with
+    | Project next -> C.stay next
+    | Send _ -> C.stay props
+  S.app { name = "Orders"; init = Table.initial; update; view }
+
+ready : Table.Props
+let ready = { ...Table.initial; locked = false; counts = { shipped = 1; total = 3 } }
+
+/// Read actual parent deliveries, separately from child activity and projections.
+sent : S.Message Msg event -> Option Table.Input
+let sent = fun
+  | Tree.At _ (S.Left (Send input)) -> Some input
+  | _ -> None
+
+exercise : S.App Table.Props Msg model event cmd ->{Alloc, State; AssertionFailed} Unit
+let exercise app =
+  let root = Tree.mount app
+  let input = Scene.Label "Поиск заказов"
+  let owner = Tree.root_scope "Orders"
+  let project = fun props -> H.send root Log.FromHandler (Tree.At owner (S.Left (Project props)))
+  let form = Scene.find root (Scene.Label "Фильтры")
+  let binding =
+    match form.events with
+    | [(N.Submit, id)] -> id
+    | _ -> Fail.fail (Test.AssertionFailed "expected one form submit binding")
+  let submit = fun () -> H.dispatch root binding N.SubmitEvent
+  let deliveries = fun () -> List.filter_map (sent _.msg) (Log.entries (H.log root))
+  expect form.tag |> to.equal (N.Html "form")
+  Scene.expect_attr root input "data-local-ref" (Some "SearchField")
+  let _ = Scene.type_text root input "Анна"
+  Scene.focus root input
+  expect (submit ()) |> to.equal N.PreventDefault
+  let _ = Scene.click root (Scene.Text "Сбросить")
+  Scene.expect_attr root input "value" (Some "Анна")
+  expect (deliveries ()) |> to.equal []
+  expect (List.length (List.flat_map .commands (Log.entries (H.log root)))) |> to.equal 0
+  expect (project ready) |> to.equal true
+  let widget = Scene.Label "Отправлено: 1 из 3"
+  Scene.expect_attr root widget "data-widget" (Some "OrdersProgress")
+  let id = (Scene.find root widget).id
+  expect (deliveries ()) |> to.equal []
+  let before = (H.stats root).commits
+  expect (submit ()) |> to.equal N.PreventDefault
+  expect (H.stats root).commits |> to.equal (before + 1)
+  expect (deliveries ()) |> to.equal [Table.Search "Анна"]
+  expect (project { ...ready; counts = { shipped = 2; total = 3 } }) |> to.equal true
+  expect (Scene.find root (Scene.Label "Отправлено: 2 из 3")).id |> to.equal id
+  Scene.expect_focus root input
+  expect (deliveries ()) |> to.equal [Table.Search "Анна"]
+  expect (submit ()) |> to.equal N.PreventDefault
+  expect (deliveries ()) |> to.equal [Table.Search "Анна", Table.Search "Анна"]
+  let log = H.log root
+  let path = C.child_path owner.path "Filters" (Some "main")
+  let outputs =
+    List.filter_map
+      (fun entry -> Option.map (fun _ -> entry.source) (sent entry.msg))
+      (Log.entries log)
+  expect outputs |> to.equal [Log.FromChild path, Log.FromChild path]
+  let (_, work) = Tree.replay app log
+  expect (List.length work) |> to.equal 0
+  H.close root
+
+suite "Orders typed placements" {
+  test "short and explicit updates each route Apply once per submit" {
+    exercise (page compact)
+    exercise (page explicit)
+  }
+
+  test "the generated page routes the same form through the public port" {
+    let layout = Page.orders_page.layout ready
+    let edited = layout.update Filters.init (Filters.DraftChanged "Анна")
+    expect (C.next_cmds edited) |> to.equal []
+    let draft = C.next_model edited
+    let locked = Page.orders_page.layout Table.initial
+    expect (C.next_cmds (locked.update draft Filters.Search)) |> to.equal []
+    let first = layout.update draft Filters.Search
+    let second = layout.update (C.next_model first) Filters.Search
+    expect (C.next_cmds first) |> to.equal [Emit (Table.Search "Анна")]
+    expect (C.next_cmds second) |> to.equal [Emit (Table.Search "Анна")]
+  }
+}

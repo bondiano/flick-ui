@@ -124,16 +124,21 @@ let bootstrap sessions handler request =
   else
     response
 
-logout : Sessions -> ServerRequest ->{Async, IO, State, Host.Clock} ServerResponse
-let logout sessions request =
+logout :
+  Sessions ->
+  (String ->{Async, State, Host.Clock} Unit) ->
+  ServerRequest ->{Async, IO, State, Host.Clock}
+  ServerResponse
+let logout sessions revoke request =
   match authorize sessions request with
   | Err rejected -> rejected
-  | Ok _ ->
+  | Ok owner ->
     match handle request with
     | None -> failure 401
     | Some token ->
       match provide Crypto.system { sessions.strategy.revoke token } with
       | Ok () ->
+        revoke owner
         let response = Response.empty { ...Response.defaults; status = Some 204 }
         try Response.expire_cookie cookie attributes response with
         | Cookies.CookiesError _ -> failure 500

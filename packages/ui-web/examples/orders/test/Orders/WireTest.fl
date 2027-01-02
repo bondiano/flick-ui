@@ -1,0 +1,159 @@
+module Orders.WireTest
+
+import Orders.Table as Table
+import Orders.Window as Window
+import Orders.Wire as Wire
+import Test exposing (expect, to)
+
+a : Wire.Row
+let a = {
+  id = "90071992547409931234"
+  customer = "Анна <&> \"👩‍💻\""
+  amount = "3 ₽"
+  status = "ready"
+  binding = "ship:90071992547409931234"
+}
+
+b : Wire.Row
+let b = { ...a; id = "2"; status = "pending"; binding = "" }
+
+initial : Wire.Frame
+let initial = {
+  version = 1
+  widget = 1
+  root = "tab-a"
+  epoch = "clock"
+  generation = 1
+  revision = 0
+  trace = ""
+  present = true
+  rows = [a, b]
+  props = { ...Table.initial; locked = false; counts = { shipped = 0; total = 2 } }
+}
+
+ship : Wire.Event
+let ship = {
+  version = 1
+  root = initial.root
+  epoch = initial.epoch
+  generation = initial.generation
+  revision = initial.revision
+  eventId = 1
+  trace = "abcdef0123456789abcdef0123456789"
+  binding = a.binding
+  input = Table.ShipAt { id = a.id; revision = 0; lose = false }
+}
+
+suite "public protocol v1" {
+  test "public data round trips and a final invalid field rejects the entire frame" {
+    let encoded = Wire.encode initial
+    expect (Wire.read encoded) |> to.equal (Some initial)
+    let corrupt = { ...b; binding = "ship:2" }
+    expect (Wire.read (Wire.encode { ...initial; rows = [a, corrupt] })) |> to.equal None
+    expect (Wire.read (Wire.encode { ...initial; widget = 2 })) |> to.equal None
+    expect (Wire.read (Wire.encode { ...initial; version = 0 })) |> to.equal None
+    let props = { ...initial.props; page = 2 }
+    expect (Wire.read (Wire.encode { ...initial; props })) |> to.equal None
+    expect (Wire.read (Wire.encode { ...initial; rows = [a, a] })) |> to.equal None
+    let three = { ...initial.props; counts = { shipped = 0; total = 3 } }
+    let repeated = { ...initial; props = three; rows = [a, b, a] }
+    expect (Wire.read (Wire.encode repeated)) |> to.equal None
+    expect (Wire.read (String.replace_all "\"clock\"" "\"clock\",\"program\":\"GPU\"" encoded)) |> to.equal None
+  }
+
+  test "a receipt is exclusive with uncertainty and must refer to an earlier revision" {
+    let settled = { ...initial.props; settled = a.id; issued = 0 }
+    let next = { ...initial; revision = 1; props = settled }
+    expect (Wire.read (Wire.encode next)) |> to.equal (Some next)
+    let invalid = [
+      { ...settled; unknown = true; locked = true },
+      { ...settled; issued = 1 },
+      { ...settled; issued = -5 },
+      { ...settled; settled = "script" },
+      { ...settled; counts = { total = 2; shipped = 1 } },
+    ]
+    let rejects = fun props ->
+      let frame = { ...next; props }
+      Wire.read (Wire.encode frame) == None && Wire.apply initial (Wire.diff initial frame) == None
+    expect (List.all rejects invalid) |> to.equal true
+  }
+
+  test "two small patches must not grow the projection beyond the full resume budget" {
+    let customer = String.join "" (List.repeat 9000 "a")
+    let first = { ...initial; rows = [{ ...a; customer }, b]; revision = 1 }
+    let second = { ...first; rows = [{ ...a; customer }, { ...b; customer }]; revision = 2 }
+    let patch = Wire.diff first second
+    expect (Wire.apply initial (Wire.diff initial first)) |> to.equal (Some first)
+    expect (Wire.read_patch (Wire.patch patch)) |> to.equal (Some patch)
+    expect (Wire.read (Wire.encode second)) |> to.equal None
+    expect (Wire.apply first patch) |> to.equal None
+    let window = Window.publish first Window.empty
+    let (result, _) = Window.take (Window.publish second window)
+    expect result |> to.equal (Window.Disconnect "oversize")
+  }
+
+  test "a move carries no row bodies, a bad last upsert or missing base has no result" {
+    let moved = { ...initial; revision = 1; rows = [b, a] }
+    let patch = Wire.diff initial moved
+    expect patch.order |> to.equal ["2", "90071992547409931234"]
+    expect patch.rows |> to.equal []
+    expect (Wire.read_patch (Wire.patch patch)) |> to.equal (Some patch)
+    expect (Wire.apply initial patch) |> to.equal (Some moved)
+    expect (Wire.apply moved patch) |> to.equal None
+    expect (Wire.apply initial { ...patch; root = "another" }) |> to.equal None
+    expect (Wire.apply initial { ...patch; epoch = "new" }) |> to.equal None
+    expect (Wire.apply initial { ...patch; generation = 2 }) |> to.equal None
+    expect (Wire.apply initial { ...patch; order = ["2", "3"] }) |> to.equal None
+    let broken = { ...patch; rows = [{ ...b; customer = "changed" }, { ...a; binding = "script" }] }
+    expect (Wire.apply initial broken) |> to.equal None
+    expect initial.rows |> to.equal [a, b]
+  }
+
+  test "an unchanged label can lose its capability and reinsertion requires a new revision" {
+    let revoked = { ...a; binding = "" }
+    let restricted = { ...initial; rows = [revoked, b]; revision = 1 }
+    let edit = Wire.diff initial restricted
+    expect edit.rows |> to.equal [revoked]
+    expect (Wire.apply initial edit) |> to.equal (Some restricted)
+    let event = fun revision ->
+      { ...ship; revision; input = Table.ShipAt { id = a.id; revision; lose = false } }
+    expect (Wire.permitted restricted (event 1)) |> to.equal false
+    let removed = { ...restricted; revision = 2; rows = [b] }
+    let restored = { ...initial; revision = 3; rows = [b, a] }
+    expect (Wire.apply restricted (Wire.diff restricted removed)) |> to.equal (Some removed)
+    expect (Wire.apply removed (Wire.diff removed restored)) |> to.equal (Some restored)
+    expect (Wire.permitted restored ship) |> to.equal false
+    expect (Wire.permitted restored (event 3)) |> to.equal true
+  }
+
+  test "a peer must negotiate the widget and frame schema before attaching" {
+    let hello = { key = "main"; tab = "my-tab"; generation = 0; epoch = ""; revision = -1 }
+    let raw = Wire.hello hello
+    expect (Wire.read_hello raw) |> to.equal (Some hello)
+    expect (Wire.read_hello (String.replace_all "widget" "shader" raw)) |> to.equal None
+    expect (Wire.read_hello (String.replace_all "version" "other" raw)) |> to.equal None
+    expect (Wire.read_ack "{\"ack\":1,\"input\":{}}") |> to.equal None
+    let large = String.join "" (List.repeat 2048 "Я")
+    let search = { ...ship; binding = "search"; input = Table.Search large }
+    expect (Wire.read_event (Wire.envelope search)) |> to.equal None
+    let extra = String.replace_all "\"ShipAt\"" "\"ShipAt\",\"preventDefault\":true" (Wire.envelope ship)
+    expect (Wire.read_event extra) |> to.equal None
+  }
+
+  test "event envelopes separate public ports from leased row bindings" {
+    let encoded = Wire.envelope ship
+    expect (Wire.read_event encoded) |> to.equal (Some ship)
+    expect (Wire.read_event (Wire.event ship.input)) |> to.equal None
+    expect (Wire.read_event (Wire.envelope { ...ship; input = Table.Ship a.id })) |> to.equal None
+    expect (Wire.read_event (Wire.envelope { ...ship; eventId = 0 })) |> to.equal None
+    expect (Wire.read_event (Wire.envelope { ...ship; trace = "secret" })) |> to.equal None
+    expect (Wire.read_event (String.replace_all "\"ShipAt\"" "\"ShipAt\",\"raw\":1" encoded)) |> to.equal None
+    expect (Wire.permitted initial ship) |> to.equal true
+    let wrong = [{ ...ship; binding = "ship:2" }, { ...ship; revision = 1 }, { ...ship; root = "tab-b" }]
+    expect (List.any (Wire.permitted initial) wrong) |> to.equal false
+    let search = { ...ship; binding = "search"; input = Table.Search "Илья" }
+    expect (Wire.permitted initial search) |> to.equal true
+    expect (Wire.permitted initial { ...search; binding = a.binding }) |> to.equal false
+    expect (Wire.permitted initial { ...ship; binding = "sync"; input = Table.Sync () }) |> to.equal false
+  }
+}

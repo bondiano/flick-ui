@@ -1,29 +1,95 @@
 /// A WebSocket adapter mounted by the application. The same authorization
 /// callback guards the upgrade, each public input and every outgoing frame.
-module Orders.LiveRoutes exposing (Service, create, maintain)
+module Orders.LiveRoutes exposing (
+  Config,
+  defaults,
+  Service,
+  Observed,
+  Stats,
+  create,
+  create_with,
+  create_observed,
+  create_scoped,
+  Peak,
+  maintain,
+)
 
 import BigInt
 import Clock
 import Duration
 import Effect
+import FiberMap
 import Host
+import Http.Method as Method
 import Http.Router as Router
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest exposing (ServerRequest)
 import Http.ServerResponse as Response exposing (ServerResponse)
-import Http.WebSocket as WS exposing (WebSocket, WebSocketError)
+import Orders.Duplex as Duplex exposing (Duplex, Link, Event(..))
+import Orders.Feed as Feed
 import Orders.LivePage exposing (orders_page)
 import Orders.LiveServer as Server
+import Orders.Table as Table
+import Orders.Trace as Trace
 import Orders.Upgrade as Upgrade
+import Orders.Window as Window exposing (Window, Action(..))
 import Orders.Wire as Wire
+import Queue
 import Ref
 import Ui.Core as Core
 import Ui.Live as Live
 
 type alias Session = { owner : String; request : ServerRequest }
-type alias Peer = { session : Session; socket : WebSocket; port : Live.Port }
-type alias Store = { server : Server.StateOf; peers : List Peer }
+type alias Connection = { id : Int; link : Link }
+type alias Peak = { generation : Int; frames : Int; bytes : Int; lag : Int }
+  deriving Schema
+type alias Lease = { generation : Int; connection : Int; seen : Int; peak : Peak }
+
+measure : Int -> Int -> Window -> Option Peak -> Peak
+let measure generation revision queue previous =
+  let before = Option.with_default { generation; frames = 0; bytes = 0; lag = 0 } previous
+  let (frames, bytes) = Window.size queue
+  let initial = Option.with_default revision (Option.map .revision (Window.current queue))
+  let confirmed = Option.with_default (initial - 1) (Option.map .revision (Window.committed queue))
+  {
+    generation
+    frames = Int.max frames before.frames
+    bytes = Int.max bytes before.bytes
+    lag = Int.max (revision - confirmed) before.lag
+  }
+
+type Reservation = Granted Connection | Limited Connection | Unavailable
+type alias Peer = { session : Session; connection : Connection; port : Live.Port; window : Window }
+type alias Config = { page_size : Int; idle_ms : Int; connections : Int }
+defaults : Config
+let defaults = { page_size = orders_page.config.page_size; idle_ms = 60000; connections = 64 }
+type alias Span = { trace : String; fields : Trace.Fields }
+type alias Pending = {
+  serial : Int
+  port : Live.Port
+  session : Session
+  queued : Int
+  span : Option Span
+}
+type alias Store = {
+  server : Server.StateOf
+  peers : List Peer
+  connections : List Connection
+  refusing : Option Connection
+  leases : List Lease
+  closed : Bool
+  pending : List Pending
+  next : Int
+}
+type alias Job = { serial : Int; generation : Int; work : Server.Job; slow : Bool }
+type Signal = Start Job | Enter Int BigInt | Done Int Server.Completion | Cancel Int | Sweep
+type alias Mailbox = Queue.Queue none Signal
+
 type alias Hub r = {
+  settings : Config
+  policy : (String -> Server.Policy)^{}
+  observe : Trace.Observer
+  jobs : Mailbox
   authorize : ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String
   start : BigInt
   store : Ref Store
@@ -42,53 +108,109 @@ let allowed hub session =
   | Ok owner -> owner == session.owner
   | Err _ -> false
 
-frame_text : Server.Frame -> String
-let frame_text frame =
-  Wire.encode {
-    epoch = frame.port.epoch
-    generation = frame.port.generation
-    revision = frame.revision
-    props = frame.props
-    html = frame.html
-  }
+owns : Peer -> Peer -> Bool
+let owns peer item = peer.connection.id == item.connection.id
 
-/// Detach the socket before ending its handler. A failed initial send must
-/// release the reservation since the browser never received a resume port.
-release : Hub r -> Peer -> Bool ->{State, Host.Clock} Unit
-let release hub peer failed =
-  let auth = access hub peer.session
-  Ref.update hub.store (fun store ->
-    let peers = List.filter (_.port != peer.port) store.peers
-    let finish = if failed then Server.close else Server.detach
-    { peers; server = finish auth peer.port store.server }
-  )
+/// Observations are host-local. Keep the application payload, the tab and
+/// cookie out of diagnostic state, even during a queued or interrupted run.
+observation : Live.Port -> Wire.Event -> Option Span
+let observation port e =
+  if e.trace == "" then
+    None
+  else
+    let (command, policy) =
+      match e.input with
+      | Table.ShipAt _ | Table.Ship _ -> ("ShipOrder", "Exhaust")
+      | Table.Sync _ -> ("Receipt", "Exhaust")
+      | Table.Search _ | Table.SlowSearch _ | Table.GoTo _ -> ("LoadOrders", "Latest")
+    let fields = {
+      ...Trace.empty
+      generation = port.generation
+      revision = e.revision
+      eventId = e.eventId
+      command
+      policy
+    }
+    Some { trace = e.trace; fields }
 
-publish : Hub r -> List Peer -> Server.Frame ->{Async, State, Host.Clock | r} Unit
-let publish hub peers frame =
-  match List.find (_.port == frame.port) peers with
+note : Hub r -> String -> Option Span ->{State, Host.Clock} Unit
+let note hub stage = fun
   | None -> ()
-  | Some peer ->
-    if allowed hub peer.session then
-      try WS.send_text peer.socket (frame_text frame) with
-      | WS.WebSocketError _ -> WS.close peer.socket
-    else
-      WS.close peer.socket
+  | Some span -> hub.observe span.trace stage span.fields
 
-/// Each domain transition and the set of connections it targets share one
-/// linearization point. No socket IO occurs while updating the registry.
+/// Count only this authenticated generation's active feed bindings. Reads
+/// of the aggregate stay local to inspect. Untraced requests skip the scan.
+measured : Server.StateOf -> Span -> Span
+let measured server span =
+  let active = List.contains span.fields.generation (Server.listeners server)
+  let fields = { ...span.fields; sources = if active then 1 else 0 }
+  { ...span; fields }
+
+note_sources : Hub r -> String -> Option Span ->{State, Host.Clock} Unit
+let note_sources hub stage = fun
+  | None -> ()
+  | Some span -> note hub stage (Some (measured (Ref.get hub.store).server span))
+
+/// A publisher reserves bounded credit without waiting for any socket.
+publish : Hub r -> Option Span -> Server.Frame ->{Async, State, Host.Clock} Unit
+let publish hub span frame =
+  let trace = Option.with_default "" (Option.map .trace span)
+  let projection = Window.projection trace frame
+  let ready =
+    Ref.modify hub.store (fun store ->
+      match List.find (_.port == frame.port) store.peers with
+      | None -> (None, store)
+      | Some peer ->
+        let updated = { ...peer; window = Window.publish projection peer.window }
+        let peers = [updated] ++ List.filter (_.port != frame.port) store.peers
+        let record = fun lease ->
+          if lease.generation != frame.port.generation then
+            lease
+          else
+            let peak = measure lease.generation frame.revision updated.window (Some lease.peak)
+            { ...lease; peak }
+        (Some peer.connection.link, { ...store; peers; leases = List.map record store.leases })
+    )
+  match span with
+  | None -> ()
+  | Some event ->
+    let fields = { ...event.fields; revision = frame.revision; rows = List.length frame.rows }
+    hub.observe trace "projection" fields
+  match ready with
+  | None -> ()
+  | Some link -> Duplex.wake link
+
+/// Fan-out never exposes another subscriber's interaction identifier.
+publish_result : Hub r -> Option Pending -> Server.Frame ->{Async, State, Host.Clock} Unit
+let publish_result hub origin frame =
+  match origin with
+  | Some job when job.port == frame.port -> publish hub job.span frame
+  | _ -> publish hub None frame
+
+/// A successful transition advances the registry first. Window.push ignores
+/// an overtaken revision, including a publication racing a resumed mount.
 type alias Transition = Server.StateOf -> (Result Live.Error (List Server.Frame), Server.StateOf)
 
-dispatch : Hub r -> Transition ->{Async, State, Host.Clock | r} Bool
-let dispatch hub transition =
-  let (result, peers) =
+dispatch : Hub r -> Option Pending -> Transition ->{Async, State, Host.Clock} Bool
+let dispatch hub origin transition =
+  let span = Option.bind .span origin
+  let (result, written, observed) =
     Ref.modify hub.store (fun store ->
-      let (frames, server) = transition store.server
-      ((frames, store.peers), { ...store; server })
+      if store.closed then
+        ((Err Live.Stale, false, span), store)
+      else
+        let (frames, server) = transition store.server
+        let changed = Option.is_some span && Server.writes server > Server.writes store.server
+        ((frames, changed, Option.map (measured server) span), { ...store; server })
     )
   match result with
-  | Err _ -> false
+  | Err _ ->
+    note hub "rejected" span
+    false
   | Ok frames ->
-    let _ = List.map (publish hub peers) frames
+    if written then note hub "committed" span
+    note hub "result" observed
+    ignore (List.map (publish_result hub origin) frames)
     true
 
 /// Simulate a warehouse notification in the host, without letting a peer
@@ -97,105 +219,644 @@ receive_order : Hub r -> ServerRequest ->{Async, State, Host.Clock | r} ServerRe
 let receive_order hub request =
   match hub.authorize request with
   | Err response -> response
+  | Ok owner when not (hub.policy owner).can_ship ->
+    Response.empty { ...Response.defaults; status = Some 403 }
   | Ok _ ->
-    let received = dispatch hub (Server.receive_order (ticks hub))
+    let received = dispatch hub None (Server.receive_order (ticks hub))
     let status = if received then 204 else 500
     Response.empty { ...Response.defaults; status = Some status }
 
-read_text : WebSocket ->{Async; WebSocketError} Option String
-let read_text socket =
-  match WS.receive socket with
-  | Some (WS.Text text) when String.length text <= 4096 -> Some text
-  | _ -> None
-
-listen : Hub r -> Peer ->{Async, State, Host.Clock | r; WebSocketError} Unit
-let rec listen hub peer =
-  match Option.bind Wire.input (read_text peer.socket) with
-  | None -> ()
-  | Some event ->
-    if allowed hub peer.session then
-      let action = Server.send (access hub peer.session) peer.port event
-      if dispatch hub action then listen hub peer
-
-register :
-  Hub r ->
-  Session ->
-  WebSocket ->
-  Wire.Hello ->{State, Host.Clock}
-  Result Live.Error (Peer, Server.Frame)
-let register hub session socket hello =
-  let root = Core.root_path hello.tab
-  let path = Core.child_path root "OrdersTable" (Some hello.key)
-  let previous =
-    if hello.generation == 0 then
-      None
-    else
-      Some { path; epoch = hello.epoch; generation = hello.generation }
-  let auth = access hub session
-  Ref.modify hub.store (fun store ->
-    let (result, server) = Server.attach auth path previous store.server
-    match result with
-    | Err reason -> (Err reason, { ...store; server })
-    | Ok frame ->
-      let peer = { session; socket; port = frame.port }
-      (Ok (peer, frame), { server; peers = [peer] ++ store.peers })
+/// Only an application-owned source may supply mutations. Allocate a
+/// version in the same atomic transition as the repository update.
+change : Hub r -> Feed.Change ->{Async, State, Host.Clock} Bool
+let change hub event =
+  let now = ticks hub
+  dispatch hub None (fun server ->
+    Server.change now ((Server.stats server).version + 1) event server
   )
 
-serve : Hub r -> Peer -> Server.Frame ->{Async, State, Host.Clock | r; WebSocketError} Unit
-let serve hub peer frame =
-  let sent = Ref.make false
-  Effect.ensuring
-    (task { release hub peer (not (Ref.get sent)) })
-    (task {
-      WS.send_text peer.socket (frame_text frame)
-      Ref.set sent true
-      listen hub peer
-    })
+/// A revoked worker cannot leave an unattached write or read in progress.
+/// Retire only the exact pending generation, never a superseding command.
+retire : Hub r -> Int ->{Async, State, Host.Clock} Unit
+let retire hub serial =
+  let now = ticks hub
+  let (peer, span) =
+    Ref.modify hub.store (fun store ->
+      match List.find (_.serial == serial) store.pending with
+      | None -> ((None, None), store)
+      | Some request ->
+        let auth = { owner = request.session.owner; allowed = false; now }
+        let server = Server.close auth request.port store.server
+        let pending = List.filter (_.serial != serial) store.pending
+        (
+          (List.find (_.port == request.port) store.peers, request.span),
+          { ...store; server; pending },
+        )
+    )
+  note hub "cancelled" span
+  match peer with
+  | None -> ()
+  | Some active -> Duplex.stop active.connection.link
 
-handshake : Hub r -> Session -> WebSocket ->{Async, State, Host.Clock | r; WebSocketError} Unit
-let handshake hub session socket =
-  match Option.bind Wire.read_hello (read_text socket) with
-  | Some hello when hello.key == orders_page.key && String.length hello.tab == 36 ->
-    if allowed hub session then
-      match register hub session socket hello with
-      | Ok (peer, frame) -> serve hub peer frame
-      | Err Live.Stale -> WS.send_text socket "remount"
-      | Err _ -> ()
+enqueue : Hub r -> Job ->{Async, State, Host.Clock} Bool
+let enqueue hub job =
+  let abandon = fun _ -> retire hub job.serial
+  match Queue.offer_owned_or_cancel abandon (Start job) hub.jobs with
+  | Ok _ -> true
+  | Err _ ->
+    retire hub job.serial
+    false
+
+/// The high-water mark belongs to the retained generation, not a socket.
+/// Compare before dispatch and advance it in the same store transaction.
+type Admission =
+  | Repeated
+  | Refused
+  | Immediate (List Server.Frame)
+  | Run Job Pending (Option Pending)
+
+consume : Peer -> Wire.Event -> Store -> Result Admission Store
+let consume peer event store =
+  let current = List.find (owns peer) store.peers
+  let lease = List.find (_.connection == peer.connection.id) store.leases
+  match (Option.bind (Window.committed _.window) current, lease) with
+  | (Some frame, Some ticket) ->
+    if event.eventId <= ticket.seen then
+      Err Repeated
+    else if Wire.permitted frame event then
+      let fresh = { ...ticket; seen = event.eventId }
+      let leases = [fresh] ++ List.filter (_.generation != ticket.generation) store.leases
+      Ok { ...store; leases }
+    else
+      Err Refused
+  | _ -> Err Refused
+
+type alias Request = { auth : Live.Access; peer : Peer; input : Table.Input; span : Option Span }
+
+schedule : Request -> Server.Ticket -> Store -> (Admission, Store)
+let schedule request ticket store =
+  let serial = store.next
+  let port = request.peer.port
+  let slow =
+    match request.input with
+    | Table.SlowSearch _ -> true
+    | Table.Search _ | Table.GoTo _ | Table.Ship _ | Table.ShipAt _ | Table.Sync _ -> false
+  let started = fun span ->
+    let fields = { ...span.fields; runId = Server.run_id ticket; requestId = serial }
+    { ...span; fields }
+  let span = Option.map started request.span
+  let active = { serial; port; session = request.peer.session; queued = request.auth.now; span }
+  let old = List.find (_.port == port) store.pending
+  let pending = [active] ++ List.filter (_.port != port) store.pending
+  let work = Server.prepare ticket store.server
+  let job = { serial; generation = port.generation; work; slow }
+  (Run job active old, { ...store; pending; next = serial + 1 })
+
+admit : Request -> Wire.Event -> Store -> (Admission, Store)
+let admit request event store =
+  match consume request.peer event store with
+  | Err decision -> (decision, store)
+  | Ok accepted ->
+    let (result, server) = Server.begin request.auth request.peer.port request.input accepted.server
+    let next = { ...accepted; server }
+    match result with
+    | Err _ -> (Refused, next)
+    | Ok (None, frames) -> (Immediate frames, next)
+    | Ok (Some ticket, _) -> schedule request ticket next
+
+/// The queue applies backpressure to this reader outside the transaction.
+submit : Hub r -> Peer -> Wire.Event -> Option Span ->{Async, State, Host.Clock | r} Bool
+let submit hub peer event span =
+  let request = { auth = access hub peer.session; peer; input = event.input; span }
+  match Ref.modify hub.store (admit request event) with
+  | Refused ->
+    note hub "rejected" span
+    false
+  | Repeated ->
+    note hub "ignored" span
+    true
+  | Immediate frames ->
+    note hub "ignored" span
+    ignore (List.map (publish hub span) frames)
+    true
+  | Run job active old ->
+    note hub "requested" active.span
+    note hub "interrupted" (Option.bind .span old)
+    note_sources hub "admitted" active.span
+    enqueue hub job
+
+/// Only immutable data crosses the worker boundary. Session credentials,
+/// sockets and the registry stay on the application side.
+perform : Mailbox -> Job -> Bool ->{Async, Host.Clock} Unit
+let perform jobs job traced =
+  if traced then ignore (Queue.offer (Enter job.serial (Clock.monotonic_time_nanos ())) jobs)
+  if job.slow then Effect.sleep (Result.with_default Duration.zero (Duration.millis 1000.0))
+  ignore (Queue.offer (Done job.serial (Server.run job.work)) jobs)
+
+/// Recheck permissions after the queue and service waits. A detached owner
+/// may complete its run, but only an authorized peer receives a projection.
+resolve : Hub r -> Int -> Server.Completion ->{Async, State, Host.Clock | r} Unit
+let resolve hub serial completion =
+  match List.find (_.serial == serial) (Ref.get hub.store).pending with
+  | None -> ()
+  | Some job ->
+    if allowed hub job.session then
+      let current =
+        Ref.modify hub.store (fun store ->
+          let present = List.any (_.serial == serial) store.pending
+          (present, { ...store; pending = List.filter (_.serial != serial) store.pending })
+        )
+      if current then
+        ignore (dispatch hub (Some job) (Server.deliver (access hub job.session) completion))
+    else
+      retire hub serial
+
+/// Each transport has a lease distinct from the retained Live.Port. If an
+/// old socket finishes later, it can release only its own lease.
+release : Hub r -> Connection ->{State, Host.Clock} Unit
+let release hub connection =
+  let now = ticks hub
+  Ref.update hub.store (fun store ->
+    let connections = List.filter (_.id != connection.id) store.connections
+    let matches = (_.connection.id == connection.id)
+    match List.find matches store.peers with
+    | None -> { ...store; connections }
+    | Some peer ->
+      let auth = { owner = peer.session.owner; allowed = true; now }
+      let server = Server.detach auth peer.port store.server
+      let peers = List.filter (fun item -> not (matches item)) store.peers
+      { ...store; peers; server; connections }
+  )
+
+/// One short-lived rejection writer can report the limit. Further
+/// arrivals close immediately, without growing an unbounded refusal queue.
+reserve : Hub r -> Link ->{State} Reservation
+let reserve hub link =
+  Ref.modify hub.store (fun store ->
+    let connection = { id = store.next; link }
+    let next = store.next + 1
+    if store.closed then
+      (Unavailable, store)
+    else if List.length store.connections < hub.settings.connections then
+      let connections = [connection] ++ store.connections
+      (Granted connection, { ...store; connections; next })
+    else if Option.is_none store.refusing then
+      (Limited connection, { ...store; refusing = Some connection; next })
+    else
+      (Unavailable, store)
+  )
+
+/// Recover an initial response lost before the browser learned its port.
+/// Only a matching owner and exact tab path can reclaim this instance.
+existing : Live.Access -> Core.InstancePath -> Server.StateOf -> Option Live.Port
+let existing auth path server =
+  let matches = fun port -> port.path == path && Server.owns auth port server
+  List.find matches (Server.ports server)
+
+previous : Live.Access -> Wire.Hello -> Core.InstancePath -> Server.StateOf -> Option Live.Port
+let previous auth hello path server =
+  if hello.generation == 0 then
+    existing auth path server
+  else
+    Some { path; epoch = hello.epoch; generation = hello.generation }
+
+type alias Registration = Result Live.Error (Peer, Option Peer)
+
+register : Hub r -> Session -> Connection -> Wire.Hello ->{State, Host.Clock} Registration
+let register hub session connection hello =
+  let root = Core.root_path hello.tab
+  let path = Core.child_path root "OrdersTable" (Some hello.key)
+  let auth = access hub session
+  Ref.modify hub.store (fun store ->
+    let server = Server.expire auth.now store.server
+    let port = previous auth hello path server
+    let detached =
+      match port with
+      | None -> server
+      | Some old -> Server.detach auth old server
+    let (result, attached) = Server.attach auth path port detached
+    match result with
+    | Err reason -> (Err reason, store)
+    | Ok frame when store.closed || hello.revision > frame.revision -> (Err Live.Stale, store)
+    | Ok frame ->
+      let window = Window.push frame Window.empty
+      let peer = { session; connection; port = frame.port; window }
+      let displaced = List.find (_.port == frame.port) store.peers
+      let peers = [peer] ++ List.filter (_.port != frame.port) store.peers
+      // Retain the highest accepted connection even while detached.
+      // An older socket may still be waiting to send its very first hello.
+      let previous_lease = List.find (_.generation == frame.port.generation) store.leases
+      let seen = Option.with_default 0 (Option.map .seen previous_lease)
+      let peak =
+        measure frame.port.generation frame.revision window (Option.map .peak previous_lease)
+      let lease = { generation = frame.port.generation; connection = connection.id; seen; peak }
+      match previous_lease with
+      | Some old when old.connection > connection.id -> (Err Live.Attached, store)
+      | _ ->
+        let leases = [lease] ++ List.filter (_.generation != lease.generation) store.leases
+        (Ok (peer, displaced), { ...store; server = attached; peers; leases })
+  )
+
+window : Hub r -> Peer -> (Window -> (a, Window)) ->{State} Option a
+let window hub peer f =
+  Ref.modify hub.store (fun store ->
+    match List.find (owns peer) store.peers with
+    | None -> (None, store)
+    | Some current ->
+      let (result, updated) = f current.window
+      let others = List.filter (_.port != peer.port) store.peers
+      (Some result, { ...store; peers = [{ ...current; window = updated }] ++ others })
+  )
+
+credit : Hub r -> Peer -> Int ->{State} Bool
+let credit hub peer revision =
+  let confirm = fun current ->
+    match Window.ack revision current with
+    | None -> (false, current)
+    | Some next -> (true, next)
+  window hub peer confirm == Some true
+
+notice : Link -> String ->{State, Async} Bool
+let notice link reason =
+  ignore (Duplex.send link reason)
+  false
+
+/// The application invalidates the grant before calling this hook. Remove
+/// attached and detached generations together. Returned worker completions
+/// cannot find their pending serial, including during asynchronous teardown.
+revoke : Hub r -> String ->{Async, State, Host.Clock} Unit
+let revoke hub owner =
+  let auth = { owner; allowed = true; now = ticks hub }
+  let (peers, pending) =
+    Ref.modify hub.store (fun store ->
+      let ports = List.filter (Server.owns auth _ store.server) (Server.ports store.server)
+      let generations = List.map .generation ports
+      let close = fun state port -> Server.close auth port state
+      let server = List.fold_left close store.server ports
+      let keep = fun port -> not (List.contains port ports)
+      let leases =
+        List.filter (fun lease -> not (List.contains lease.generation generations)) store.leases
+      let peers = List.filter (keep _.port) store.peers
+      let pending = List.filter (keep _.port) store.pending
+      let dropped = List.filter (List.contains _.port ports) store.peers
+      let jobs = List.filter (List.contains _.port ports) store.pending
+      ((dropped, jobs), { ...store; server; peers; pending; leases })
+    )
+  ignore (List.map (Duplex.stop _.connection.link) peers)
+  let cancel = fun job ->
+    note hub "cancelled" job.span
+    ignore (Queue.offer (Cancel job.port.generation) hub.jobs)
+  ignore (List.map cancel pending)
+
+/// Access loss ends the generation, unlike an ordinary disconnect. A late
+/// denial from a replaced socket cannot revoke its successor.
+authorized : Hub r -> Peer ->{Async, State, Host.Clock | r} Bool
+let authorized hub peer =
+  if allowed hub peer.session then
+    List.any (owns peer) (Ref.get hub.store).peers
+  else
+    let auth = access hub peer.session
+    let cancel =
+      Ref.modify hub.store (fun store ->
+        if List.any (owns peer) store.peers then
+          let server = Server.close auth peer.port store.server
+          let peers = List.filter (_.port != peer.port) store.peers
+          let pending = List.filter (_.port != peer.port) store.pending
+          (List.find (_.port == peer.port) store.pending, { ...store; peers; pending; server })
+        else
+          (None, store)
+      )
+    match cancel with
+    | None -> ()
+    | Some job ->
+      note hub "cancelled" job.span
+      ignore (Queue.offer (Cancel peer.port.generation) hub.jobs)
+    false
+
+outgoing : Window -> ((Action, Option Wire.Frame), Window)
+let outgoing queue =
+  let (action, next) = Window.take queue
+  ((action, Window.current queue), next)
+
+flush : Hub r -> Peer ->{Async, State, Host.Clock | r} Bool
+let flush hub peer =
+  let link = peer.connection.link
+  match window hub peer outgoing with
+  | Some (Wait, _) -> true
+  | Some (Disconnect reason, _) -> notice link reason
+  | Some (Write raw, Some frame) ->
+    let sent = authorized hub peer && Duplex.send link raw
+    if sent && frame.trace != "" then
+      let fields = {
+        ...Trace.empty
+        generation = frame.generation
+        revision = frame.revision
+        rows = List.length frame.rows
+        bytes = Window.bytes raw
+      }
+      hub.observe frame.trace "send" fields
+    sent
+  | _ -> false
+
+handle : Hub r -> Peer -> String ->{Async, State, Host.Clock | r} Bool
+let handle hub peer raw =
+  if raw == "ping" then
+    authorized hub peer && Duplex.send peer.connection.link "pong"
+  else
+    match Wire.read_ack raw with
+    | Some revision -> authorized hub peer && credit hub peer revision
+    | None ->
+      match Wire.read_event raw with
+      | None -> false
+      | Some event ->
+        let span = observation peer.port event
+        note hub "receive" span
+        if authorized hub peer then
+          note_sources hub "authorized" span
+          submit hub peer event span
+        else
+          note hub "rejected" span
+          false
+
+listen : Hub r -> Peer ->{Async, State, Host.Clock | r} Unit
+let rec listen hub peer =
+  let link = peer.connection.link
+  if flush hub peer then
+    match Duplex.next link with
+    | None -> ()
+    | Some Wake -> listen hub peer
+    | Some Idle -> ignore (notice link "idle")
+    | Some Oversize -> ignore (notice link "oversize")
+    | Some (Input raw) -> if handle hub peer raw then listen hub peer
+
+valid : Wire.Hello -> Bool
+let valid hello =
+  let fresh = hello.generation == 0 && hello.epoch == "" && hello.revision == -1
+  let known = hello.generation > 0 && hello.epoch != "" && hello.revision >= 0
+  hello.key == orders_page.key && String.length hello.tab == 36 && (fresh || known)
+
+bind : Hub r -> Session -> Connection -> Wire.Hello ->{Async, State, Host.Clock | r} Unit
+let bind hub session connection hello =
+  if valid hello && allowed hub session then
+    match register hub session connection hello with
+    | Ok (peer, displaced) ->
+      match displaced with
+      | Some old -> Duplex.stop old.connection.link
+      | None -> ()
+      listen hub peer
+    | Err Live.Stale -> ignore (notice connection.link "remount")
+    | Err Live.Limit -> ignore (notice connection.link "limit")
+    | Err _ -> ()
+
+handshake : Hub r -> Session -> Connection ->{Async, State, Host.Clock | r} Unit
+let handshake hub session connection =
+  let link = connection.link
+  match Duplex.next link with
+  | Some (Input raw) ->
+    match Wire.read_hello raw with
+    | Some hello -> bind hub session connection hello
+    | None -> ()
+  | Some Idle -> ignore (notice link "idle")
+  | Some Oversize -> ignore (notice link "oversize")
   | _ -> ()
 
-attach : Hub r -> Session -> WebSocket ->{Async, State, Host.Clock | r} Unit
-let attach hub session socket =
-  try handshake hub session socket with
-  | WS.WebSocketError _ -> ()
-  WS.close socket
+/// Both an already-upgraded socket and a host-supplied duplex acquire
+/// their finalizer before the first potentially suspending authorization.
+attach :
+  Hub r ->
+  (Unit ->{Async, State, Host.Clock | r} Option Session) ->
+  Duplex ->{Async, State, Host.Clock | r}
+  Unit
+let attach hub authenticate transport =
+  let link = Duplex.open_link transport
+  let accepted = fun connection ->
+    match authenticate () with
+    | None -> ()
+    | Some session ->
+      Duplex.run hub.settings.idle_ms link (fun () -> handshake hub session connection)
+  let start = fun () ->
+    match reserve hub link with
+    | Unavailable -> ()
+    | Limited _ ->
+      Effect.ensuring
+        (task { Ref.update hub.store (fun store -> { ...store; refusing = None }) })
+        (task { Duplex.refuse link })
+    | Granted connection ->
+      Effect.ensuring (task { release hub connection }) (task { accepted connection })
+  Effect.ensuring (task { Duplex.finish link }) (task { start () })
 
-/// The application owns the sweep's lifetime. A disconnected handler holds
-/// no socket, credential or timer while its private instance can be resumed.
-type alias Service r = {
-  routes : List (Router.Route {Async, State, Host.Clock | r} {HttpServerError})
-  receive_order : ServerRequest ->{Async, State, Host.Clock | r} ServerResponse
-  expire : Unit ->{State, Host.Clock} Unit
+stop : (Option Span ->{State | c} Unit) -> Hub r ->{Async, State | c} Unit
+let stop cancelled hub =
+  let (connections, pending) =
+    Ref.modify hub.store (fun store ->
+      let server = Server.shutdown store.server
+      let cleared = {
+        ...store
+        closed = true
+        connections = []
+        refusing = None
+        leases = []
+        peers = []
+        pending = []
+        server
+      }
+      ((List.get_somes [store.refusing] ++ store.connections, store.pending), cleared)
+    )
+  ignore (List.map (cancelled _.span) pending)
+  ignore (Queue.end hub.jobs)
+  ignore (List.map (Duplex.stop _.link) connections)
+
+/// Active jobs retain an authorization request on the application side only
+/// until completion, replacement or expiry. A detached idle page retains none.
+type alias Stats = {
+  connections : Int
+  peers : Int
+  pending : Int
+  generations : Int
+  sources : Int
 }
 
-maintain : Service r ->{Async, State, Host.Clock} Unit
-let maintain live =
+inspect : Hub r ->{State} Stats
+let inspect hub =
+  let store = Ref.get hub.store
+  {
+    connections = List.length store.connections
+    peers = List.length store.peers
+    pending = List.length store.pending
+    generations = List.length (Server.ports store.server)
+    sources = List.length (Server.listeners store.server)
+  }
+
+type alias Service r = Adapter r none
+type alias Observed r = Adapter r {Host.Clock}
+
+type alias Adapter r c = {
+  inspect : Unit ->{State} Stats
+  revoke : String ->{Async, State, Host.Clock} Unit
+  change : Feed.Change ->{Async, State, Host.Clock} Bool
+  peaks : Unit ->{State} List Peak
+  feed : Unit ->{State} { version : Int; listeners : Int; starts : Int; stops : Int; fanout : Int }
+  attach : ServerRequest -> Duplex ->{Async, State, Host.Clock | r} Unit
+  close : Unit ->{Async, State | c} Unit
+  routes : List (Router.Route {Async, State, Host.Clock | r} {HttpServerError})
+  receive_order : ServerRequest ->{Async, State, Host.Clock | r} ServerResponse
+  expire : Unit ->{Async, State, Host.Clock} Unit
+  supervise : Unit ->{Async, State, Host.Clock | r} Unit
+}
+
+sweep_expired : Hub r ->{State, Host.Clock} List Int
+let sweep_expired hub =
+  let now = ticks hub
+  let expired =
+    Ref.modify hub.store (fun store ->
+      let server = Server.expire now store.server
+      let ports = Server.ports server
+      let active = (List.contains _.port ports)
+      let pending = List.filter active store.pending
+      let stale = List.filter (fun request -> not (active request)) store.pending
+      let leases =
+        List.filter (List.contains _.generation (List.map .generation ports)) store.leases
+      (stale, { ...store; server; pending; leases })
+    )
+  ignore (List.map (note hub "cancelled" _.span) expired)
+  List.map .port.generation expired
+
+/// One generation is unique within this host. Work admits a read only
+/// outside Writing, Checking and Unknown. A replacement therefore interrupts
+/// only a superseded read. Live.resolve fences a racing late completion.
+started : Hub r -> Int -> BigInt ->{State, Host.Clock} Unit
+let started hub serial entered =
+  match List.find (_.serial == serial) (Ref.get hub.store).pending with
+  | None -> ()
+  | Some active ->
+    match active.span with
+    | None -> ()
+    | Some span ->
+      let time = Int.truncate (BigInt.to_number (entered - hub.start) / 1000000.0)
+      let fields = { ...span.fields; queueMs = time - active.queued }
+      hub.observe span.trace "started" fields
+
+supervise : Hub r ->{Async, State, Host.Clock | r} Unit
+let supervise hub = scope s {
+  let jobs = hub.jobs
+  let workers : FiberMap.FiberMap s Int none Unit = FiberMap.make ()
+  let options = { onlyIfMissing = false; propagateInterruption = false; startImmediately = false }
   let period = Result.with_default Duration.zero (Duration.millis 1000.0)
-  Effect.forever
-    (task {
-      Effect.sleep period
-      live.expire ()
-    })
+  let sweep = task {
+    Effect.forever
+      (task {
+        Effect.sleep period
+        ignore (Queue.offer Sweep jobs)
+      })
+  }
+  ignore (Fiber.spawn s (fun _ -> ()) sweep)
+  let rec loop () =
+    match Queue.take jobs with
+    | None -> ()
+    | Some signal ->
+      match signal with
+      | Sweep -> ignore (List.map (FiberMap.remove _ workers) (sweep_expired hub))
+      | Enter serial time -> started hub serial time
+      | Done serial completion -> resolve hub serial completion
+      | Cancel generation -> FiberMap.remove generation workers
+      | Start job ->
+        // An older producer can resume after waiting for queue capacity.
+        match List.find (_.serial == job.serial) (Ref.get hub.store).pending with
+        | None -> ()
+        | Some active ->
+          FiberMap.remove job.generation workers
+          let traced = Option.is_some active.span
+          ignore (FiberMap.run options job.generation (task { perform jobs job traced }) workers)
+      loop ()
+  loop ()
+}
+
+maintain : Observed r ->{Async, State, Host.Clock | r} Unit
+let maintain live = Effect.ensuring (task { live.close () }) (task { live.supervise () })
+
+build :
+  Config ->
+  (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->
+  { observe : Trace.Observer; policy : (String -> Server.Policy)^{} } ->
+  (Option Span ->{State | c} Unit) ->{State, Host.Clock}
+  Adapter r c
+let build settings authorize options cancelled =
+  let epoch = BigInt.to_string (Clock.current_time_nanos ())
+  let server = Server.bounded epoch settings.page_size options.policy
+  let store =
+    Ref.make {
+      server
+      peers = []
+      pending = []
+      next = 0
+      connections = []
+      closed = false
+      leases = []
+      refusing = None
+    }
+  let jobs = Queue.bounded 64
+  let hub = {
+    settings
+    observe = options.observe
+    policy = options.policy
+    jobs
+    store
+    start = Clock.monotonic_time_nanos ()
+    authorize
+  }
+  let accept = fun request -> Result.map (fun owner -> { owner; request }) (authorize request)
+  let expire = fun () ->
+    ignore (List.map (fun generation -> Queue.offer (Cancel generation) jobs) (sweep_expired hub))
+  let probe = fun request ->
+    match authorize request with
+    | Err response -> response
+    | Ok _ -> Response.empty { ...Response.defaults; status = Some 204 }
+  let connect = fun request link -> attach hub (fun () -> Result.to_option (accept request)) link
+  let upgrade = fun session socket -> attach hub (fun () -> Some session) (Duplex.websocket socket)
+  {
+    routes = [
+      Upgrade.route accept upgrade,
+      Router.route (Some Method.POST) "/orders/live/access" probe,
+    ]
+    inspect = fun () -> inspect hub
+    revoke = revoke hub
+    change = change hub
+    peaks = fun () -> List.map .peak (Ref.get hub.store).leases
+    feed = fun () -> Server.stats (Ref.get hub.store).server
+    attach = connect
+    close = fun () -> stop cancelled hub
+    receive_order = receive_order hub
+    expire
+    supervise = fun () -> supervise hub
+  }
+
+create_scoped :
+  Config ->
+  (String -> Server.Policy)^{} ->
+  (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->
+  Trace.Observer ->{State, Host.Clock}
+  Observed r
+let create_scoped settings policy authorize observe =
+  let cancelled = fun
+    | None -> ()
+    | Some span -> observe span.trace "cancelled" span.fields
+  build settings authorize { observe; policy } cancelled
+
+create_observed :
+  Config ->
+  (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->
+  Trace.Observer ->{State, Host.Clock}
+  Observed r
+let create_observed settings = create_scoped settings (fun _ -> Server.full)
+
+create_with :
+  Config ->
+  (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->{State, Host.Clock}
+  Service r
+let create_with settings authorize =
+  build settings authorize { observe = Trace.silent; policy = fun _ -> Server.full } (fun _ -> ())
 
 create :
   (ServerRequest ->{Async, State, Host.Clock | r} Result ServerResponse String) ->{State, Host.Clock}
   Service r
-let create authorize =
-  let epoch = BigInt.to_string (Clock.current_time_nanos ())
-  let server = Server.empty epoch orders_page.config.page_size
-  let store = Ref.make { server; peers = [] }
-  let hub = { store; start = Clock.monotonic_time_nanos (); authorize }
-  let accept = fun request -> Result.map (fun owner -> { owner; request }) (authorize request)
-  let expire = fun () ->
-    let now = ticks hub
-    Ref.update store (fun current -> { ...current; server = Server.expire now current.server })
-  { routes = [Upgrade.route accept (attach hub)]; receive_order = receive_order hub; expire }
+let create authorize = create_with defaults authorize

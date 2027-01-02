@@ -1,0 +1,71 @@
+/// The HTTP writer and the live browser use the same local presentation.
+/// Only public records reach this module. No peer can supply markup or code.
+module Orders.TableView exposing (view)
+
+import Orders.Wire exposing (Row)
+import Ui.Node as N
+
+tag : String -> List (N.Node msg) -> N.Node msg
+let tag name = N.element (N.Html name) [] []
+
+badge : String -> N.Node msg
+let badge status =
+  let (style, label) =
+    match status with
+    | "ready" -> ("ready", "К отправке")
+    | "pending" -> ("pending", "Ожидает оплаты")
+    | "shipped" -> ("shipped", "Отправлен")
+    | _ -> ("unknown", "Статус недоступен")
+  N.element (N.Html "span") [{ name = "class"; value = "badge " ++ style }] [] [N.text label]
+
+action : (String -> msg) -> Row -> N.Node msg
+let action ship order =
+  if order.binding == "ship:" ++ order.id && order.status == "ready" then
+    N.element
+      N.Button
+      [
+        { name = "type"; value = "button" },
+        { name = "data-ship"; value = order.id },
+        { name = "aria-label"; value = "Отправить заказ " ++ order.id },
+      ]
+      [N.on_click (ship order.id)]
+      [N.text "Отправить"]
+  else
+    N.empty
+
+row : (String -> msg) -> Row -> N.Node msg
+let row ship order =
+  N.keyed
+    order.id
+    (tag "tr" [
+      tag "td" [N.text ("#" ++ order.id)],
+      tag "td" [N.text order.customer],
+      tag "td" [N.text order.amount],
+      tag "td" [badge order.status],
+      tag "td" [action ship order],
+    ])
+
+heading : String -> N.Node msg
+let heading label = N.element (N.Html "th") [{ name = "scope"; value = "col" }] [] [N.text label]
+
+view : (String -> msg) -> List Row -> N.Node msg
+let view ship orders =
+  let headers = [
+    heading "Заказ",
+    heading "Клиент",
+    heading "Сумма",
+    heading "Статус",
+    heading "Действие",
+  ]
+  let table =
+    tag "table" [
+      tag "thead" [tag "tr" headers],
+      tag "tbody" (List.map (row ship) orders),
+    ]
+  if List.is_empty orders then
+    N.fragment [
+      table,
+      N.element (N.Html "p") [{ name = "role"; value = "status" }] [] [N.text "Заказы не найдены"],
+    ]
+  else
+    table
