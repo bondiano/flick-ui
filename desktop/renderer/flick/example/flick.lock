@@ -6,3 +6,8 @@ name = "std"
 version = "0.5.0"
 source = "git+https://github.com/bondiano/flick-lang?tag=std-v0.5.0&subdir=packages/std"
 checksum = "sha256:84d887e4fd7fe6e97f55ad7275fd8c0914173020233d5c193af45c4df3a51993"
+
+[[plugin]]
+name = "ui-syntax"
+component = "../../../../packages/ui-syntax/plugin/component.wasm"
+checksum = "sha256:34eaa0a8fef1d3b6d0a626c4bb41ff32cf1944ed7d856ba1e4f7c6add4830a85"

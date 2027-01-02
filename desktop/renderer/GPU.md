@@ -9,6 +9,28 @@ surfaces passes `G.Unsupported name` and gets a typed error at construction.
 This selection is explicit. The stock CLI cannot provide the external
 runner's `host:desktop` imports.
 
+## Put a surface inside a layout
+
+A standalone `ui` expression starting with `stack` or `row` builds an
+ordinary `Ui.Node` tree. Import `Ui.Node` and `Ui.Syntax exposing (plugin ui)`.
+Handle the result of `G.surface G.Zgui scene Place` in the pure view, give
+the accepted node a key and bind it to a local name. The example uses
+the following layout.
+
+```flick
+ui {
+  stack
+    text "Click to place the apex"
+    node panel
+    button { on_click = Clear } (text "Clear")
+}
+```
+
+A `node` leaf takes one identifier. The compiler checks the inserted
+value against the surrounding message type. Use a component for `bind`
+and `ref`. Server pages still start with a server declaration. This
+lowering adds no GPU operations to the syntax plugin or the core.
+
 ## Run from the repository root
 
 Use Flick 0.5.0, Rust and the pinned zgui checkout. Set `FLICK_LANG` to a

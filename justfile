@@ -219,6 +219,9 @@ syntax-build:
     flick install --offline --project {{orders_dir}}
     flick install --offline --project {{orders_dir}}/http
     flick install --offline --project {{orders_dir}}/host
+    flick install --offline --project tools/devtools
+    flick install --offline --project examples/flick-desk
+    flick install --offline --project desktop/renderer/flick/example
 
 # Inspect compiler expansion without creating any source files.
 orders-expand:

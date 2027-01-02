@@ -42,6 +42,7 @@ let leaf env el state =
   | _ ->
     match el.inline_text with
     | None -> emit env el [] state
+    | Some token when el.tag.text == "node" -> Result.map (_, state) (A.parsed token.span)
     | Some token ->
       match Emit.text env token with
       | Err err -> Err err

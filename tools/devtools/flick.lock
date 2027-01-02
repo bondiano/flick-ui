@@ -10,7 +10,7 @@ checksum = "sha256:84d887e4fd7fe6e97f55ad7275fd8c0914173020233d5c193af45c4df3a51
 [[plugin]]
 name = "ui-syntax"
 component = "../../packages/ui-syntax/plugin/component.wasm"
-checksum = "sha256:bce1623252df99b3043e4141dfa2f1b6d9488739cd97f52ac24c55bf5a669936"
+checksum = "sha256:34eaa0a8fef1d3b6d0a626c4bb41ff32cf1944ed7d856ba1e4f7c6add4830a85"
 
 [[backend]]
 id = "flick/js"

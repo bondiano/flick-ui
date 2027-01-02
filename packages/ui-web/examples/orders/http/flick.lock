@@ -22,7 +22,7 @@ checksum = "sha256:f693f3b4a5bdbcc65f8bdc0fc913337f5917f4fd67be744f7763013dc74d6
 [[plugin]]
 name = "ui-syntax"
 component = "../../../../ui-syntax/plugin/component.wasm"
-checksum = "sha256:bce1623252df99b3043e4141dfa2f1b6d9488739cd97f52ac24c55bf5a669936"
+checksum = "sha256:34eaa0a8fef1d3b6d0a626c4bb41ff32cf1944ed7d856ba1e4f7c6add4830a85"
 
 [[backend]]
 id = "flick/go"

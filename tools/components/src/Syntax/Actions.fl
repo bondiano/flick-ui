@@ -21,13 +21,6 @@ type alias Changes = { fields : List (String, Code); commands : List Code }
 has : String -> List (String, a) -> Bool
 let has label = List.any (fun (key, _) -> key == label)
 
-parsed : B.Span -> Result B.Diagnostic Code
-let parsed at =
-  match B.compiler_parse_expr at.start at.end with
-  | Err err -> Err err
-  | Ok h when h.span.start == at.start && h.span.end == at.end -> Ok (A.hole at h.span)
-  | Ok _ -> Err (S.error "Expected one Flick expression" at)
-
 reference : Env -> String -> Word -> B.Span -> Result B.Diagnostic Code
 let reference env base label at =
   let fields = if base == "props" then env.props else env.fields
@@ -42,13 +35,13 @@ let simple env token =
   let at = token.span
   let word = token.text
   match token.kind_ with
-  | _ when Option.map .text env.argument == Some word -> parsed at
+  | _ when Option.map .text env.argument == Some word -> A.parsed at
   | B.TokenKindString when not (String.contains "\\{" word) ->
     S.string_value word
     |> Option.map (A.text at)
     |> Result.from_option (S.error "Expected a string literal" at)
   | B.TokenKindNumber ->
-    if R.integer word == None then Err (S.error "Expected an integer literal" at) else parsed at
+    if R.integer word == None then Err (S.error "Expected an integer literal" at) else A.parsed at
   | _ when word == "true" || word == "false" -> Ok (A.bool at (word == "true"))
   | _ -> reference env "model" token at
 
@@ -61,7 +54,7 @@ let value env = fun
     if R.integer digits.text == None then
       Err (S.error "Expected an integer literal" at)
     else
-      parsed at |> Result.map (_, rest)
+      A.parsed at |> Result.map (_, rest)
   | [token, ...rest] -> simple env token |> Result.map (_, rest)
   | [] -> Err (S.error "Expected an action or value" (S.whole env.block))
 
@@ -78,7 +71,7 @@ let condition env words =
   match (rest, env.argument, predicate) with
   | ([], _, _) -> Err (S.error "Expected then after predicate" (R.span words))
   | ([_, ...after], Some arg, _) when uses arg.text "" predicate ->
-    parsed (R.span predicate) |> Result.map (fun code -> ((code, false), after))
+    A.parsed (R.span predicate) |> Result.map (fun code -> ((code, false), after))
   | ([_, ...after], _, _) ->
     let negate = R.word 0 predicate == "not"
     let terms = if negate then List.drop 1 predicate else predicate
