@@ -1,0 +1,100 @@
+/// The fixture uses the real Orders client and table. Service calls are held
+/// by the page until the developer explicitly advances the simulated network.
+module Preview exposing (app, describe, complete, lost, check, receipt)
+
+import Orders.Client as Client
+import Orders.Server as Server
+import Ui.Core as C
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Model = {
+  client : Client.Model
+  shipped : List String
+  story : String
+} deriving Schema
+
+type Msg = ClientEvent Client.Msg | Receipt String
+
+type alias Request = { action : String; id : String; query : String }
+
+describe : Client.Cmd -> Request
+let describe = fun
+  | Client.Focus target -> { action = "focus"; id = target; query = "" }
+  | Client.Http cmd ->
+    let input = Client.request cmd
+    match input.order with
+    | Some id -> { action = "write"; id; query = input.query }
+    | None -> { action = "read"; id = ""; query = input.query }
+
+complete : Client.Cmd -> Msg
+let complete = fun
+  | Client.Http cmd -> ClientEvent (Client.completion cmd 6)
+  | Client.Focus _ -> ClientEvent Client.Offline
+
+lost : Msg
+let lost = ClientEvent Client.Failed
+
+check : Msg
+let check = ClientEvent Client.Sync
+
+receipt : String -> Msg
+let receipt = Receipt
+
+update : Model -> Msg -> C.Next Model Client.Cmd
+let update model = fun
+  | Receipt id ->
+    let shipped = if List.contains id model.shipped then model.shipped else [id] ++ model.shipped
+    C.stay {
+      ...model
+      shipped
+      story = "populated"
+      client = { ...model.client; uncertain = false; pending = None }
+    }
+  | ClientEvent event ->
+    let next = Client.program.update model.client event
+    let client = C.next_model next
+    let story =
+      match event with
+      | Client.Received _ -> "populated"
+      | Client.Failed -> if client.uncertain then "uncertain" else "rejected"
+      | _ -> model.story
+    C.with_cmds { ...model; client; story } (C.next_cmds next)
+
+table_message : Server.Msg -> Msg
+let table_message = fun
+  | Server.Ship id -> ClientEvent (Client.Ship id)
+  | Server.Search _ -> check
+
+table : Model -> N.Node Msg
+let table model =
+  let base =
+    List.fold_left
+      (fun state id -> Server.transition state (Server.Ship id))
+      Server.program.init
+      model.shipped
+  let query = if model.story == "empty" then "no such order" else model.client.applied
+  let data = Server.transition base (Server.Search query)
+  N.fragment (N.map_nodes table_message [Server.program.view data])
+
+view : Model -> N.Node Msg
+let view model =
+  let fields = N.map_nodes ClientEvent [Client.program.view model.client]
+  let body =
+    if model.story == "loading" then
+      N.text "Loading orders…"
+    else if model.story == "rejected" then
+      N.text "Request rejected"
+    else
+      table model
+  N.stack [N.fragment fields, body]
+
+app : String -> Web.Application Model Msg Client.Cmd
+let app story =
+  let client = { ...Client.program.init; uncertain = story == "uncertain" }
+  Web.application Model.schema {
+    name = "Orders"
+    init = { client; shipped = []; story }
+    view
+    update
+  }

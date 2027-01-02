@@ -24,7 +24,7 @@ function release(name, entry, hosts = []) {
       throw new Error('Unexpected release dependency: ' + url.pathname);
     }
     const source = readFileSync(url, 'utf8');
-    if (/devtools|\/mcp\b|inspectRoot|show_entry|message_schema/i.test(source)) {
+    if (/devtools|preview-widget|preview\/changes|UI_BUILD|FLICK_UI_PREVIEW|\/mcp\b|inspectRoot|show_entry|message_schema/i.test(source)) {
       throw new Error('DevTools code in ' + url.pathname);
     }
     sources.set(url.href, source);

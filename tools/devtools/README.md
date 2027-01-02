@@ -76,3 +76,44 @@ See [Workspace.fl](src/Workspace.fl). Project public JSON data only.
 The dev server, panel and message codecs live outside the release workspace.
 `just bundle-size` traverses the release imports of a web counter and a
 select-only program. `just e2e-js` exercises the browser, CLI and MCP endpoint.
+
+## Preview and hot reload
+
+Run `just preview` from the repository root after `just setup`. Open
+[Orders](http://127.0.0.1:4174/preview?story=populated) or
+[Counter](http://127.0.0.1:4174/preview?story=counter). The other Orders
+links use `loading`, `empty`, `rejected` and `uncertain`. The story is in
+the URL. Drafts stay in the tab and never register a preview session with MCP.
+
+1. Type a filter and an order note. Select a few characters in the note.
+   Edit the button caption in [Note.fl](src/Note.fl). The selection,
+   direction, field identity and drafts survive the next build. Use **Reverse
+   editors** to move the two keyed outlets. Composition defers publication.
+2. Submit the filter. Pause delivery and click **Deliver response**. Make
+   another edit. Resume to deliver one reply. With a populated table, ship
+   an order, lose the reply, then use **Check receipt**. The fixture retains
+   an unresolved write across owner replacement. It never connects to Orders.
+3. Break the syntax and fix it. The alert shows Flick diagnostics while
+   the last successful version remains interactive. **Verify replay** folds
+   the current segment and compares commands and state without starting effects.
+   **Restart preview** discards all local state.
+
+The loopback supervisor outlives each `flick dev` child. It serves immutable
+module URLs for each build. The browser stages imports, verifies a typed
+snapshot and replays the compatible segment before patching a mounted root.
+Counter, the real Orders client plus table, and the private note have separate
+owners. An incompatible owner starts a new segment and retires its previous
+deliveries. Older segments cannot be inspected. Reloading a stylesheet or
+the [size widget](public/preview-widget.mjs) leaves both owners alone.
+
+Compatibility is conservative and specific to Flick 0.5.0 JS output. A
+standalone view body can change. Edits to generated helpers, command policies,
+types and update code can reset the whole affected outlet. A shared dependency
+can reset both. DevTools server edits require a restart. This fixture has two
+independent roots and does not migrate arbitrary application state.
+
+`just preview-perf` runs five fresh launches per story and one caption edit
+per launch. Set `PREVIEW_ATTEMPTS` to change the count. Chromium is already
+running. The project output starts empty and the compiler store stays warm.
+Timings include the new text becoming visible and two animation frames.
+See `.flick/preview-timings.json` for raw milliseconds, p50, p95 and errors.

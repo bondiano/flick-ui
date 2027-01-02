@@ -2,9 +2,11 @@ module Main exposing (main)
 
 import Counter
 import Workspace
+import Note
+import Preview
 
-serve : String -> String ->{IO} Unit
+serve : String -> String -> String -> String ->{IO} Unit
 foreign serve from "./start.mjs" "serve"
 
 main : Unit ->{IO} Unit
-let main () = serve Counter.app.name Workspace.app.name
+let main () = serve Counter.app.name Workspace.app.name (Preview.app "populated").name Note.app.name

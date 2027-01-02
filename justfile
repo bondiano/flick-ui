@@ -151,6 +151,15 @@ test-terminal:
 terminal:
     bash packages/ui-terminal/test.sh --run
 
+# Keep the preview tab and active roots alive across flick dev restarts.
+preview *args:
+    flick build -p ui-kit --target js --warnings-as-errors
+    node tools/devtools/preview.mjs {{args}}
+
+# Fresh flick dev processes and end-to-end caption edits in Chromium.
+preview-perf:
+    node tools/devtools/measure.mjs
+
 # Start the development counter, inspector, MCP endpoint and kit page.
 dev *args:
     flick build -p ui-kit --target js --warnings-as-errors
