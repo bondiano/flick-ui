@@ -1,0 +1,270 @@
+module Ui.Test.SlotTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui
+import Ui.Component exposing (Action(..))
+import Ui.Context as Context
+import Ui.Core as C
+import Ui.Effects as Fx
+import Ui.Host as H
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Slot as S
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Tree as T
+
+type alias OrderContext = { currency : String; editable : Bool }
+type alias Props = { key : String; amount : String }
+type alias Draft = { value : String; base : String }
+type Edit = Change String | Submit | UseIncoming
+  deriving Eq, Show
+
+type Output = Submitted String
+type Decision = Confirm
+  deriving Eq, Show
+
+type Confirmation = Confirmed Int
+type Msg = Reverse | Toggle | Reload | Lock | Save String String | Accept Int
+  deriving Eq, Show
+
+type Work = Focus String | Persist String String
+  deriving Eq, Show
+
+type alias Page = { reversed : Bool; visible : Bool; fresh : Bool; locked : Bool; status : String }
+type alias Model = S.Choice Draft Int
+type alias Event = S.Choice Edit Decision
+type alias Part = S.Part Msg Model Event Work
+
+/// Keep edits on a new projection. A pristine editor follows its props.
+value : Props -> Draft -> String
+let value props draft = if draft.value == draft.base then props.amount else draft.value
+
+editor :
+  Props ->{Context.Read OrderContext} C.Program Draft Edit (N.Node Edit) (Action String Output)
+let editor props =
+  let env : OrderContext = Context.read ()
+  let initial = { value = props.amount; base = props.amount }
+  let update = fun draft -> fun
+    | Change text ->
+      let base = if draft.value == draft.base then props.amount else draft.base
+      C.stay { base; value = text }
+    | Submit when env.editable ->
+      C.with_cmds draft [Run props.key, Emit (Submitted (value props draft))]
+    | Submit -> C.stay draft
+    | UseIncoming -> C.stay initial
+  let view = fun draft ->
+    let field = N.text_input (value props draft) Change
+    let label = env.currency ++ " " ++ props.key
+    let conflict = draft.value != draft.base && draft.base != props.amount
+    N.row [
+      Ui.decorate [{ name = "aria-label"; value = label }] [] field,
+      N.action Submit ("Save " ++ props.key),
+      if conflict then N.action UseIncoming ("Use " ++ props.amount) else N.empty,
+    ]
+  { name = "Editor"; init = initial; update; view }
+
+dialog : Int -> C.Program Int Decision (N.Node Decision) (Action Work Confirmation)
+let dialog id = {
+  name = "Dialog"
+  init = id
+  update = fun order Confirm -> C.with_cmd order (Emit (Confirmed order))
+  view = fun order -> N.action Confirm ("Confirm " ++ show order)
+}
+
+row : Page -> String ->{Context.Read OrderContext} Part
+let row page key =
+  let amount = if page.fresh then "20" else "10"
+  let route = fun (Submitted text) -> Save (if page.fresh then "new-" ++ key else key) text
+  let lifecycle = {
+    subscriptions = fun _ -> ["price"]
+    fallback = fun reason -> N.text (key ++ reason)
+  }
+  S.managed_child key (editor { key; amount }) route lifecycle |> S.map_command Focus |> S.left
+
+view : Page -> List Part
+let view page =
+  let controls =
+    S.content [
+      N.action Reverse "Reverse",
+      N.action Toggle "Toggle",
+      N.action Reload "Reload",
+      N.action Lock "Lock",
+      N.text page.status,
+    ]
+  let confirm = S.child "A" (dialog 42) (fun (Confirmed id) -> Accept id) |> S.right
+  let currency = if page.fresh then "EUR" else "USD"
+  let env = { currency; editable = not page.locked }
+  Context.with_value env (fun () ->
+    let first = row page "A"
+    let second = Context.with_value { ...env; currency = "JPY" } (fun () -> row page "B")
+    let rows =
+      if not page.visible then
+        [second]
+      else if page.reversed then
+        [second, first]
+      else
+        [first, second]
+    [controls] ++ rows ++ [confirm]
+  )
+
+update : Page -> Msg -> C.Next Page Work
+let update page = fun
+  | Reverse -> C.stay { ...page; reversed = not page.reversed }
+  | Toggle -> C.stay { ...page; visible = not page.visible }
+  | Reload -> C.stay { ...page; fresh = true }
+  | Lock -> C.stay { ...page; locked = not page.locked }
+  | Save key text -> C.with_cmd { ...page; status = key ++ "=" ++ text } (Persist key text)
+  | Accept id -> C.stay { ...page; status = show id }
+
+initial : Page
+let initial = { reversed = false; visible = true; fresh = false; locked = false; status = "open" }
+
+app : S.App Page Msg Model Event Work
+let app = S.app { name = "Orders"; init = initial; update; view }
+
+declare : Work -> (String, C.Policy)
+let declare = fun
+  | Focus _ -> ("focus", C.Latest)
+  | Persist _ _ -> ("persist", C.Exhaust)
+
+owner : C.InstanceScope
+let owner = { path = C.child_path (C.root_path "Orders") "Editor" (Some "A"); generation = 0 }
+
+suite "typed child slots" {
+  test "nearest context and new props update projections without overwriting dirty siblings" {
+    let root = T.mount app
+    let target = Scene.Label "USD A"
+    let other = Scene.Label "JPY B"
+    let _ = Scene.type_text root target "17"
+    Scene.expect_attr root other "value" (Some "10")
+    let original = Scene.find root target
+    let _ = H.set_focus root (Some original.id)
+    let _ = Scene.click root (Scene.Text "Reverse")
+    let _ = Scene.click root (Scene.Text "Reload")
+    let next = Scene.Label "EUR A"
+    Scene.expect_attr root next "value" (Some "17")
+    Scene.expect_attr root other "value" (Some "20")
+    expect (Scene.find root next).id |> to.equal original.id
+    expect (H.focused root) |> to.equal (Some original.id)
+    expect (Log.length (H.log root)) |> to.equal 3
+    let _ = Scene.click root (Scene.Text "Lock")
+    let _ = Scene.click root (Scene.Text "Save A")
+    expect (Log.length (H.log root)) |> to.equal 5
+    expect (List.flat_map .commands (H.log root).entries) |> to.equal []
+    let _ = Scene.click root (Scene.Text "Lock")
+    let _ = Scene.click root (Scene.Text "Save A")
+    expect (List.any (== "new-A=17") (H.texts root)) |> to.equal true
+    let _ = Scene.click root (Scene.Text "Use 20")
+    Scene.expect_attr root next "value" (Some "20")
+    let _ = Scene.click root (Scene.Text "Confirm 42")
+    expect (List.any (== "42") (H.texts root)) |> to.equal true
+    H.close root
+  }
+
+  test "one commit per submit, exact parent deliveries, owned starts and inert replay" {
+    let calls = Ref.make 0
+    let driver = fun
+      | Fx.Start _ -> Ref.update calls (+ 1)
+      | _ -> ()
+    let root = T.managed app declare driver
+    let _ = Scene.type_text root (Scene.Label "USD A") "17"
+    let _ = Scene.click root (Scene.Text "Save A")
+    let _ = Scene.click root (Scene.Text "Reverse")
+    let _ = Scene.click root (Scene.Text "Save A")
+    expect (H.stats root).commits |> to.equal 5
+    let recorded = Replay.record root
+    let entries = recorded.log.entries
+    expect (List.map (C.format_path _.path) entries) |> to.equal [
+      "Orders/Editor[A]", "Orders/Editor[A]", "Orders", "Orders", "Orders/Editor[A]", "Orders",
+    ]
+    expect (List.map .source entries) |> to.equal [
+      Log.FromHandler, Log.FromHandler, Log.FromChild owner.path, Log.FromHandler,
+      Log.FromHandler, Log.FromChild owner.path,
+    ]
+    let focus = { owner; value = Focus "A" }
+    let save = { owner = T.root_scope "Orders"; value = Persist "A" "17" }
+    expect (List.map .commands entries) |> to.equal [[], [focus], [save], [], [focus], []]
+    H.close root
+    let replayed = Replay.tree app declare recorded
+    expect replayed.commands |> to.equal [focus, save, focus]
+    let preview = H.mount { ...T.program app; init = replayed.model }
+    Scene.expect_attr preview (Scene.Label "USD A") "value" (Some "17")
+    expect (List.any (== "A=17") (H.texts preview)) |> to.equal true
+    H.close preview
+    expect (Ref.get calls) |> to.equal 3
+  }
+
+  test "removed generations reject delayed output, focus, subscriptions and old bindings" {
+    let cleanup = Ref.make 0
+    let root = T.managed app declare (fun _ -> ())
+    let field = Scene.Label "USD A"
+    let old = Scene.find root field
+    let sources = (H.activity root).sources
+    let _ = H.on_scope_close root owner (fun () -> Ref.update cleanup (+ 1))
+    let _ = Scene.type_text root field "19"
+    let _ = Scene.click root (Scene.Text "Save A")
+    let _ = Scene.click root (Scene.Text "Reverse")
+    expect (List.map .id (H.activity root).sources |> List.sort) |> to.equal [0, 1]
+    expect (List.map .id sources) |> to.equal [0, 1]
+    let _ = Scene.click root (Scene.Text "Toggle")
+    let _ = Scene.click root (Scene.Text "Toggle")
+    expect (Ref.get cleanup) |> to.equal 1
+    let mounted = Scene.find root field
+    expect (mounted.id != old.id) |> to.equal true
+    Scene.expect_attr root field "value" (Some "10")
+    expect (H.set_focus root (Some old.id)) |> to.equal false
+    let late = T.At owner (S.Right (S.Left Submit))
+    let before = Log.length (H.log root)
+    expect (H.send root Log.FromHandler late) |> to.equal false
+    expect (H.resolve root 0 late) |> to.equal false
+    expect (H.emit_source root 0 late) |> to.equal false
+    match old.events with
+    | [(_, binding)] -> expect (H.dispatch root binding (N.InputEvent "late")) |> to.equal N.AllowDefault
+    | _ -> Test.mismatch "expected one editor binding"
+    expect (Log.length (H.log root)) |> to.equal before
+    let _ = Scene.click root (Scene.Text "Save A")
+    expect (List.any (== "A=10") (H.texts root)) |> to.equal true
+    H.close root
+    H.close root
+    expect (Ref.get cleanup) |> to.equal 1
+    expect (H.stats root).live_bindings |> to.equal 0
+  }
+
+  test "web projection drops commands whose owner left in the same commit" {
+    let save_and_remove = fun page msg ->
+      match msg with
+      | Save key text -> C.with_cmd { ...page; visible = false } (Persist key text)
+      | Reverse | Toggle | Reload | Lock | Accept _ -> update page msg
+    let program = T.program (S.app { name = "Orders"; init = initial; update = save_and_remove; view })
+    let root = H.mount program
+    let _ = Scene.click root (Scene.Text "Save A")
+    let log = H.log root
+    let expected = [{ owner = T.root_scope "Orders"; value = Persist "A" "10" }]
+    expect (List.map .commands log.entries) |> to.equal [expected]
+    let (state, commands) = Log.replay program.update program.init log
+    expect commands |> to.equal expected
+    expect (List.map (C.format_path _.path) (T.owners state)) |> to.equal [
+      "Orders", "Orders/Editor[B]", "Orders/Dialog[A]",
+    ]
+    H.close root
+  }
+
+  test "a failed child stays isolated and duplicate declarations name their key" {
+    let root = T.mount app
+    let _ = H.send root Log.FromHandler (T.Failure owner " failed")
+    let _ = Scene.type_text root (Scene.Label "JPY B") "23"
+    let _ = Scene.click root (Scene.Text "Save B")
+    expect (List.any (== "A failed") (H.texts root)) |> to.equal true
+    expect (List.any (== "B=23") (H.texts root)) |> to.equal true
+    H.close root
+    let duplicate = fun model ->
+      let items = view model
+      items ++ items
+    let broken = T.mount (S.app { name = "Orders"; init = initial; update; view = duplicate })
+    Scene.expect_text broken ["Duplicate slot Editor[A]"]
+    expect (H.binding_ids broken) |> to.equal []
+    H.close broken
+  }
+}

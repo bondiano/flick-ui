@@ -98,6 +98,63 @@ let left = {
 }
 
 suite "nested component scopes" {
+  test "duplicate paths consume siblings in order and retain the correct parent's children" {
+    let rows = fun model ->
+      let label =
+        match model with
+        | Layout true _ -> "empty"
+        | Layout false _ | Panel | Value _ -> "L"
+      [T.child "group" (Group label) identity, T.child "group" (Group "R") identity]
+    define : Props -> Spec
+    let define = fun
+      | Page -> { ...page; view = rows }
+      | Group "empty" -> { ...group "L"; view = fun _ -> [] }
+      | other -> app.define other
+    let root = T.mount { ...app; define }
+    let generations = fun () -> List.map .generation (T.owners (H.model root))
+    click root 1
+    expect (H.texts root) |> to.equal ["L0", "R1"]
+    click root 0
+    expect (H.texts root) |> to.equal ["L1", "R1"]
+    expect (generations ()) |> to.equal [-1, 0, 1, 2, 3]
+    let toggle = fun () -> H.send root Log.FromHandler (T.At (T.root_scope "Page") Replace)
+    expect (toggle ()) |> to.equal true
+    expect (H.texts root) |> to.equal ["R1"]
+    expect (generations ()) |> to.equal [-1, 0, 2, 3]
+    expect (toggle ()) |> to.equal true
+    expect (H.texts root) |> to.equal ["L0", "R1"]
+    expect (generations ()) |> to.equal [-1, 0, 4, 2, 3]
+    H.close root
+  }
+
+  test "a leaf can open and retire a nested counter without reviving its previous owner" {
+    let view = fun model ->
+      let toggle = T.content [N.action Replace "Toggle"]
+      match model with
+      | Layout true _ -> [toggle, T.child "same" (Counter "L") identity]
+      | Layout false _ | Panel | Value _ -> [toggle]
+    define : Props -> Spec
+    let define = fun
+      | Page -> { ...page; view = fun _ -> [T.child "one" (Group "L") identity] }
+      | Group _ -> { ...page; name = "Group"; view }
+      | Counter label -> counter label
+    let root = T.mount { ...app; define }
+    click root 0
+    let parent = { path = List.take 2 left.path; generation = 0 }
+    let active = fun () -> T.owners (H.model root)
+    expect (active ()) |> to.equal [T.root_scope "Page", parent, left]
+    click root 1
+    expect (H.texts root) |> to.equal ["Toggle", "L1"]
+    click root 0
+    expect (active ()) |> to.equal [T.root_scope "Page", parent]
+    expect (H.texts root) |> to.equal ["Toggle"]
+    click root 0
+    expect (active ()) |> to.equal [T.root_scope "Page", parent, { ...left; generation = 2 }]
+    expect (H.send root Log.FromHandler (T.At left Count)) |> to.equal false
+    expect (H.texts root) |> to.equal ["Toggle", "L0"]
+    H.close root
+  }
+
   test "identical keys under different parents isolate state and map outputs once per level" {
     let root = T.mount app
     expect (H.texts root) |> to.equal ["0", "L0", "R0"]
