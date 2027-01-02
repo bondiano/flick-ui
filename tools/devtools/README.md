@@ -117,3 +117,42 @@ per launch. Set `PREVIEW_ATTEMPTS` to change the count. Chromium is already
 running. The project output starts empty and the compiler store stays warm.
 Timings include the new text becoming visible and two animation frames.
 See `.flick/preview-timings.json` for raw milliseconds, p50, p95 and errors.
+
+### What survived the edit
+
+The [Chromium test](test/preview.test.mjs) edits the generated
+[Orders filter](../../packages/ui-web/examples/orders/src/Orders/Filters.fl)
+and the note in a temporary project. The filter uses `state` and `bind`.
+Both fields keep their DOM identity, the values “Анна” and “Ship later”,
+and a backward selection from offset 4 to 1 in the focused note. Changing
+the note's update or renaming its model field resets only the note. The
+filter and the receipt for an unconfirmed shipment remain available.
+
+For comparison, a local Vue 3.5.48 single-file component used two keyed
+`v-model` fields backed by separate refs. In Chromium 161.0.8219.4,
+`@vue/compiler-sfc` 3.5.48 and Vue's HMR runtime produced these observations
+after the next tick and two animation frames.
+
+| Edit | Vue SFC | Flick preview |
+| --- | --- | --- |
+| Change the note button text | Same fields, drafts, selection and one mount | Same fields, drafts, selection and two mounted owners |
+| Change CSS padding | Same fields and focused selection | Same owners, stylesheet replaced |
+| Change behavior | Reloading the SFC script replaced both fields and lost both drafts | The note update started a new segment for that owner |
+
+The Vue probe used `rerender`, stylesheet replacement and `reload` directly.
+It omitted Vite and file watching. It compares retained state only. The two
+fixtures have different ownership boundaries. A change to a shared Flick
+dependency can also invalidate both owners.
+
+### Sample timings
+
+Five launches per story on Apple M4 Max, Darwin 25.6.0 arm64, Flick 0.5.0,
+Node 26.15.0 and Chromium 161.0.8219.4. Other builds were active. The
+percentiles below use nearest ranks, so p95 is the slowest of five attempts.
+Failures count attempts that did not show the requested result. Superseded
+compilations also emitted diagnostics during this run.
+
+| Story | Cold p50 / p95 (ms) | Edit p50 / p95 (ms) | Failed attempts |
+| --- | --- | --- | --- |
+| Counter | 4599 / 9329 | 3929 / 5457 | 0 / 5 |
+| Orders, populated | 6096 / 11692 | 5020 / 7641 | 0 / 5 |

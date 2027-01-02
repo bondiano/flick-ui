@@ -68,6 +68,18 @@ test('flick dev keeps two keyed drafts and a single write across builds and erro
     assert.match(await stats.innerText(), /Mounts 2 · Subscriptions 2/);
     assert.equal(await page.locator('#story').inputValue(), 'populated');
   };
+  const css = resolve(project, 'public/preview.css');
+  await writeFile(css, await readFile(css, 'utf8') + '\n#stage { padding-top: 37px }\n');
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('stage')).paddingTop === '37px');
+  await retained();
+  const widget = resolve(project, 'public/preview-widget.mjs');
+  const adapter = await readFile(widget, 'utf8');
+  await writeFile(widget, adapter.replace('size.observe(stage);', 'size.observe(stage); throw Error("attach failed");'));
+  await page.getByText('Stage size unavailable', { exact: true }).waitFor();
+  await retained();
+  await writeFile(widget, adapter.replace('Stage width', 'Measured width'));
+  await page.getByText(/^Measured width /).waitFor();
+  await retained();
   const filters = resolve(project, 'orders/src/Orders/Filters.fl');
   const template = await readFile(filters, 'utf8');
   await writeFile(filters, template.replace('Найти', 'Искать'));

@@ -1,13 +1,13 @@
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { preview } from '../preview.mjs';
+import { pathToFileURL } from 'node:url';
 
 // Keep relative Flick package dependencies identical to tools/devtools.
 export async function scratch({ localOrders = false } = {}) {
   const project = await mkdtemp(resolve('tools/preview-test-'));
   let server;
   try {
-    for (const file of ['src', 'flick.toml', 'flick.lock', 'package.json', 'server.mjs', 'mcp.mjs']) {
+    for (const file of ['src', 'public', 'preview.mjs', 'generations.mjs', 'flick.toml', 'flick.lock', 'package.json', 'server.mjs', 'mcp.mjs']) {
       await cp(resolve('tools/devtools', file), resolve(project, file), { recursive: true });
     }
     if (localOrders) {
@@ -21,6 +21,9 @@ export async function scratch({ localOrders = false } = {}) {
       await writeFile(main, (await readFile(main, 'utf8')).replace('../../packages/ui-web/examples/orders', 'orders'));
     }
     await symlink(resolve('tools/devtools/node_modules'), resolve(project, 'node_modules'));
+    // The supervisor resolves both its asset watcher and its HTTP root
+    // relative to its own file. Keep live edits inside this fixture.
+    const { preview } = await import(pathToFileURL(resolve(project, 'preview.mjs')));
     return {
       project,
       async start() { server = await preview({ project, port: 0 }); return server.url; },
