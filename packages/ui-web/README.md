@@ -5,9 +5,17 @@ to browser DOM. [Ui.WebExample](src/Ui/WebExample.fl) is a working counter
 with an editable value, keyed rows and a command. It runs on Flick 0.5.0
 and the JS `rt` backend.
 
+See [portable rows and stacks](layout.md) to enable layout per root,
+including first-paint CSS, typed dimensions and native geometry.
+Use [host widgets](widgets.md) for a typed, accessible outlet with
+post-commit acquisition, scoped events and cleanup. The
+[Orders demo](examples/orders/README.md) combines live updates with a
+retained browser progress control.
+
 ## Define the application
 
-Give the program's model a derived `Schema` and call
+Call `Ui.Web.client program` for a browser-only root. To transfer a model
+from the server, derive `Schema` and call
 `Ui.Web.application Model.schema program`. The program uses
 [`Ui.Core.Program`](../ui-core/src/Ui/Core.fl) with a pure view returning
 `Ui.Node.Node Msg`. The schema must describe exactly that model. A function
@@ -113,15 +121,25 @@ The [orders page](examples/orders/src/Orders/LivePage.fl) connects a local
 form to a server table. The [browser adapter](examples/orders/live.mjs)
 waits for a committed `data-server` slot before opening its WebSocket.
 Only the contents of that preserved element are owned by the server.
-An incoming frame supplies both the escaped HTML and the public props
-used by the client summary. The browser checks the connection, generation
-and revision before updating either. Typing updates only the field.
+The [v1 protocol](examples/orders/WIRE.ru.md) carries public rows, allowed
+actions, final key order and summary props. The browser checks the entire
+projection before applying it with the same Flick view used for HTTP.
+Typing updates only the field. Run `just orders-scenario` to exercise a
+[lost reply](examples/orders/SCENARIO.ru.md) offline or `just orders-trace`
+to [follow a real interaction](trace.md) across the two hosts.
 
 Use `just orders` and open `/live.html` or run [the Void host](examples/orders/void/README.md)
 with `just orders-void`. The latter verifies a session and origin before
 upgrading. In either host, the server adapter receives the authenticated
 identity from the application. The [portable registry](../ui-core/README.md#server-lifetimes)
 uses it to check access to the matching lifetime.
+
+The [screen adapter](examples/orders/live-lifecycle.mjs) folds visibility,
+page and network changes with [Ui.Lifecycle](../ui-core/lifetimes.md).
+`just orders-sharing` checks recovery and [two authorized views of one
+catalog](examples/orders/SHARING.ru.md). The [Orders inspector](../../tools/devtools/ORDERS.md)
+runs each development page in isolation. Use the standalone demo to observe
+a second subscriber to the same catalog.
 
 ## Asynchronous commands
 
@@ -148,20 +166,82 @@ commands in the DOM host's post-commit sink. It passes the compiled
   overflowing request has no result callback.
 - Call `close()` on the root's abort signal. It stops admission immediately
   and returns a promise for pending cleanup. Await it from the owner
-  before releasing resources. `idle()` waits without closing admission.
-  The host uses JS timers for the cleanup deadline (`joinTimeoutMs`,
-  default 5000). On timeout the driver fences the entire owner and
-  calls `onError`. A timeout cannot stop an uncooperative promise.
-  The supervisor must quarantine any resources that worker might still
-  access. Cancellation also cannot establish whether a remote write ran.
+  outside the worker. `idle()` waits without closing admission.
+  The [supervisor](js/workers.mjs) uses JS timers for the cleanup deadline
+  (`joinTimeoutMs`, default 5000). Supply `release()` to dispose the
+  provider once, after all workers settle. Keep credentials and handles
+  in this mount's service closure and out of commands and recordings.
 
-The [driver tests](test/driver.test.mjs) use deferred promises and a
-virtual timer. The [portable tests](examples/orders/test/Orders/RequestsTest.fl)
-exercise the same policies with `Ui.Host`, `Ui.Test.Play` and replay.
+On timeout the supervisor closes the owner, calls `onError` and completes
+the bounded wait. A JavaScript promise can still be running. `stats()`
+reports outstanding worker tickets, how many are joining and the number
+of quarantined workers. Check `quarantined` before reusing a provider.
+Even after `close()` returns, `release` stays deferred until every
+quarantined worker settles. A worker that never settles requires the
+application to dispose of its isolated execution environment. Give the
+release callback its own deadline if it performs external I/O.
+
+The observer receives decision metadata only. The DOM driver also reports
+`discarded` for buffered requests dropped on close. Treat `onError` as a
+privileged supervisor callback. Keep raw errors out of shared diagnostics.
+After interruption, `stale` means the result cannot reach that owner.
+An interrupted shipment still needs its application operation key. Look up
+the original receipt before resolving the outcome. Neither driver retries
+a write on timeout, reconnect or replay.
+
+### Managed Flick programs
+
+Use [mountManaged](js/managed.mjs) for an ordinary single-root Flick program.
+Supply the compiled `Ui.Host`, `Ui.Core`, `Ui.Log`, `Ui.Effects` and
+`Ui.Command` modules from the same build. The managed root already owns
+admission, so use one adapter per program. Here `repository` is the service
+authorized for this mount. The example handles read commands only.
+
+```js
+const driver = await mountManaged({
+  Host, Core, Log, Effects, Command, program: Client.program,
+  describe: cmd => Requests.policy(cmd._0),
+  async execute(cmd, signal) {
+    const page = await repository.list(cmd._0._0, signal);
+    return Client.Received(Requests.complete_load_orders(page));
+  },
+  failure: () => Client.Failed,
+  release: () => repository.close(),
+});
+await driver.send(Client.Filter(Filters.DraftChanged('Анна')));
+await driver.send(Client.Filter(Filters.Search));
+await driver.idle();
+await driver.close();
+```
+
+The synchronous `State` callback appends committed changes to an outbox.
+After each turn the supervisor installs an abort handle and starts the
+service once per admitted run that survives until acquisition. A replacement
+waits for the interrupted worker's cleanup. The UI can keep sending messages
+during that wait. `Host.resolve` and `Host.reject` share a serialized mailbox
+with input and close. A typed service outcome goes through `resolve`.
+For a thrown or rejected infrastructure failure, `failure(error, run)`
+maps it to an application message and the recorded supervisor reason is
+`failed`. Only the original root and run can accept either completion.
+The worker must settle independently of that mailbox.
+
+Use `await driver.model()` for the latest committed Model and
+`await driver.recording()` for the log and completion receipts accepted
+by `Ui.Test.Replay.managed`. Enabling `observe` also inspects the scheduler
+history after each delivery. Request IDs are local to the observer and
+follow a queued request through promotion, even when the promoting
+delivery belongs to a different request.
+
+The [DOM tests](test/driver.test.mjs) cover the cleanup deadline with a
+virtual clock. The [managed tests](examples/orders/driver.test.mjs) compare
+the compiled declaration and explicit union under the same delayed search,
+failure, retry and replay. Run `just test-web` and `just orders-test`.
+The [portable tests](examples/orders/test/Orders/RequestsTest.fl) exercise
+the same policies with `Ui.Host`, `Ui.Test.Play` and replay.
 
 ## Infer dependencies from an ordinary view
 
-The web build compiles a supported `Web.application` directly from its
+The web build compiles a supported `Web.client` or `Web.application` directly from its
 Flick view. The same definition still renders the complete tree for SSR.
 For example, the [acceptance fixture](fixtures/auto-view/src/AutoExample.fl)
 has two independent lists and a captured prefix.
@@ -179,12 +259,13 @@ let view model =
 ```
 
 From the repository root, run `just build-web packages/ui-web/fixtures/auto-view`.
-Pass `debug` as a second argument for the debug profile. The equivalent
-commands for an installed application using the default output directory are
+Pass `debug` as a second argument for the debug profile. For an installed
+application with a browser entry point, the equivalent commands are
 
 ```sh
 flick build --project my-app --target js --profile release --emit-ir=json
 node packages/ui-web/compiler/compile.mjs my-app/dist
+node packages/ui-web/compiler/bundle.mjs my-app release
 ```
 
 Run this pass before bundling. Keep `program.ir.json` in the build directory.
@@ -194,24 +275,67 @@ metadata on the application and creates independent caches per root.
 Explicit `template` and `plan` options still take precedence.
 
 The [compiler](compiler/infer.mjs) reads resolved names and types from
-Flick 0.5.0 IR. It recognizes direct applications, local view functions,
-`N.stack` and `N.row` groups, model field paths and aliases, and pure
-`List.map` over a model path. A stack or row constructed with `N.element`
-can have a single literal class attribute and no event bindings. The
-compiler tracks captures in inline mappers.
+Flick 0.5.0 IR. It recognizes direct applications, local program records,
+`Ui.sandbox`, local view functions, `N.stack` and `N.row` groups, model field
+paths and aliases, and pure `List.map` over a model path. A stack or row
+constructed with `N.element` can have literal attributes and no event
+bindings. The compiler tracks captures in inline mappers.
 In the example, changing `title` skips both lists. Changing `prefix`
 invalidates the second list even if `other` is unchanged. For simple keyed
 text elements the compiler emits the text, key and optional click message
 directly. Other row builders use the regular validated projector.
+The [controls example](fixtures/auto-view/src/AutoExample.fl) uses
+`Ui.decorate` to give `N.text_input` a model-dependent accessible name.
+Editing the value or changing the label skips the list of keyed `N.action`
+buttons. Changing one row keeps the input and the other buttons intact.
 An unsupported view, such as a match over the whole layout, keeps the
 ordinary renderer. The build prints which applications it compiled.
+
+## Browser releases
+
+Run `just setup` to install the pinned web tools. Put the browser entry in
+`main.mjs` next to the project's `flick.toml`, as in [the keyed rows example](../../bench/web/main.mjs).
+`just build-web bench/web` follows its imports, removes unused exports and
+minifies for ES2022 browsers. Deploy `dist/public/main.js` with its
+`br/main.js` and `gzip/main.js` variants. Serve just one representation per
+request with the matching `Content-Encoding` and `Vary: Accept-Encoding`.
+The esbuild input graph in `dist/main.js.meta.json` stays outside the web root.
+Debug builds and libraries without `main.mjs` keep the module workflow.
+
+Use `Web.client program` for client-only roots. Their models need no
+`Schema`. Use `Web.application Model.schema program` when a server snapshot
+has to be encoded or restored. Browser-only roots can still adopt markup
+with `hydrate: 'markup'`. A state snapshot requires an application decoder.
+The release pass groups generated derived schema initializers for tree
+shaking. Any codec used for actual data exchange stays in the graph.
+
+The default DOM host supports all capabilities. Optionally add a sibling
+`web.config.json` with an explicit feature list. Keyed rows uses
+`{"features":["PLAN"]}`. An empty list selects the basic renderer. The mount
+function rejects options disabled by the build.
+
+| Feature | Use |
+| --- | --- |
+| `PLAN` | Compiler-generated views and explicit plans |
+| `TEMPLATES` | Manually memoized view templates |
+| `HYDRATE` | Adopt HTML or restore snapshots |
+| `OVERLAYS` | Modal focus, popup positioning and overlay commands |
+| `WIDGETS` | Widget outlets and their lifecycle |
+| `LOCAL` | Scoped local actions and references |
+| `HISTORY` | Custom history retention |
+| `TRACE` | Optional observer callbacks |
+
+`just bundle-size` measures the complete script including the Flick runtime,
+verifies both compressed representations and reports the retained runtime
+schema code separately. The earlier library measurements exclude std and
+the runtime, so use the application rows for transfer budgets.
 
 ## Automatic list storage in web builds
 
 The [JS pass](compiler/lists.mjs) specializes the native `List.Core.set`
 binding in debug and release builds, including applications whose views
 use the ordinary renderer. Both direct and curried calls use that binding.
-This applies to `just build-web` and the equivalent two commands above.
+This applies to `just build-web` and the compiler pass above.
 Standalone `flick build`, VM and Go keep their usual list implementations.
 
 Lists start as ordinary dense arrays. Up to 32 elements, `List.set` copies
@@ -380,6 +504,14 @@ uses an opaque collection reader. [Layout compilation](js/view.mjs) and
 [projection validation](js/projection.mjs) run without a DOM. Only the
 [slot patcher](js/tree.mjs) applies view edits to live nodes.
 
+## Local commands and user activation
+
+Use [typed local refs](local.md) for focus, scroll and revocable requests
+after a commit. A local gesture is a separate capability. The [invoice
+example](examples/orders/invoice.mjs) checks user activation and records
+only the request number and result. The [DOM widget adapter](widgets.md)
+owns private descendants and releases resize observers at teardown.
+
 ## Keyboard, focus and positioning
 
 Bind `Ui.Node.on_key` to a pure function from the key name to an optional
@@ -425,7 +557,7 @@ A forced mismatch replaces only the first root.
 ## Сервер на Go
 
 В [примере на Go](fixtures/go/src/Main.fl) вызовы
-`Root.render` формируют снимок состояния и HTML для каждого из двух корней. Для поэтапной отправки сначала запишите результат `Root.state`,
+`Root.render` и `Root.render_layout` формируют снимок состояния и HTML для каждого корня. Для поэтапной отправки сначала запишите результат `Root.state`,
 затем `Root.markup` с той же моделью и идентификатором. В браузере передайте
 контейнер в `mount` с параметром `hydrate: true`. Для каждого корня нужен
 отдельный идентификатор. В модель включайте только данные, доступные

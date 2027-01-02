@@ -83,20 +83,43 @@ view model = ui {
 
 ## Quick start
 
+Start with the [counter, TodoMVC, registration and autocomplete](packages/ui-core/small-apps.md)
+([Русский](packages/ui-core/small-apps.ru.md)). For independent drafts and a
+confirmation dialog, see [typed child slots and context](packages/ui-core/slots.md)
+([Русский](packages/ui-core/slots.ru.md)). Run `just dev` and open
+[the editor example](http://127.0.0.1:4174/?editors) to inspect each instance.
+
 The [orders page](packages/ui-web/examples/orders/src/Orders/LivePage.fl)
 places a client search field and summary next to a live server table.
 Try it inside [Void](packages/ui-web/examples/orders/void/README.md) or
 use the standalone host's `/live.html`. Ship an order in a second tab to see
 the table update while the first tab keeps its local draft. The standalone
 host also serves a [request-based HTTP example](packages/ui-web/examples/orders/README.md)
-at `/`.
+at `/`. See [shared catalog access](packages/ui-web/examples/orders/SHARING.ru.md)
+for per-viewer projections and [screen lifetimes](packages/ui-core/lifetimes.md)
+for background recovery. Use the [Orders inspector](tools/devtools/ORDERS.md)
+to examine a shipment in a separate local process.
+
+From the repository root, `just orders-replay` validates three [recordings](tools/devtools/fixtures/)
+and runs their portable scenarios on VM, JS and Go. Pass one file from the
+[Orders inspector](tools/devtools/ORDERS.md) to check a local recording.
+See [bounded history](packages/ui-core/retention.md), [browser measurements](bench/web/orders.md)
+and [allocation profiles](bench/web/retention.md) for the corresponding costs and limits.
 
 ```sh
 just setup     # install Flick std and JS runtime dependencies
 just dev       # counter inspector at / and kit gallery at /kit on 127.0.0.1:4174
+just dev --allow-faults # enable isolated latency, loss and disconnect controls
 just orders    # run the orders demo on the printed loopback address
 just orders-void # run the live page with Void sessions and middleware
 just orders-void-test # check real upgrades, session revocation and Chromium
+just orders-replay # fold the downloaded recordings and exercise a fake repository
+just orders-bench-smoke # check the benchmark on Go and Chromium
+just orders-scenario # exercise both lost replies offline on a virtual clock
+just orders-sharing # check permission scopes, revocation and screen recovery
+just orders-wire # check v1 JSON, binding identity and real peer recovery
+just orders-trace # follow one browser interaction through the Go host
+just trace-bench # compare command overhead with tracing off, on and sampled
 just orders-expand # inspect components, commands and page placement
 just orders-test # run the example tests on VM, JS, Go and in Chromium
 just check     # format check + strict type/lint check (--warnings-as-errors)
