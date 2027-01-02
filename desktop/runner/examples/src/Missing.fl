@@ -1,0 +1,8 @@
+/// A missing provider must fail linking before the guest can issue a frame.
+module Missing exposing (main)
+
+unavailable : Unit ->{IO} Unit
+foreign unavailable from "host:missing" "unavailable"
+
+main : Unit ->{IO} Unit
+let main () = unavailable ()

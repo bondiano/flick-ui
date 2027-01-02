@@ -1,0 +1,51 @@
+module Editors exposing (main)
+
+import Ui.Core as C
+import Ui.Desktop as Desktop
+import Ui.Node as N exposing (Node, button, on_click, stack, text)
+
+type alias Model = { a : String; b : String; reverse : Bool; visible : Bool }
+
+type Msg = EditA String | EditB String | Reverse | Toggle
+
+update : Model -> Msg -> C.Next Model Unit
+let update model = fun
+  | EditA a -> C.stay { ...model; a }
+  | EditB b -> C.stay { ...model; b }
+  | Reverse -> C.stay { ...model; reverse = not model.reverse }
+  | Toggle -> C.stay { ...model; visible = not model.visible }
+
+field : String -> String -> (String -> Msg) -> Node Msg
+let field name value edit =
+  N.keyed
+    name
+    (N.element
+      N.Input
+      [
+        { name = "value"; value },
+        { name = "aria-label"; value = name },
+      ]
+      [N.on_input edit]
+      [])
+
+view : Model -> Node Msg
+let view model =
+  let a = field "A" model.a EditA
+  let b = field "B" model.b EditB
+  let rows = if model.visible then [a, b] else [a]
+  stack [
+    N.row [
+      button [on_click Reverse] [text "Reverse"],
+      button [on_click Toggle] [text "Toggle B"],
+    ],
+    N.element N.ListNode [] [] (if model.reverse then List.reverse rows else rows),
+  ]
+
+main : Unit ->{IO, Alloc, State} Unit
+let main () =
+  Desktop.run {
+    name = "Editors"
+    init = { a = "Alpha"; b = "Beta"; reverse = false; visible = true }
+    update
+    view
+  }
