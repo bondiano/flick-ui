@@ -1,6 +1,9 @@
+mod profile;
 mod smoke;
 use crate::{Tree, attr, disabled, input, surface, surface_node};
 use flick_desktop_runner::{Inbox, Input, Runner, SendError};
+pub use profile::profile_desk;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use zgui::prelude::*;
 use zgui::reactive::RenderEffect;
@@ -9,7 +12,7 @@ type Service = Box<dyn FnMut(String, String) -> Result<String, String> + Send>;
 type Factory = Box<dyn FnOnce(Inbox) -> Service>;
 
 pub fn open(image: String, module: String) -> Result<(), zgui::Error> {
-    run(image, module, None, None)
+    run(image, module, None, None, None)
 }
 
 pub fn open_service(
@@ -17,7 +20,7 @@ pub fn open_service(
     module: String,
     factory: impl FnOnce(Inbox) -> Service + 'static,
 ) -> Result<(), zgui::Error> {
-    run(image, module, Some(Box::new(factory)), None)
+    run(image, module, Some(Box::new(factory)), None, None)
 }
 
 fn launch(
@@ -45,7 +48,7 @@ fn launch(
 
 pub fn smoke(image: String, module: String) -> Result<(), Box<dyn std::error::Error>> {
     let result = smoke::ResultFlag::default();
-    run(image, module, None, Some(result.clone()))?;
+    run(image, module, None, Some(result.clone()), None)?;
     if !result.get() {
         return Err("window smoke scenario failed".into());
     }
@@ -57,30 +60,39 @@ fn run(
     module: String,
     mut factory: Option<Factory>,
     probe: Option<smoke::ResultFlag>,
+    profile: Option<Rc<profile::Probe>>,
 ) -> Result<(), zgui::Error> {
-    app()
+    let mut app = app()
         .with_title(format!("Flick · {module}"))
         .with_size(820.0, 620.0)
-        .with_stylesheet(include_str!("desktop.css"))
-        .run(move || {
-            let ready = RwSignal::new(0_u64);
-            let ui = ui();
-            let runner = launch(&image, &module, factory.take(), move || {
-                ui.post(move || {
-                    let _ = ready.try_update(|tick| *tick += 1);
-                });
+        .with_stylesheet(include_str!("desktop.css"));
+    // Occluded windows can stop receiving display ticks. Keep automated
+    // windows visible without changing the level of interactive windows.
+    if probe.is_some() || profile.is_some() {
+        app = app.with_level(WindowLevel::AlwaysOnTop);
+    }
+    if let Some(driver) = &profile {
+        app = app.with_probe(driver.clone());
+    }
+    app.run(move || {
+        let ready = RwSignal::new(0_u64);
+        let ui = ui();
+        let runner = launch(&image, &module, factory.take(), move || {
+            ui.post(move || {
+                let _ = ready.try_update(|tick| *tick += 1);
             });
-            match runner {
-                Ok(runner) => mount(runner, ready, &module, probe.clone()),
-                Err(error) => {
-                    eprintln!("{error}");
-                    if probe.is_some() {
-                        use_window().close();
-                    }
-                    AnyView::new(view! { text {{error.to_string()}} })
+        });
+        match runner {
+            Ok(runner) => mount(runner, ready, &module, probe.clone(), profile.clone()),
+            Err(error) => {
+                eprintln!("{error}");
+                if probe.is_some() || profile.is_some() {
+                    use_window().close();
                 }
+                AnyView::new(view! { text {{error.to_string()}} })
             }
-        })
+        }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +108,7 @@ fn mount(
     ready: RwSignal<u64>,
     module: &str,
     probe: Option<smoke::ResultFlag>,
+    profile: Option<Rc<profile::Probe>>,
 ) -> AnyView {
     let window = Window {
         tree: RwSignal::new(Arc::new(Tree::default())),
@@ -105,9 +118,15 @@ fn mount(
             .as_ref()
             .map(|_| StoredValue::new(surface::Submissions::default())),
     };
+    let receipt = profile
+        .as_ref()
+        .map(|_| RwSignal::new(None::<std::time::Instant>));
     let effect = RenderEffect::new(move |_| {
         ready.track();
         if let Some(frame) = runner.try_frame() {
+            if let Some(receipt) = receipt {
+                receipt.set(Some(std::time::Instant::now()));
+            }
             match window.tree.get_untracked().stage(&frame.nodes) {
                 Ok(mut next) => {
                     // The view may lag the field by several queued edits.
@@ -142,6 +161,9 @@ fn mount(
     });
     on_cleanup_local(move || drop(effect));
     let root = NodeRef::new();
+    if let (Some(driver), Some(receipt)) = (profile, receipt) {
+        driver.mount(window, root, receipt);
+    }
     if let Some(probe) = probe {
         smoke::check(module, window, root, probe);
     }

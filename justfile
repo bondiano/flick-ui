@@ -167,7 +167,7 @@ desktop-test:
     flick build --project desktop/runner/examples --target vm --warnings-as-errors
     cargo fmt --manifest-path desktop/Cargo.toml --check
     cargo test --locked --manifest-path desktop/Cargo.toml
-    node --test tools/perf/ratchet.test.mjs
+    node --test tools/perf/ratchet.test.mjs tools/perf/desk.test.mjs
 
 # Compile the window, check VM scenes, and test the renderer without a display.
 renderer-test:
@@ -187,6 +187,10 @@ desk-test:
 
 desk *args:
     bash examples/flick-desk/run.sh {{args}}
+
+# Measure real Desk frames through Metal presentation on macOS.
+desk-perf warmup="60" samples="600" clock="display":
+    bash examples/flick-desk/profile.sh {{quote(warmup)}} {{quote(samples)}} {{quote(clock)}}
 
 # Benchmark a headless VM. Raw samples are in bench/desktop/dist/results.json.
 perf:

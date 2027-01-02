@@ -21,7 +21,7 @@ bash examples/flick-desk/run.sh
 Tests run Scene stories in three VM modes and the actual external desktop
 runner with a scripted frame consumer. Python supplies the JSONL fixture.
 These checks work on macOS and Linux without a display, zgui or Codex.
-The window launcher additionally prepares the pinned zgui checkout and uses
+The release window launcher additionally prepares the pinned zgui checkout and uses
 the system's native display. Flick 0.5.0's stock CLI does not supply
 `host:desktop`. The app imports `ui-desktop` through its regular manifest
 and the external runner installs the host. A headless test does not verify
@@ -31,6 +31,51 @@ Type in **Alpha**, switch to **Beta** and type another draft. **Reorder**
 changes the list order. Return to Alpha and choose **Send** to see its echo.
 Click the transcript heading to fold it. **Stop** cancels the active run.
 **Close session** removes its row and transcript while another row remains.
+
+## Window profile
+
+Run `just desk-perf` on macOS with a visible Metal display, recent Xcode
+command-line tools, Node.js and the tools above. Leave the Desk window on
+the active desktop and do not interact with it. On macOS 14 and later the
+fixture floats above normal windows while timing. It closes after
+60 warmup and 600 measured Reorder clicks. For a shorter run use
+`just desk-perf 20 120`. This always uses the local fixture. No live process
+or system input automation is involved.
+
+The driver uses the window's CADisplayLink on macOS 14 and later, requesting
+up to 120 Hz. On older systems or without a display link, it sends the next
+click immediately after submission. To measure that continuous load explicitly,
+run `just desk-perf 60 600 unpaced`. The report records which clock ran.
+Only the fixture generates clicks. Interactive `just desk` uses release builds
+and still parks between events.
+
+Each click goes through the active binding, VM, commit receipt and native
+zgui tree. The driver checks row order and native button identities before
+the next click. [Desk.App](src/Desk/App.fl) projects an order change only
+when every other model field is unchanged. The [runner](../../desktop/runner/README.md)
+moves the keyed subtrees. Drafts, transcript changes and selection switches
+still go through full reconciliation.
+
+The script prints the directory under `.flick/desk-profile` containing
+`trace.csv` and `report.json`. The profiling build adds callbacks to an
+isolated copy of the locked wgpu-hal Metal backend. It leaves the Cargo
+registry and the regular window build intact.
+
+- `inputToReceipt` includes the VM and the wakeup of the window thread.
+  `frame`, `paint` and `acquire` overlap. Do not sum them.
+- `gpuSpan` covers the first GPU start through the last GPU completion.
+  `gpuBufferSum` sums command-buffer durations, which can overlap.
+  `inputToGpuEnd` includes submission, queueing and GPU execution. Its
+  measurement starts when the driver sends the click to the VM inbox.
+  `gpuDeadlineMisses` counts samples over 8.3 ms.
+- `deliveredFps` uses intervals between the first and last nonzero Metal
+  [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime)
+  values. Zero means skipped. Missing callbacks invalidate the trace.
+  `inputToPresent` also includes the compositor and display wait.
+  `longIntervals` counts gaps over 12.5 ms (1.5 refreshes at 120 Hz).
+  Display cadence, end-to-end latency and the separate [8.3 ms VM gate](../../bench/desktop/README.md)
+  measure different things. Report the display mode, load and skipped count
+  alongside the rate. One Reorder run says nothing about network latency.
 
 ## Optional live run
 

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 pub mod surface;
 mod window;
-pub use window::{open, open_service, smoke};
+pub use window::{open, open_service, profile_desk, smoke};
 
 #[derive(Default)]
 struct Tree {
