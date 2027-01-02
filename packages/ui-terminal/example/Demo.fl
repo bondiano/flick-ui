@@ -1,0 +1,58 @@
+module Demo exposing (start)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Terminal as Terminal
+
+type alias Model = {
+  count : Int
+  selected : String
+  rows : List String
+  draft : String
+  size : String
+  focus : String
+}
+
+type Msg = Count | Select String | Reverse | Edit String | Resize Int Int | Focus String
+
+update : Model -> Msg -> Core.Next Model Unit
+let update model msg =
+  match msg with
+  | Count -> Core.stay { ...model; count = model.count + 1 }
+  | Select selected -> Core.stay { ...model; selected }
+  | Reverse -> Core.stay { ...model; rows = List.reverse model.rows }
+  | Edit draft -> Core.stay { ...model; draft }
+  | Resize width height -> Core.stay { ...model; size = show width ++ "x" ++ show height }
+  | Focus focus -> Core.stay { ...model; focus }
+
+choice : String -> String -> N.Node Msg
+let choice selected name =
+  let prefix = if selected == name then "* " else "  "
+  N.keyed
+    name
+    (N.button [N.on_click (Select name), N.on_focus (Focus name), N.on_blur (Focus "-")] [
+      N.text (prefix ++ name),
+    ])
+
+shortcut : String -> Option Msg
+let shortcut = fun
+  | "Ctrl+R" -> Some Reverse
+  | _ -> None
+
+view : Model -> N.Node Msg
+let view model =
+  N.element N.Stack [] [N.on_key shortcut] [
+    N.text ("Count " ++ show model.count),
+    N.button [N.on_click Count] [N.text "Add"],
+    N.element N.ListNode [] [] (List.map (choice model.selected) model.rows),
+    N.input model.draft [N.on_input Edit],
+    N.text ("Focus " ++ model.focus ++ " " ++ model.size),
+    N.text "Ctrl+R reverse   Esc quit",
+  ]
+
+start : Unit ->{Alloc} Terminal.Session
+let start () =
+  let init = { count = 0; rows = ["Ada", "Lin"]; selected = ""; draft = ""; size = ""; focus = "-" }
+  Terminal.mount { name = "Demo"; init; update; view } (fun width height ->
+    Some (Resize width height)
+  )

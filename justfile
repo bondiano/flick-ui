@@ -27,6 +27,7 @@ setup:
     flick install --locked --project targets/demo
     flick install --locked --project targets/demo/checks
     pnpm --dir targets/demo install --frozen-lockfile
+    flick install --locked --project packages/ui-terminal
     flick install --locked --project tools/devtools
     flick install --locked --project formal/runner
     flick install --locked --project packages/ui-web/fixtures/go
@@ -37,6 +38,7 @@ setup:
     flick install --locked --project {{orders_dir}}
     flick install --locked --project {{orders_dir}}/http
     flick install --locked --project {{orders_dir}}/host
+    pnpm --dir packages/ui-terminal install --frozen-lockfile
     pnpm --dir tools/devtools install --frozen-lockfile
     pnpm --dir packages/ui-kit install --frozen-lockfile
     pnpm --dir formal/runner install --frozen-lockfile
@@ -50,6 +52,7 @@ install-offline:
     flick install --locked --offline
     flick install --locked --offline --project targets/demo
     flick install --locked --offline --project targets/demo/checks
+    flick install --locked --offline --project packages/ui-terminal
     flick install --locked --offline --project tools/devtools
     flick install --locked --offline --project formal/runner
     flick install --locked --offline --project packages/ui-web/fixtures/go
@@ -140,6 +143,14 @@ test-web: build test-go
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
 
+# Exercise ANSI output, keyboard input and restoration in a pseudo-terminal.
+test-terminal:
+    bash packages/ui-terminal/test.sh
+
+# Run the keyboard-driven demo on the current TTY.
+terminal:
+    bash packages/ui-terminal/test.sh --run
+
 # Start the development counter, inspector, MCP endpoint and kit page.
 dev *args:
     flick build -p ui-kit --target js --warnings-as-errors
@@ -208,7 +219,7 @@ model: lean
     node formal/differential.mjs
 
 # Include the headless browser checks in the JS end-to-end entry point.
-e2e-js: test-js test-web
+e2e-js: test-js test-web test-terminal
 
 # Report raw and compressed module sizes without pulling in a bundler.
 bundle-size: build
@@ -218,7 +229,7 @@ bundle-size: build
     node tools/components/size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web orders-test native-demo
+ci: check build test contracts test-web test-terminal orders-test native-demo
 
 # Independent portable expectations, also executed by the mobile hosts.
 native-demo:

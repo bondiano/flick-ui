@@ -1,0 +1,105 @@
+/// Bridge between one Flick root and the Node.js terminal driver. The
+/// projection contains data only. The numeric IDs never cross root boundaries.
+module Ui.Terminal exposing (Session, Item, Binding, attach, mount)
+
+import Ui.Core as Core
+import Ui.Host as Host exposing (NodeId(..), BindingId(..), ViewNode(..))
+import Ui.Log as Log
+import Ui.Node as N
+
+type alias Binding = { name : String; id : Int }
+
+/// Preorder, with -1 for the parent of a top-level node.
+type alias Item = {
+  id : Int
+  parent : Int
+  tag : String
+  attrs : List N.Attr
+  events : List Binding
+  text : String
+}
+
+type alias Session = {
+  screen : Unit ->{State} List Item
+  dispatch : Int -> String -> String ->{State} Bool
+  focus : Int ->{State} Bool
+  resize : Int -> Int ->{State} Bool
+  close : Unit ->{State} Unit
+}
+
+tag_name : N.ElementKind -> String
+let tag_name = fun
+  | N.Stack -> "stack"
+  | N.Row -> "row"
+  | N.ListNode -> "list"
+  | N.Button -> "button"
+  | N.Input -> "input"
+  | N.Image -> "image"
+  | N.Link -> "link"
+  | N.Scroll -> "scroll"
+  | N.Html _ -> "html"
+
+event_name : N.EventKind -> String
+let event_name = fun
+  | N.Click -> "click"
+  | N.InputChanged -> "input"
+  | N.Submit -> "submit"
+  | N.KeyDown -> "keydown"
+  | N.FocusIn -> "focus"
+  | N.FocusOut -> "blur"
+  | N.PointerEnter -> "pointerenter"
+  | N.PointerLeave -> "pointerleave"
+
+binding : (N.EventKind, BindingId) -> Binding
+let binding (event, BindingId id) = { name = event_name event; id }
+
+number : NodeId -> Int
+let number (NodeId id) = id
+
+project : Int -> ViewNode -> List Item
+let rec project parent = fun
+  | ViewText node text -> [
+    { id = number node; parent; tag = "text"; text; attrs = []; events = [] },
+  ]
+  | ViewBox box children ->
+    let id = number box.id
+    let item = {
+      id
+      parent
+      tag = tag_name box.tag
+      text = ""
+      attrs = box.attrs
+      events = List.map binding box.events
+    }
+    List.append [item] (List.flat_map (project id) children)
+
+event : String -> String -> Option N.EventSnapshot
+let event name value =
+  match name with
+  | "click" -> Some N.ClickEvent
+  | "input" -> Some (N.InputEvent value)
+  | "submit" -> Some N.SubmitEvent
+  | "keydown" -> Some (N.KeyEvent value)
+  | "focus" -> Some N.FocusEvent
+  | "blur" -> Some N.BlurEvent
+  | _ -> None
+
+/// Attach to a mounted or managed root. Closing the terminal closes this root.
+attach : Host.MountedRoot model msg cmd -> (Int -> Int -> Option msg) -> Session
+let attach root on_resize = {
+  screen = fun () -> List.flat_map (project (-1)) (Host.snapshot root)
+  dispatch = fun id name value ->
+    match event name value with
+    | None -> false
+    | Some input -> Host.dispatch root (BindingId id) input == N.PreventDefault
+  focus = fun id -> Host.set_focus root (if id < 0 then None else Some (NodeId id))
+  resize = fun columns rows ->
+    match on_resize columns rows with
+    | None -> false
+    | Some msg -> Host.send root (Log.FromSubscription "terminal.resize") msg
+  close = fun () -> Host.close root
+}
+
+/// Mount a program without an effect driver.
+mount : Core.Program model msg (N.Node msg) Unit -> (Int -> Int -> Option msg) ->{Alloc} Session
+let mount program on_resize = attach (Host.mount program) on_resize
