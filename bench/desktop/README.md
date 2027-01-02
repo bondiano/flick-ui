@@ -72,3 +72,34 @@ the baseline on that machine. There is no migration of application data.
 сценария. Тогда `just ratchet` отклонит p99 выше 8,3 мс. При смене VM,
 профиля или нагрузки исходные результаты сохраняют и начинают новую
 серию. Бюджет кадра VM сам по себе не подтверждает 120 кадров/с в окне.
+
+## Observed release run · Результаты замера
+
+[Raw samples](m4-max-reference.json) from UI
+`e95bfdd0dba385d825a4b8ac2f14757638b43188` and VM
+`cdc54a7aff95c688db2ad49ae2a5711d6c28968f`. Apple M4 Max, Darwin 25.6.0
+arm64, Rust 1.100.0, Flick 0.5.0, embed Reference. Both images and the host
+used release builds. One run with seed 0, stride 197, five warmup frames
+and 120 recorded frames per scenario. The machine was heavily loaded,
+with simultaneous compilation. Use these wall times as observations only.
+None of the three target series met 8.3 ms at p99.
+
+| Workload | p50 ms | p99 ms | Mean allocations per frame |
+| --- | ---: | ---: | ---: |
+| 10,000 rows | 5751.660 | 17197.126 | 2,737,151.32 |
+| 1,000 widgets | 62.617 | 289.113 | 43,254.61 |
+| Event stream | 0.201 | 29.548 | 959.33 |
+| History probe | 24.905 | 227.230 | 5,421.28 |
+
+The history probe averaged 37.376 ms for the first 30 frames and
+27.284 ms for the last 30. A single noisy run cannot establish how the
+cost changes over longer histories. To check the saved report directly,
+run `node tools/perf/ratchet.mjs bench/desktop/m4-max-reference.json`.
+
+Измерения сделаны под нагрузкой во время других сборок. В таблице приведены
+миллисекунды и среднее число выделений памяти на кадр. Ни один из трёх
+сценариев не уложился в 8,3 мс по p99. Самый дорогой сценарий за кадр
+сортировал 10 000 строк и создавал текст для 8 000 видимых ячеек.
+Для сравнения версий нужно повторить замеры на свободной машине. Средние
+для первых и последних 30 кадров истории составили 37,376 и 27,284 мс.
+Этого прогона недостаточно для оценки роста стоимости длинной истории.
