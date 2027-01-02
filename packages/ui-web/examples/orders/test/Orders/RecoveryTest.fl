@@ -1,0 +1,96 @@
+module Orders.RecoveryTest
+
+import Orders.Authority as Authority exposing (Request(..), Reply(..))
+import Orders.Client as Client exposing (Msg(..), Phase(..))
+import Orders.Contract exposing (Outcome(..), Shipment)
+import Orders.Filters as Filters
+import Orders.Receipts as R
+import Orders.Requests as Requests
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Test.Story as Story
+
+op : Shipment
+let op = { id = "1042"; operation = "write-42"; version = 1; query = "Анна" }
+
+writing : Client.Model
+let writing = { ...Client.program.init; applied = op.query; phase = Writing op }
+
+step : Client.Model -> Msg -> Client.Model
+let step m msg = Core.next_model (Client.program.update m msg)
+
+suite "orders reconciliation" {
+  test "an empty filtered page cannot confirm a lost shipment" {
+    let root = Host.mount Client.program
+    Story.send root (Ship "1042" "first")
+    Story.send root Failed
+    Story.send root Sync
+    Story.send root (Received (Requests.Loaded { count = 0; revision = 7 }))
+    expect (Client.uncertain (Host.model root)) |> to.equal true
+    expect (Host.model root).phase |> to.equal (Checking { ...op; query = ""; operation = "first" })
+    Host.close root
+  }
+
+  test "outcomes distinguish pre-send failure, ambiguous delivery, refusal and both commits" {
+    let page = { count = 1; revision = 3 }
+    let results = [
+      (Offline, Idle, 0),
+      (Failed, Unknown op, 0),
+      (Received (Requests.Shipped (Uncertain op)), Unknown op, 0),
+      (Received (Requests.Shipped (Rejected op)), Idle, 0),
+      (Received (Requests.Shipped (Accepted op page)), Idle, 3),
+      (Received (Requests.Shipped (Committed op 3)), Refreshing op, 3),
+    ]
+    List.each (fun (msg, phase, revision) ->
+      let m = step writing msg
+      expect (m.phase, m.revision) |> to.equal (phase, revision)
+      expect m.count |> to.equal (if revision == 3 && phase == Idle then 1 else 0)
+    ) results
+    let wrong = { ...op; operation = "other" }
+    expect (step writing (Received (Requests.Shipped (Rejected wrong)))) |> to.equal writing
+    let committed = Received (Requests.Shipped (Committed op 3))
+    let refreshing = step writing committed
+    expect (step refreshing committed) |> to.equal refreshing
+    expect (step refreshing Failed).phase |> to.equal (Stale op)
+    let stale = step refreshing (Received (Requests.Loaded { count = 0; revision = 2 }))
+    expect (stale.phase, stale.revision) |> to.equal (Stale op, 3)
+    expect (Core.next_cmds (Client.program.update stale Sync))
+    |> to.equal [Client.Http (Requests.LoadOrders { query = "Анна" })]
+  }
+
+  test "resume waits for active work and repeated uncertainty can only check the same operation" {
+    expect (step writing Sync) |> to.equal writing
+    let recovered = step Client.program.init (Restore op 0 false)
+    let edited = step recovered (Filter (Filters.DraftChanged "Илья"))
+    let checking = step edited Sync
+    expect (step checking Sync) |> to.equal checking
+    expect (step checking (Ship "1039" "other")) |> to.equal checking
+    let unresolved = step checking (Received (Requests.Checked (Uncertain op)))
+    expect unresolved.phase |> to.equal (Unknown op)
+    let confirmed = step (step unresolved Sync) (Received (Requests.Checked (Committed op 1)))
+    expect (confirmed.applied, confirmed.filters.draft) |> to.equal ("Анна", "Илья")
+    expect confirmed.phase |> to.equal (Refreshing op)
+  }
+
+  test "one domain change survives retries, another principal, a payload conflict and restart" {
+    let (_, sent) = Authority.apply "alice" (Submit op) Authority.initial
+    let (_, after) = Authority.apply "alice" (Submit op) sent
+    expect (Authority.revision after, List.length after.entries) |> to.equal (1, 1)
+    expect (Authority.apply "alice" (Lookup { ...op; query = "nobody" }) after)
+    |> to.equal (ResultOf R.Confirmed 1, after)
+    let other = { ...op; id = "1039" }
+    expect (Authority.apply "alice" (Submit other) after) |> to.equal (ResultOf R.Conflict 1, after)
+    expect (Authority.apply "alice" (Submit { ...op; version = 2 }) after)
+    |> to.equal (ResultOf R.Conflict 1, after)
+    expect (Authority.apply "bob" (Lookup op) after) |> to.equal (ResultOf R.Missing 1, after)
+    let (_, both) = Authority.apply "bob" (Submit { ...other; query = "" }) after
+    expect (Authority.revision both) |> to.equal 2
+    expect (Authority.encode both |> Option.bind Authority.decode) |> to.equal (Some both)
+    expect (Authority.decode "{}") |> to.equal None
+    let action = { id = op.id; version = op.version; operation = op.operation }
+    let expired = { ...sent; entries = R.expire "alice" action sent.entries }
+    expect (Authority.apply "alice" (Lookup op) expired) |> to.equal (ResultOf R.Expired 1, expired)
+    expect (Authority.apply "alice" (Submit op) expired) |> to.equal (ResultOf R.Expired 1, expired)
+  }
+}

@@ -1,9 +1,16 @@
+import { createHash } from 'node:crypto';
+
 // Stateless Streamable HTTP. Each POST is one JSON-RPC message. Sessions
 // identify open browser roots, independently of the MCP transport.
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const string = { type: 'string', minLength: 1 };
 const index = { type: 'integer', minimum: -1 };
 const properties = {
+  trace: { ...string, pattern: '^[a-f0-9]{32}$' },
+  cursor: { type: 'integer', minimum: 0 },
+  startSeq: { type: 'integer', minimum: 0 },
+  limit: { type: 'integer', minimum: 1, maximum: 32 },
+  ms: { type: 'integer', minimum: 0, maximum: 3000 },
   session: string, path: string, tag: string, seq: index, from: index, since: index,
   timeout: { type: 'integer', minimum: 1, maximum: 30000 },
   message: { type: 'object' },
@@ -20,7 +27,20 @@ function tool(name, description, required = [], optional = []) {
   };
 }
 
+const selection = ['trace', 'seq'];
+const page = [...selection, 'cursor', 'limit'];
+const faults = new Set(['simulate_latency', 'simulate_loss', 'disconnect']);
 const tools = [
+  { ...tool('export_regression', 'Return a sanitized local Orders regression recording. No writes or dispatch.', [], selection),
+    annotations: { readOnlyHint: true, openWorldHint: false } },
+  tool('get_trace', 'Orders interactions newest first, absolute startSeq polling, or events for one trace or seq.', [], [...page, 'startSeq']),
+  tool('explain_render', 'Observed Orders render or skip, dependencies and keyed changes.', [], page),
+  tool('explain_command', 'Orders admission, server outcome, acknowledgement and recovery.', [], page),
+  tool('get_network_patches', 'Orders transport and public projection changes.', [], page),
+  tool('get_performance', 'Orders bytes, queue and frame samples by host.', [], page),
+  tool('simulate_latency', 'Delay isolated Orders deliveries in ms. Zero clears delay.', ['ms']),
+  tool('simulate_loss', 'Lose the next isolated Orders response.'),
+  tool('disconnect', 'Disconnect the isolated live Orders socket.'),
   tool('list_sessions', 'List connected page roots and their session IDs.'),
   tool('list_instances', 'List instance paths, optionally at an entry.', [], ['seq']),
   tool('list_entries', 'List deliveries, optionally matching a path and message tag.', [], ['path', 'tag']),
@@ -44,7 +64,8 @@ function valid(schema, args) {
     if (!Object.hasOwn(schema.properties, name)) return false;
     const field = schema.properties[name];
     switch (field.type) {
-      case 'string': return typeof value === 'string' && value.length >= field.minLength;
+      case 'string': return typeof value === 'string' && value.length >= field.minLength &&
+        (!field.pattern || new RegExp(field.pattern).test(value));
       case 'integer': return Number.isSafeInteger(value) && value >= field.minimum &&
         (field.maximum === undefined || value <= field.maximum);
       case 'object': return value && typeof value === 'object' && !Array.isArray(value);
@@ -63,7 +84,7 @@ export async function readJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-export async function mcp(req, res, sessions, allowDispatch) {
+export async function mcp(req, res, sessions, allowDispatch, allowFaults) {
   const end = status => res.writeHead(status).end();
   if ('origin' in req.headers) return end(403);
   if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
@@ -101,9 +122,15 @@ export async function mcp(req, res, sessions, allowDispatch) {
   if (!spec || !valid(spec.inputSchema, args)) return error(-32602, 'Unknown tool or invalid arguments');
   try {
     if (spec.name === 'dispatch' && !allowDispatch) throw new Error('Dispatch disabled');
+    const digest = createHash('sha256').update(req.headers['x-flick-inspect'] ?? '').digest('hex');
+    const visible = client => !client.pair || client.pair === digest;
+    const client = sessions.get(args.session);
+    if (spec.name !== 'list_sessions' && (!client || !visible(client))) throw new Error('Unknown session');
+    if (spec.name === 'export_regression' && !client.pair) throw new Error('Orders pairing required');
+    if (faults.has(spec.name) && (!allowFaults || !client.pair)) throw new Error('Faults disabled');
     const data = spec.name === 'list_sessions'
-      ? [...sessions].map(([session, client]) => ({ session, root: client.root }))
-      : await sessions.get(args.session)?.call(spec.name, args);
+      ? [...sessions].filter(([, client]) => visible(client)).map(([session, client]) => ({ session, root: client.root }))
+      : await client.call(spec.name, args);
     if (data === undefined) throw new Error('Unknown session');
     return send({ result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
   } catch (e) {

@@ -1,0 +1,47 @@
+module Orders.InvoiceTest
+
+import Orders.Invoice as Invoice exposing (Msg(..), app)
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Html as Html
+import Ui.Local as Local
+
+step : Invoice.Model -> Invoice.Msg ->{; AssertionFailed} Invoice.Model
+let step model msg =
+  let (next, commands) = app.update model msg
+  expect commands |> to.equal []
+  next
+
+suite "local invoice gesture" {
+  test "SSR and replay have no picker command or callback" {
+    let html = "<div data-ui=\"stack\"><button type=\"button\" data-local-ref=\"Invoice\" data-local-key=\"1042\">"
+      ++ "Сохранить пример счёта №1042</button><span role=\"status\"></span></div>"
+    expect (Html.render (app.view app.init)) |> to.equal (Ok html)
+    let busy = step app.init Begin
+    expect busy |> to.equal { busy = true; request = 1; status = "busy" }
+    expect (step busy Begin) |> to.equal busy
+    let saved = step busy (Invoice.finished 1 "applied")
+    expect saved |> to.equal { busy = false; request = 1; status = "applied" }
+    expect (step saved (Completed 1 Local.Cancelled)) |> to.equal saved
+  }
+
+  test "a delayed success cannot settle the next attempt" {
+    let first = step app.init Begin
+    let cancelled = step first (Invoice.finished 1 "cancelled")
+    expect cancelled |> to.equal { busy = false; request = 1; status = "cancelled" }
+    let retry = step cancelled Begin
+    expect retry |> to.equal { busy = true; request = 2; status = "busy" }
+    expect (step retry (Invoice.finished 1 "applied")) |> to.equal retry
+    expect (step retry (Invoice.finished 2 "applied")).status |> to.equal "applied"
+  }
+
+  test "all remaining outcomes release the button and discard platform diagnostics" {
+    let busy = step app.init Begin
+    let outcomes = ["absent", "hidden", "replaced", "unsupported", "denied", "failed"]
+    let settle = fun answer -> step busy (Invoice.finished 1 answer)
+    let results = List.map settle outcomes
+    expect (List.map .status results) |> to.equal outcomes
+    expect (List.any .busy results) |> to.equal false
+    expect (Invoice.finished 1 "private-file-path") |> to.equal (Completed 1 Local.Failed)
+    expect (settle "private-file-path") |> to.equal { busy = false; request = 1; status = "failed" }
+  }
+}

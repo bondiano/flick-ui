@@ -1,0 +1,279 @@
+module Orders.SharingTest
+
+import Orders.Feed exposing (Change(..))
+import Orders.LiveServer as Server exposing (Frame, StateOf)
+import Orders.Server as Orders
+import Orders.Table exposing (Input(..))
+import Orders.Window as Window
+import Orders.Wire as Wire
+import Orders.Work as Work
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Live as Live
+
+a : Live.Access
+let a = { owner = "writer"; allowed = true; now = 0 }
+
+b : Live.Access
+let b = { ...a; owner = "observer" }
+
+path : Core.InstancePath
+let path = Core.child_path (Core.root_path "OrdersPage") "OrdersTable" (Some "main")
+
+first : Live.Port
+let first = { epoch = "north"; path; generation = 1 }
+
+second : Live.Port
+let second = { ...first; generation = 2 }
+
+policy : String -> Server.Policy
+let policy owner =
+  if owner == a.owner then
+    Server.full
+  else {
+    can_ship = false
+    show_amount = false
+    hidden = ["1040"]
+  }
+
+pair : StateOf -> StateOf
+let pair state =
+  let (_, one) = Server.attach a path None state
+  let (_, both) = Server.attach b path None one
+  both
+
+both : StateOf
+let both = pair (Server.empty "north" 2)
+
+revised : Orders.Order
+let revised = { id = "1042"; customer = "Новый"; amount = "MASK-ME"; status = Orders.Ready }
+
+frame : Live.Port -> Result Live.Error (List Frame) -> Option Frame
+let frame port frames = List.find (_.port == port) (Result.with_default [] frames)
+
+ids : Live.Port -> Result Live.Error (List Frame) -> List String
+let ids port frames = List.map .id (Option.with_default [] (Option.map .rows (frame port frames)))
+
+suite "authorized projections" {
+  test "redaction and action policy apply to reads, broadcasts, and forged requests" {
+    let scoped = pair (Server.scoped "north" 3 policy)
+    let (results, changed) = Server.change 1 1 (Upsert revised) scoped
+    match (frame first results, frame second results) with
+    | (Some own, Some peer) ->
+      expect own.props.counts |> to.equal { total = 6; shipped = 1 }
+      expect peer.props.counts |> to.equal { total = 5; shipped = 0 }
+      expect (ids second results) |> to.equal ["1042", "1041", "1039"]
+      expect own.props.can_receive |> to.equal true
+      let projected = Window.projection "" peer
+      expect projected.props.can_receive |> to.equal false
+      expect (Wire.read (Wire.encode projected)) |> to.equal (Some projected)
+      expect (List.map .binding projected.rows) |> to.equal ["", "", ""]
+      expect (String.contains "MASK-ME" (Wire.encode projected)) |> to.equal false
+      expect (String.contains "MASK-ME" (Wire.encode (Window.projection "" own))) |> to.equal true
+      let (denied, _) = Server.send b second (ShipAt { id = "1042"; revision = 1; lose = false }) changed
+      let (direct, _) = Server.send b second (Ship "1042") changed
+      expect (denied, direct) |> to.equal (Err Live.Forbidden, Err Live.Forbidden)
+      let (searched, next) = Server.send b second (Search "Орлова") changed
+      expect (Option.map (.props.counts) (frame second searched)) |> to.equal (Some { total = 0; shipped = 0 })
+      expect (Server.writes next) |> to.equal 0
+    | _ -> Test.mismatch "two individually projected frames"
+  }
+
+  test "a source callback from another tenant cannot change the matching port" {
+    let (_, other) = Server.attach a path None (Server.empty "south" 2)
+    match Server.source both with
+    | Some ticket ->
+      let (result, same) = Server.signal 1 ticket (1, Upsert revised) other
+      expect result |> to.equal (Ok [])
+      expect (Server.stats same).version |> to.equal 0
+      let (denied, _) = Server.attach { ...b; allowed = false } path None same
+      expect denied |> to.equal (Err Live.Forbidden)
+    | None -> Test.mismatch "active upstream ticket"
+  }
+}
+
+suite "shared order versions" {
+  test "a change before delivery supersedes a captured read and ignores older or duplicate events" {
+    let (read, pending) = Server.begin a first (Search "Новый") both
+    match read with
+    | Ok (Some run, _) ->
+      let packet = Server.run (Server.prepare run pending)
+      let (newer, state) = Server.change 1 5 (Upsert revised) pending
+      expect (ids first newer) |> to.equal ["1042"]
+      let (late, after) = Server.deliver a packet state
+      expect late |> to.equal (Err Live.Late)
+      let (stale, same) = Server.change 2 4 (Remove "1042") after
+      let (duplicate, next) = Server.change 3 5 (Remove "1042") same
+      expect (stale, duplicate) |> to.equal (Ok [], Ok [])
+      expect (Server.stats next).fanout |> to.equal 2
+      expect (Result.map List.length (Server.loads a first next)) |> to.equal (Ok 3)
+      expect (Result.map List.length (Server.loads b second next)) |> to.equal (Ok 2)
+      let (resumed, _) = Server.attach a path (Some first) (Server.detach a first next)
+      expect (Result.to_option resumed) |> to.equal (frame first newer)
+    | _ -> Test.mismatch "admitted read"
+  }
+
+  test "moving a row between pages and shrinking the final page keeps each cursor valid" {
+    let (_, paged) = Server.send b second (GoTo 3) both
+    let (moved, next) = Server.change 1 1 (MoveFirst "1037") paged
+    expect (ids first moved) |> to.equal ["1037", "1042"]
+    expect (ids second moved) |> to.equal ["1039", "1038"]
+    let (_, less) = Server.change 2 2 (Remove "1039") next
+    let (shrunk, _) = Server.change 3 3 (Remove "1038") less
+    expect (ids second shrunk) |> to.equal ["1041", "1040"]
+    expect (Option.map (.props.page) (frame second shrunk)) |> to.equal (Some 2)
+    expect (Option.map (.props.page) (frame first shrunk)) |> to.equal (Some 1)
+  }
+
+  test "two operators ship the same expected version and see one accepted transaction" {
+    let (left, one) = Server.begin a first (Ship "1042") both
+    let (right, two) = Server.begin b second (Ship "1042") one
+    match (left, right) with
+    | (Ok (Some winner, _), Ok (Some loser, _)) ->
+      let (won, changed) = Server.complete a winner two
+      let (lost, final) = Server.complete b loser changed
+      expect (Option.map (.props.notice) (frame first won)) |> to.equal (Some "Заказ отправлен")
+      expect (Option.map (.props.notice) (frame second lost)) |> to.equal (Some "Отгрузка отклонена")
+      expect (Option.map .rows (frame first won)) |> to.equal (Option.map .rows (frame second lost))
+      expect (Option.map (.props.counts.shipped) (frame second lost)) |> to.equal (Some 2)
+      expect (Server.writes final, (Server.stats final).version) |> to.equal (1, 1)
+    | _ -> Test.mismatch "independent shipment admissions"
+  }
+
+  test "two tabs of one principal own different receipts for the same expected version" {
+    let other = Core.child_path (Core.root_path "OrdersPage") "OrdersTable" (Some "other")
+    let (_, one) = Server.attach a path None (Server.empty "north" 2)
+    let (_, two) = Server.attach a other None one
+    let tab = { ...second; path = other }
+    let (left, admitted) = Server.begin a first (Ship "1042") two
+    let (right, ready) = Server.begin a tab (Ship "1042") admitted
+    match (left, right) with
+    | (Ok (Some winner, _), Ok (Some loser, _)) ->
+      let (won, changed) = Server.complete a winner ready
+      let (lost, final) = Server.complete a loser changed
+      expect (Option.map (.props.notice) (frame first won)) |> to.equal (Some "Заказ отправлен")
+      expect (Option.map (.props.notice) (frame tab lost)) |> to.equal (Some "Отгрузка отклонена")
+      expect (Option.map .rows (frame first won)) |> to.equal (Option.map .rows (frame tab lost))
+      expect (Server.writes final) |> to.equal 1
+    | _ -> Test.mismatch "two tabs sharing a principal"
+  }
+
+  test "a replacement still marked Ready fences an in-flight writer and permits a fresh retry" {
+    let (pending, writing) = Server.begin a first (Ship "1042") both
+    match pending with
+    | Ok (Some ticket, _) ->
+      let (_, changed) = Server.change 1 1 (Upsert revised) writing
+      let (denied, next) = Server.complete a ticket changed
+      expect (Option.map (.props.notice) (frame first denied)) |> to.equal (Some "Отгрузка отклонена")
+      expect (Server.writes next) |> to.equal 0
+      let (accepted, done) = Server.send a first (Ship "1042") next
+      expect (Option.map (.props.notice) (frame first accepted)) |> to.equal (Some "Заказ отправлен")
+      expect (Option.map (.props.settled) (frame second accepted)) |> to.equal (Some "")
+      expect (Server.writes done) |> to.equal 1
+    | _ -> Test.mismatch "admitted write"
+  }
+
+  test "the unresolved writer catches up only on private evidence" {
+    let offer = ShipAt { id = "1042"; revision = 0; lose = true }
+    let (uncertain, waiting) = Server.send a first offer both
+    expect (Option.map (.props.unknown) (frame first uncertain)) |> to.equal (Some true)
+    expect (Option.map (.props.notice) (frame second uncertain)) |> to.equal (Some "")
+    let (moved, changed) = Server.change 1 2 (MoveFirst "1037") waiting
+    expect (frame first moved) |> to.equal None
+    expect (ids second moved) |> to.equal ["1037", "1042"]
+    let (checked, done) = Server.send a first (Sync ()) changed
+    expect (ids first checked) |> to.equal ["1037", "1042"]
+    expect (Option.map (.props.settled) (frame first checked)) |> to.equal (Some "1042")
+    expect (Server.writes done) |> to.equal 1
+  }
+}
+
+suite "resume work" {
+  test "an absent or failed page reads once while a current page waits for invalidation" {
+    let absent = Work.initial 2
+    let reading = Work.update absent Work.Sync
+    expect (Core.next_cmds reading) |> to.equal [Work.Load absent.filter]
+    let pending = Core.next_model reading
+    expect (Core.next_cmds (Work.update pending Work.Sync)) |> to.equal []
+    let failed = Core.next_model (Work.update pending (Work.Loaded None))
+    expect (Core.next_cmds (Work.update failed Work.Sync)) |> to.equal [Work.Load absent.filter]
+    let page = { rows = []; total = 0; shipped = 0; pages = 1 }
+    let idle = Core.next_model (Work.update pending (Work.Loaded (Some page)))
+    expect (Core.next_cmds (Work.update idle Work.Sync)) |> to.equal []
+  }
+
+  test "resume waits for an active write or receipt and coalesces changes into one final read" {
+    let ship = ShipAt { id = "1042"; revision = 0; lose = true }
+    let (admitted, writing) = Server.begin a first ship both
+    match admitted with
+    | Ok (Some write, _) ->
+      let (resumed, active) = Server.attach a path (Some first) (Server.detach a first writing)
+      expect (Result.map (.props.unknown) resumed) |> to.equal (Ok false)
+      let (wait, same) = Server.send a first (Sync ()) active
+      expect wait |> to.equal (Ok [])
+      let (_, uncertain) = Server.complete a write same
+      let (_, online) = Server.attach a path (Some first) (Server.detach a first uncertain)
+      let (receipt, checking) = Server.begin a first (Sync ()) online
+      match receipt with
+      | Ok (Some check, _) ->
+        let (_, updated) = Server.change 1 2 (MoveFirst "1037") checking
+        let (_, newest) = Server.change 2 3 (Remove "1041") updated
+        let (_, again) = Server.attach a path (Some first) (Server.detach a first newest)
+        let (duplicate, blocked) = Server.send a first (Sync ()) again
+        expect duplicate |> to.equal (Ok [])
+        expect (Result.map List.length (Server.loads a first blocked)) |> to.equal (Ok 1)
+        let (frames, done) = Server.complete a check blocked
+        expect (ids first frames) |> to.equal ["1037", "1042"]
+        expect (Option.map (.props.counts) (frame first frames)) |> to.equal (Some { total = 5; shipped = 2 })
+        expect (Server.writes done) |> to.equal 1
+        expect (Result.map List.length (Server.loads a first done)) |> to.equal (Ok 2)
+        expect (Result.map List.length (Server.loads b second done)) |> to.equal (Ok 4)
+      | _ -> Test.mismatch "receipt lookup"
+    | _ -> Test.mismatch "shipment"
+  }
+}
+
+suite "upstream lifetime" {
+  test "shutdown releases active and detached peers once and keeps only metrics" {
+    let (_, changed) = Server.send a first (Ship "1042") both
+    let stopped = Server.shutdown (Server.shutdown (Server.detach a first changed))
+    expect (Server.writes stopped) |> to.equal 1
+    expect (Server.ports stopped) |> to.equal []
+    expect (Server.stats stopped) |> to.equal { version = 1; listeners = 0; starts = 1; stops = 1; fanout = 1 }
+    let (refused, same) = Server.attach a path None stopped
+    expect refused |> to.equal (Err Live.Limit)
+    expect (Server.source same) |> to.equal None
+  }
+
+  test "failed admission starts nothing, and a mount at expiry replaces the last old ticket" {
+    let denied = { ...a; allowed = false }
+    let (_, empty) = Server.attach denied path None (Server.empty "north" 2)
+    expect (Server.stats empty).starts |> to.equal 0
+    let (_, one) = Server.attach a path None empty
+    let detached = Server.detach a first one
+    let (_, fresh) = Server.attach { ...b; now = 30000 } path None detached
+    expect (Server.stats fresh) |> to.equal { version = 0; listeners = 1; starts = 2; stops = 1; fanout = 0 }
+    expect (Server.source fresh == Server.source one) |> to.equal false
+  }
+
+  test "one listen spans rejoin, expiry retires slow peers, double close unlistens once" {
+    let detached = Server.detach a first both
+    let (_, joined) = Server.attach a path (Some first) detached
+    expect (Server.source joined) |> to.equal (Server.source both)
+    let retained = Server.detach b second joined
+    let (_, after) = Server.change 1 1 (MoveFirst "1037") retained
+    let expired = Server.expire 30001 after
+    expect (Server.stats expired) |> to.equal { version = 1; listeners = 1; starts = 1; stops = 0; fanout = 2 }
+    let closed = Server.close a first (Server.close a first expired)
+    expect (Server.source closed) |> to.equal None
+    expect (Server.stats closed) |> to.equal { version = 1; listeners = 0; starts = 1; stops = 1; fanout = 2 }
+    let (_, fresh) = Server.attach a path None closed
+    match Server.source both with
+    | Some ticket ->
+      let (ignored, same) = Server.signal 2 ticket (2, Remove "1042") fresh
+      expect ignored |> to.equal (Ok [])
+      expect (Server.stats same).version |> to.equal 1
+      expect (Server.stats same).starts |> to.equal 2
+    | None -> Test.mismatch "ticket before close"
+  }
+}

@@ -1,0 +1,79 @@
+/// Portable screen transitions. The host samples visibility and connectivity
+/// after commit. Replay folds the same inputs without attaching OS observers.
+module Ui.Lifecycle exposing (Screen, Signal(..), Event(..), Transition, Target, initial, step)
+
+/// Document visibility and page attachment are independent. During a
+/// page-cache round trip either one can be restored first.
+type alias Screen = {
+  mounted : Bool
+  shown : Bool
+  page : Bool
+  visible : Bool
+  online : Bool
+  closed : Bool
+}
+
+type Signal = Commit Bool Bool | Visibility Bool | Page Bool | Network Bool | Close
+  deriving Eq, Show
+
+type Event = Mounted | Visible | Hidden | Online | Offline | Resumed | Closed
+  deriving Eq, Show
+
+type alias Transition = { state : Screen; events : List Event }
+
+/// A host routes a plain signal to a component's own message type.
+type alias Target model msg = { read : model -> Screen; wrap : Signal -> msg }
+
+initial : Screen
+let initial = {
+  mounted = false
+  shown = false
+  page = false
+  visible = false
+  online = false
+  closed = false
+}
+
+begin : Bool -> Bool -> Transition
+let begin shown online = {
+  state = { ...initial; mounted = true; page = true; shown; visible = shown; online }
+  events = [Mounted, if shown then Visible else Hidden]
+}
+
+/// One resume per transition back to a visible, attached, connected screen.
+/// A background network change cannot resume hidden work.
+change : Screen -> Screen -> List Event -> Transition
+let change previous next events =
+  let before = previous.visible && previous.online
+  let ready = next.visible && next.online
+  let edges = if ready && not before then List.append events [Resumed] else events
+  { state = next; events = edges }
+
+visibility : Screen -> Bool -> Bool -> Transition
+let visibility state shown page =
+  let visible = shown && page
+  let events = if state.visible == visible then [] else [if visible then Visible else Hidden]
+  change state { ...state; shown; page; visible } events
+
+network : Screen -> Bool -> Transition
+let network state online =
+  if not state.mounted || online == state.online then {
+    state
+    events = []
+  } else
+    change state { ...state; online } [if online then Online else Offline]
+
+/// A change of an underlying flag may have no observable edge. Always keep
+/// the returned state so that a later pageshow cannot wake a hidden page.
+step : Screen -> Signal -> Transition
+let step state signal =
+  let same = { state; events = [] }
+  if state.closed then
+    same
+  else
+    match signal with
+    | Close -> { state = { ...initial; closed = true }; events = [Closed] }
+    | Commit shown online -> if state.mounted then same else begin shown online
+    | Visibility shown -> if state.mounted then visibility state shown state.page else same
+    | Page active -> if state.mounted then visibility state state.shown active else same
+    | Network online -> network state online

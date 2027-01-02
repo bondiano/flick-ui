@@ -1,8 +1,21 @@
+import { localCases } from './local.test.mjs';
+import { checkScriptTransfer, staticDeliveryCases } from './static-delivery.test.mjs';
+import { sharingCases } from './sharing.test.mjs';
+import { wireCases } from './wire.test.mjs';
+import { createInterface } from 'node:readline';
+import { traceCases } from './trace-host.test.mjs';
 import { test } from 'node:test';
+import './driver.test.mjs';
+import './live-connection.test.mjs';
+import { hostCases } from './live-host.test.mjs';
+import { scenarioCases } from './scenario.test.mjs';
+import { browserCases } from './live-browser.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { open } from '../../../../tools/devtools/test/browser.mjs';
 
@@ -14,12 +27,19 @@ async function sourceLine(module, text) {
   return index + 1;
 }
 
-async function server(t) {
+async function server(t, options = {}) {
   const child = spawn(fileURLToPath(new URL('host/dist/flick-main', import.meta.url)), {
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', options.trace ? 'pipe' : 'inherit'],
+    env: { ...process.env, FLICK_ORDERS_STORE: options.ledger, ...options.env },
   });
+  if (options.trace) {
+    const lines = createInterface({ input: child.stderr });
+    lines.on('line', line => options.trace(JSON.parse(line)));
+  }
   const exit = once(child, 'exit');
-  t.after(async () => { child.kill(); await exit; });
+  const stop = async () => { child.kill(); await exit; };
+  t.after(stop);
+  options.stop = stop;
   for await (const chunk of child.stdout) {
     const url = chunk.toString().trim();
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -28,17 +48,29 @@ async function server(t) {
   throw new Error('Orders host failed to start');
 }
 
+hostCases(server);
+staticDeliveryCases(server);
+sharingCases(server);
+browserCases(server);
+localCases(server);
+wireCases(server);
+scenarioCases(server);
+traceCases(server);
+
 test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
   const url = await server(t);
   const post = (path, body = '') => fetch(url + path, {
-    method: 'POST', headers: { 'X-Orders-Demo': '1' }, body,
+    method: 'POST', headers: { Origin: url, 'X-Orders-Demo': '1', 'X-Orders-Operation': 'ineligible', 'X-Orders-Version': '1' }, body,
   });
   assert.equal((await fetch(url + '/orders/1042/ship', { method: 'POST' })).status, 403);
   assert.equal((await fetch(url + '/Orders/Server.js')).status, 404);
   assert.equal((await fetch(url + '/Orders/Work.js')).status, 404);
   assert.equal((await fetch(url + '/Orders/Explicit.js')).status, 404);
   assert.equal((await fetch(url + '/plugin/component.wasm')).status, 404);
-  assert.match(await (await post('/orders/1041/ship', '1041')).text(), /Ожидает оплаты/);
+  const denied = await post('/orders/1041/ship', '1041');
+  assert.equal(denied.status, 422);
+  assert.equal(denied.headers.get('x-orders-outcome'), 'rejected');
+  assert.match(await (await post('/orders/search', '1041')).text(), /Ожидает оплаты/);
   const page = await open(t, url);
   const input = page.getByRole('textbox', { name: 'Поиск заказов' });
   const sync = page.getByRole('button', { name: 'Синхронизировать' });
@@ -48,6 +80,7 @@ test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
     if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
   });
   await rows.nth(5).waitFor();
+  await checkScriptTransfer(page, 'client.mjs');
   requests.length = 0;
   if (process.env.ORDERS_SCREENSHOT) await page.screenshot({ path: process.env.ORDERS_SCREENSHOT });
   await input.fill('Анна');
@@ -79,7 +112,7 @@ test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
   assert.equal(requests.length, 2);
   await sync.click();
   await rows.getByText('Отправлен').waitFor();
-  assert.deepEqual(requests, ['/orders/search', '/orders/1042/ship', '/orders/search']);
+  assert.deepEqual(requests, ['/orders/search', '/orders/1042/ship', '/orders/1042/receipt', '/orders/search']);
   assert.match(await rows.innerText(), /Анна Волкова/);
   assert.equal(await input.inputValue(), 'Илья');
 
@@ -87,7 +120,7 @@ test('orders on Go and in Chromium', { timeout: 30000 }, async t => {
   await input.fill('1039');
   await input.press('Enter');
   await page.getByText(/Нет связи/).waitFor();
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   assert.equal(await input.inputValue(), '1039');
   await page.getByLabel('Без сети').uncheck();
   await sync.click();
@@ -192,17 +225,38 @@ test('a failed read can be retried and an in-flight write preserves the editor',
   assert.equal(await page.getByRole('button', { name: 'Найти' }).isEnabled(), true);
 });
 
-test('the public release omits the private server, receipt keys and server runtime', async () => {
-  const root = new URL('./dist/public/', import.meta.url);
+test('only allowlisted client modules enter the release build', async () => {
+  const root = new URL('./dist/modules/', import.meta.url);
   const files = await readdir(root, { recursive: true });
   assert.ok(files.includes('Orders/LivePage.js'));
+  assert.ok(files.includes('widgets.mjs'));
+  assert.ok(files.includes('Orders/TableView.js'));
+  assert.ok(!files.includes('web/trace.mjs'));
+  assert.ok(!files.includes('Orders/Scenario.js'));
+  assert.ok(!files.some(path => path.startsWith('Ui/Test/')));
+  await checkPublicSources(root, files);
+});
+
+test('the public release omits the private server, receipt keys and server runtime', async () => {
+  const root = new URL('./dist/public/', import.meta.url);
+  const assets = ['index.html', 'live.html', 'style.css', 'client.mjs', 'live.mjs'];
+  const expected = [...assets, 'br', 'gzip', ...assets.flatMap(file => ['br/' + file, 'gzip/' + file])];
+  assert.deepEqual((await readdir(root, { recursive: true })).sort(), expected.sort());
+  for (const name of ['index.html', 'live.html']) {
+    assert.doesNotMatch(await readFile(new URL(name, root), 'utf8'), /importmap/);
+  }
+  await checkPublicSources(root, assets);
+});
+
+async function checkPublicSources(root, files) {
   for (const path of files) {
-    assert.doesNotMatch(path, /^(Orders\/(LiveServer|Work|Server|Repository|Feed|Generated)|Ui\/(Live|Life)\.js)|\.(map|iface|wasm)$/);
+    assert.doesNotMatch(path, /^(Orders\/(Authority|Receipts|LiveServer|Work|Server|Window|Repository|Feed|Generated)|Ui\/(Live|Life)\.js)|\.(map|iface|wasm|ir\.json)$/);
     if (!/\.(js|mjs|html)$/.test(path)) continue;
     const source = await readFile(new URL(path, root), 'utf8');
     assert.equal(source.includes('orders-private-operation:'), false, path);
+    assert.doesNotMatch(source, /__orders|orders-inspector|x-flick-peer|explain_render|simulate_latency/i, path);
   }
-});
+}
 
 test('the compiled live page preserves local edits across server push and resume', { timeout: 30000 }, async t => {
   const { exerciseLive } = await import('./live-check.mjs');
@@ -212,4 +266,154 @@ test('the compiled live page preserves local edits across server push and resume
     assert.equal((await fetch(url + '/' + path)).status, 404);
   }
   await exerciseLive(t, url);
+});
+
+test('two tabs racing a shipment leave one durable transition after the host restarts', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'flick-orders-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const options = { ledger: join(dir, 'orders.json') };
+  const url = await server(t, options);
+  const page = await open(t, url);
+  const popup = page.waitForEvent('popup');
+  await page.evaluate(() => { window.open(location.href); });
+  const tab = await popup;
+  await Promise.all([page, tab].map(p => p.locator('tbody tr').nth(5).waitFor()));
+  const headers = { 'X-Orders-Demo': '1', 'X-Orders-Version': '1', 'X-Orders-Operation': 'same-key' };
+  const send = current => current.evaluate(async headers => {
+    const reply = await fetch('/orders/1042/ship', { method: 'POST', headers, body: 'Анна' });
+    return [reply.status, reply.headers.get('x-orders-outcome'), reply.headers.get('x-orders-revision')];
+  }, headers);
+  const commits = await Promise.all([send(page), send(tab)]);
+  assert.deepEqual(commits, [[200, 'committed', '1'], [200, 'committed', '1']]);
+  await options.stop();
+  const saved = await readFile(options.ledger, 'utf8');
+  assert.equal(JSON.parse(saved).entries.filter(e => e.committed).length, 1);
+  const next = await server(t, { ledger: options.ledger });
+  const post = (path, extra = {}) => fetch(next + path, {
+    method: 'POST', headers: { ...headers, Origin: next, ...extra }, body: 'Илья',
+  });
+  const receipt = '/orders/1042/receipt';
+  assert.equal((await post(receipt, { Origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await post(receipt, { 'X-Orders-Operation': 'lost-key' })).status, 404);
+  assert.equal((await post('/orders/1039/ship')).status, 409);
+  assert.equal((await post('/orders/1042/ship', { 'X-Orders-Version': '2' })).status, 409);
+  const proof = await post(receipt);
+  assert.equal(proof.status, 204);
+  assert.equal(proof.headers.get('x-orders-outcome'), 'committed');
+  assert.equal(proof.headers.get('x-orders-revision'), '1');
+  assert.equal(await readFile(options.ledger, 'utf8'), saved);
+});
+
+test('reload keeps the original operation and draft until a receipt is available', { timeout: 30000 }, async t => {
+  const url = await server(t);
+  const statuses = [404, 410, 403];
+  const page = await open(t, url, {
+    expectedHttpErrors: statuses.map(status => [status, url + '/orders/1042/receipt']),
+  });
+  const input = page.getByRole('textbox');
+  const sync = page.getByRole('button', { name: 'Синхронизировать' });
+  await page.locator('tbody tr').nth(5).waitFor();
+  await input.fill('Анна');
+  await input.press('Enter');
+  await page.locator('tbody tr:only-child').waitFor();
+  const keys = [];
+  page.on('request', request => {
+    const key = request.headers()['x-orders-operation'];
+    if (key) keys.push([request.url().split('/').at(-1), key]);
+  });
+  await page.locator('#lose').check();
+  await page.getByRole('button', { name: 'Отправить заказ 1042' }).click();
+  await page.getByText(/Статус отправки неизвестен/).waitFor();
+  await input.fill('Илья');
+  await page.route('**/orders/1042/receipt', route => route.fulfill({ status: 204 }), { times: 1 });
+  await page.reload();
+  await page.getByText(/Статус отправки неизвестен/).waitFor();
+  assert.equal(await input.inputValue(), 'Илья');
+  assert.equal(await page.getByRole('button', { name: 'Найти' }).isDisabled(), true);
+  // Neither absence, expiry nor revocation is an authoritative refusal.
+  for (const status of statuses) {
+    await page.route('**/orders/1042/receipt', route => route.fulfill({ status }), { times: 1 });
+    const response = page.waitForResponse(r => r.url().endsWith('/receipt') && r.status() === status);
+    await sync.click();
+    await response;
+    await page.getByText(/Статус отправки неизвестен.*№1042.*оператор/).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Найти' }).isDisabled(), true);
+    assert.equal(await input.inputValue(), 'Илья');
+  }
+  await sync.click();
+  await page.getByText('Отправлен', { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), 'Илья');
+  assert.match(await page.locator('tbody').innerText(), /Анна Волкова/);
+  assert.deepEqual(keys.map(([action]) => action), ['ship', ...Array(5).fill('receipt')]);
+  assert.ok(keys[0][1]);
+  assert.equal(new Set(keys.map(([, key]) => key)).size, 1);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('orders.pending.v1')), null);
+});
+
+test('a committed write without HTML reloads only the projection and refuses a lagging replica', { timeout: 30000 }, async t => {
+  const page = await open(t, await server(t));
+  await page.locator('tbody tr').nth(5).waitFor();
+  const requests = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
+  });
+  await page.route('**/orders/1042/ship', async route => {
+    const response = await route.fetch();
+    assert.equal(response.headers()['x-orders-outcome'], 'committed');
+    await route.fulfill({ status: 204, headers: { 'x-orders-outcome': 'committed', 'x-orders-revision': '1' } });
+  });
+  await page.route('**/orders/search', route => route.fulfill({
+    status: 200, contentType: 'text/html', body: '<table><tbody></tbody></table>',
+    headers: { 'x-orders-outcome': 'page', 'x-orders-revision': '0' },
+  }), { times: 1 });
+  const ship = page.getByRole('button', { name: 'Отправить заказ 1042' });
+  await ship.click();
+  await page.getByText(/старую версию/).waitFor();
+  assert.equal(await page.locator('tbody tr').count(), 6);
+  assert.equal(await ship.isDisabled(), true);
+  await page.locator('#retry').click();
+  await page.locator('tbody tr').filter({ hasText: '1042' }).getByText('Отправлен').waitFor();
+  assert.deepEqual(requests, ['/orders/1042/ship', '/orders/search', '/orders/search']);
+});
+
+test('live receipt recovery across both failure boundaries', { timeout: 30000 }, async t => {
+  const { exerciseRecovery } = await import('./live-check.mjs');
+  await exerciseRecovery(t, await server(t));
+});
+
+test('reload between a commit and its projection retains the revision floor', { timeout: 30000 }, async t => {
+  const page = await open(t, await server(t));
+  const input = page.getByRole('textbox');
+  await page.locator('tbody tr').nth(5).waitFor();
+  await input.fill('Анна');
+  await input.press('Enter');
+  await page.locator('tbody tr:only-child').waitFor();
+  const actions = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') actions.push([new URL(request.url()).pathname, request.postData()]);
+  });
+  await page.route('**/orders/1042/ship', async route => {
+    const response = await route.fetch();
+    assert.equal(response.headers()['x-orders-outcome'], 'committed');
+    await route.fulfill({ status: 204, headers: { 'x-orders-outcome': 'committed', 'x-orders-revision': '1' } });
+  });
+  await page.route('**/orders/search', route => route.fulfill({
+    status: 200, contentType: 'text/html',
+    body: '<table><tbody><tr><td><button data-ship="1042">Повтор</button></td></tr></tbody></table>',
+    headers: { 'x-orders-outcome': 'page', 'x-orders-revision': '0' },
+  }), { times: 2 });
+  await page.getByRole('button', { name: 'Отправить заказ 1042' }).click();
+  await page.getByText(/старую версию/).waitFor();
+  await input.fill('Илья');
+  await page.reload();
+  await page.getByText(/старую версию/).waitFor();
+  assert.equal(await page.locator('button[data-ship]').count(), 0);
+  assert.equal(await input.inputValue(), 'Илья');
+  await page.locator('#retry').click();
+  await page.getByText('Отправлен', { exact: true }).waitFor();
+  assert.deepEqual(actions, [
+    ['/orders/1042/ship', 'Анна'], ['/orders/search', 'Анна'],
+    ['/orders/search', 'Анна'], ['/orders/search', 'Анна'],
+  ]);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('orders.pending.v1')), null);
 });

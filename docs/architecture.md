@@ -23,6 +23,13 @@ The in-memory host declares `Alloc` when mounting a root and `State` when readin
 6. **Message log and replay determinism:** one message log per root records `(seq, path, source, msg, commands)` without copying Models. Folding `update` over the log from the initial snapshot recomputes the exact Model and command starts without executing effects.
 7. **Native targets (messages in, snapshots out):** SwiftUI and Compose consume checked UI facts; the native Flick core owns Models and commands and publishes versioned snapshots across the ABI/JNI boundary.
 
+[Local actions](../packages/ui-web/local.md) resolve symbolic targets
+only in the current committed root and instance. Work crossing an async
+boundary holds a single-use ticket. Only a trusted local button can request
+an invoice destination. [Preserved widgets](../packages/ui-web/widgets.md)
+own descendants inside host-owned outlets. Their typed events keep the
+owner scope and their resize observers stop on hide or disposal.
+
 ## Concrete hosts
 
 | Issue | Boundary | Verification |
@@ -30,10 +37,26 @@ The in-memory host declares `Alloc` when mounting a root and `State` when readin
 | [#17](https://github.com/bondiano/flick-ui/issues/17) (formerly flick-lang#476) | DOM, server markup, state and adoption in `packages/ui-web/` | [DOM and HTML](https://github.com/bondiano/flick-ui/issues/20), [recovery](https://github.com/bondiano/flick-ui/issues/21), [streaming](https://github.com/bondiano/flick-ui/issues/22), [compiled holes](https://github.com/bondiano/flick-ui/issues/23) |
 | [#18](https://github.com/bondiano/flick-ui/issues/18) | Go server rendering with the shared Flick writer | Two-root HTML, browser consumption and HTTP/1.1 disconnect checks in `just test-web` |
 | [#19](https://github.com/bondiano/flick-ui/issues/19) | [Terminal renderer](../packages/ui-terminal/README.md) | ANSI cell diffs, PTY input, resize and release in `just test-terminal` |
+| [#41](https://github.com/bondiano/flick-ui/issues/41) | [Orders recovery](../packages/ui-web/examples/orders/README.md#хранение-и-восстановление) by operation, principal and order version | Lost replies, stale projections, concurrent tabs, restart and revocation in `just orders-test` and `just orders-void-test` |
+| [#43](https://github.com/bondiano/flick-ui/issues/43) | [Portable layout](../packages/ui-web/layout.md) for rows and stacks, opt-in on web | Go first paint, browser adoption and Wgpu geometry at two scales |
+| [#47](https://github.com/bondiano/flick-ui/issues/47) | [Host tracing](../packages/ui-web/trace.md) for scheduling, application outcomes and delivery | `just orders-trace` follows a real interaction. `just trace-bench` compares sampling policies |
+| [#49](https://github.com/bondiano/flick-ui/issues/49) | [Orders v1](../packages/ui-web/examples/orders/WIRE.ru.md) sends public rows and actions with explicit keyed order | `just orders-wire` covers compatibility, malformed edits, identity and duplicate actions across reconnect |
+| [#50](https://github.com/bondiano/flick-ui/issues/50) | [Application-owned duplex](../packages/ui-web/examples/orders/TRANSPORT.ru.md) with bounded publication and revision acknowledgements | Slow readers, takeover, restart, committed writes and input preservation on Go and Chromium |
+| [#51](https://github.com/bondiano/flick-ui/issues/51) | [Shared order feed](../packages/ui-web/examples/orders/SHARING.ru.md) with scoped reads, private filters and per-generation receipts | `just orders-sharing` checks separate browsers, revocation with a queued patch and per-peer high-water marks |
+| [#52](https://github.com/bondiano/flick-ui/issues/52) | [Deterministic peers](../packages/ui-web/examples/orders/SCENARIO.ru.md) and a shared failure schedule | `just orders-scenario` runs offline. Chromium verifies both outcomes with Go and Void |
+| [#53](https://github.com/bondiano/flick-ui/issues/53) | [Orders inspector and MCP](../tools/devtools/ORDERS.md) share bounded observations and isolated cursors | `just test-web` exercises real flick dev, pairing, loss and keyed movement. `just bundle-size` inspects release imports |
+| [#54](https://github.com/bondiano/flick-ui/issues/54) | [Local Orders regression export](../tools/devtools/ORDERS.md) joins the observed interaction to the offline runner | `just orders-replay` verifies the three fixtures and runs the portable scenarios on VM, JS and Go |
+| [#55](https://github.com/bondiano/flick-ui/issues/55) | [Orders on Chromium and Go](../bench/web/orders.md) and [runtime profiles](../bench/web/retention.md) | `just orders-bench-smoke` checks outcomes, admission and cleanup in CI. Full runs report variance separately |
+| [#56](https://github.com/bondiano/flick-ui/issues/56) | [Retention and replay](../packages/ui-core/retention.md) with full recording by default and bounded live diagnostics | `just orders-history` measures append cost, heap, allocation and cancellation. The port, transport and receipt ledger have separate lifetimes |
+| [#58](https://github.com/bondiano/flick-ui/issues/58) | [Screen lifecycle](../packages/ui-core/lifetimes.md), component tickets and server leases | Virtual-clock replay, overlapping visibility and network events, receipt recovery and repeated disposal |
+| [#59](https://github.com/bondiano/flick-ui/issues/59) | [Typed widgets](../packages/ui-web/widgets.md) with checked host mappings and resources scoped to committed owners | Source diagnostics, Scene, SSR, replay, hydration, suspended and stale resources, failed acquisition and reload |
+| [#65](https://github.com/bondiano/flick-ui/issues/65) | [Managed command execution](../packages/ui-web/js/managed.mjs) and the [Void application supervisor](../packages/ui-web/examples/orders/void/README.md) | Delayed and synchronous results, interruption, cleanup, replay and bounded shutdown |
 
 The browser host receives a portable view from Flick. `Ui.Web` projects elements and event handlers. `Ui.Html` writes escaped HTML and supplies the attribute checks used by both hosts. Server HTTP routing, identity and API handlers stay with Void. Each request owns its snapshot. A server must project only public data into it.
 
-For [live pages](../packages/ui-web/examples/orders/src/Orders/LivePage.fl), `Ui.Page` describes a keyed server slot and its client views. [Ui.Live](../packages/ui-core/README.md#server-lifetimes) owns private instances across requests. A server port identifies an epoch, path and generation. Each public frame pairs the HTML and props of one committed revision. The application authenticates actions, provides the clock and schedules expiry. The [Void example](../packages/ui-web/examples/orders/void/README.md) mounts the WebSocket along with ordinary API and static routes on one listener.
+For [live pages](../packages/ui-web/examples/orders/src/Orders/LivePage.fl), `Ui.Page` describes a keyed server slot and its client views. [Ui.Live](../packages/ui-core/README.md#server-lifetimes) owns private instances across requests. A server port identifies an epoch, path and generation. Each public frame carries rows, capabilities and props for one committed revision. Both HTTP and the live browser use the local `Orders.TableView` for markup. The application authenticates actions, provides the clock and schedules expiry. The [Void example](../packages/ui-web/examples/orders/void/README.md) mounts the WebSocket along with ordinary API and static routes on one listener.
+
+[Ui.Lifecycle](../packages/ui-core/src/Ui/Lifecycle.fl) reduces committed screen signals. An in-memory root guards each sample with an active subscription ticket. The Orders browser reuses this reducer to suspend its socket and restore a retained table. The application supplies the authorized catalog and versioned changes. Each table reads under its own row, field and action policy. Revocation removes its retained state and pending deliveries.
 
 The [server component](../tools/components/README.md#load-on-mount-and-refresh-on-events) declares a pure `subscriptions model` function. `Life.mounted` supplies the first load once per lifetime. The application owns the [orders feed](../packages/ui-web/examples/orders/src/Orders/Feed.fl) and calls `Live.notify` after a change. Each listening instance maps the signal to a private message using its current model. A detached instance can refresh during the grace period and resume with the latest page.
 
@@ -121,6 +144,8 @@ The [native profile](../targets/README.md) shares one typed UI projection and a 
 
 The [core package](../packages/ui-core/README.md) runs on the VM (Engine native, `--native off`, Reference), JS (`rt`) and Go.
 
+- [#42](https://github.com/bondiano/flick-ui/issues/42) · [Small applications](../packages/ui-core/small-apps.md) use `Ui.sandbox` for model-only updates and `Ui.Node.map` for stateless composition.
+- [#44](https://github.com/bondiano/flick-ui/issues/44) · [Typed child slots](../packages/ui-core/slots.md) adapt unrelated programs to `Ui.Tree`. A factory declares `Ui.Context.Read env` for the immutable projection it needs at construction. Only typed outputs enter the parent update.
 - `Ui.Core` (`Next`, `Policy`, `InstancePath`, `InstanceScope`, `Program`)
 - [`Ui.Component`](../packages/ui-core/src/Ui/Component.fl) (keyed child programs, per-instance Models, explicit outputs and replay)
 - `Ui.Node` (portable `ElementKind`, `EventKind`, `EventSnapshot`, `DefaultAction`, `EventBinding`, `Node`, pure constructors)
@@ -187,6 +212,14 @@ plans driver calls. The in-memory host commits the tree before running them
 and drains reentrant callbacks in order. A driver owns its external handles
 and implements interruption and join. [Ui.Store](../packages/ui-core/src/Ui/Store.fl)
 provides scoped services, including the [query cache](../packages/ui-core/src/Ui/Query.fl).
+
+The [asynchronous supervisor](../packages/ui-web/js/workers.mjs) starts work
+after commit. The owning host serializes completions by run ID. Interruption
+fences stale results immediately, while replacement and provider release wait
+for cleanup. A timed-out worker keeps its resources until it acknowledges
+cancellation. The [Orders example](../packages/ui-web/examples/orders/src/Orders/Client.fl)
+tracks the business operation separately. Losing a worker can require a receipt
+lookup even after the host has retired its run.
 
 The [testing package](../packages/ui-test/README.md) uses the same mounted
 host. Managed sessions record actual starts and completion IDs so that replay

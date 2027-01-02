@@ -1,16 +1,19 @@
 /// Compose the generated filters and named requests with the HTTP table.
 module Orders.Client exposing (
   Model,
+  Phase(..),
   Msg(..),
   Cmd(..),
   program,
   app,
   event_name,
-  request,
-  completion,
+  busy,
+  locked,
+  uncertain,
+  outstanding,
 )
 
-import Orders.Contract exposing (Request)
+import Orders.Contract exposing (Outcome(..), Page, Shipment)
 import Orders.Filters as Filters
 import Orders.Requests as Requests
 import Ui.Component exposing (Action(..))
@@ -18,103 +21,180 @@ import Ui.Core as Core
 import Ui.Node as N
 import Ui.Web as Web
 
+/// A confirmed write waiting for usable HTML cannot become uncertain again.
+/// Keep the applied query pinned until the projection catches up.
+type Phase =
+  | Idle
+  | Reading String
+  | Writing Shipment
+  | Unknown Shipment
+  | Checking Shipment
+  | Refreshing Shipment
+  | Stale Shipment
+  deriving Eq, Show, Schema
+
 type alias Model = {
   filters : Filters.Model
   applied : String
-  pending : Option Request
-  uncertain : Bool
+  phase : Phase
   count : Int
+  revision : Int
 } deriving Schema
 
-type Msg = Filter Filters.Msg | Sync | Ship String | Received Requests.Msg | Offline | Failed
+type Msg =
+  | Filter Filters.Msg
+  | Sync
+  | Resume Bool
+  | Ship String String
+  | Restore Shipment Int Bool
+  | Received Requests.Msg
+  | Offline
+  | Failed
   deriving Eq, Show
 
-type Cmd = Http Requests.Cmd | Focus String
+type Cmd = Http Requests.Cmd | Focus String | Scroll String
   deriving Eq, Show
 
-/// Stable tags link the demo inspector to the authored source without logging payloads.
 event_name : Msg -> String
 let event_name = fun
   | Filter Filters.Search -> "Search"
   | Filter Filters.Reset -> "Reset"
   | Filter (Filters.DraftChanged _) -> "DraftChanged"
   | Sync -> "Sync"
-  | Ship _ -> "Ship"
+  | Resume _ -> "Resumed"
+  | Ship _ _ -> "Ship"
+  | Restore _ _ _ -> "Restore"
   | Received (Requests.Loaded _) -> "Loaded"
   | Received (Requests.Shipped _) -> "Shipped"
+  | Received (Requests.Checked _) -> "Checked"
   | Offline -> "Offline"
   | Failed -> "Failed"
 
-request : Requests.Cmd -> Request
-let request = fun
-  | Requests.LoadOrders filter -> { query = filter.query; order = None }
-  | Requests.ShipOrder shipment -> { query = shipment.query; order = Some shipment.id }
+busy : Model -> Bool
+let busy model =
+  match model.phase with
+  | Writing _ | Checking _ | Reading _ | Refreshing _ -> true
+  | Unknown _ | Idle | Stale _ -> false
 
-completion : Requests.Cmd -> Int -> Msg
-let completion cmd count =
-  match cmd with
-  | Requests.LoadOrders _ -> Received (Requests.complete_load_orders { count })
-  | Requests.ShipOrder _ -> Received (Requests.complete_ship_order { count })
+locked : Model -> Bool
+let locked model =
+  match model.phase with
+  | Writing _ | Checking _ | Unknown _ | Refreshing _ | Stale _ -> true
+  | Idle | Reading _ -> false
 
-/// Reads may supersede reads. A pending or uncertain write locks submission, never typing.
+uncertain : Model -> Bool
+let uncertain model =
+  match model.phase with
+  | Checking _ | Unknown _ -> true
+  | Writing _ | Idle | Reading _ | Refreshing _ | Stale _ -> false
+
+outstanding : Model -> Option Shipment
+let outstanding model =
+  match model.phase with
+  | Writing op | Checking op | Unknown op | Refreshing op | Stale op -> Some op
+  | Idle | Reading _ -> None
+
 props : Model -> Filters.Props
-let props model = {
-  disabled = model.uncertain || Option.is_some (Option.bind .order model.pending)
-}
+let props model = { disabled = locked model }
 
 route : Action Filters.Cmd Filters.Output -> Cmd
 let route = fun
   | Emit (Filters.Apply query) -> Http (Requests.load_orders { query })
-  | Run (Filters.Focus target) -> Focus target
-
-requested : Cmd -> Option Request
-let requested = fun
-  | Http cmd -> Some (request cmd)
-  | Focus _ -> None
+  | Run (Filters.Focus target) -> Focus (Filters.local_name target)
+  | Run (Filters.Scroll target) -> Scroll (Filters.local_name target)
 
 filters : Model -> Filters.Msg -> Core.Next Model Cmd
 let filters model msg =
   let next = Filters.update (props model) model.filters msg
   let commands = List.map route (Core.next_cmds next)
-  let pending =
-    match List.head (List.filter_map requested commands) with
-    | None -> model.pending
-    | Some input -> Some input
-  Core.with_cmds { ...model; filters = Core.next_model next; pending } commands
+  let phase =
+    match commands with
+    | [Http (Requests.LoadOrders filter), ..._] -> Reading filter.query
+    | _ -> model.phase
+  Core.with_cmds { ...model; filters = Core.next_model next; phase } commands
 
-start : Model -> Requests.Cmd -> Core.Next Model Cmd
-let start model cmd = Core.with_cmd { ...model; pending = Some (request cmd) } (Http cmd)
+load : Model -> Phase -> String -> Core.Next Model Cmd
+let load m phase query = Core.with_cmd { ...m; phase } (Http (Requests.load_orders { query }))
 
-received : Model -> Request -> Requests.Msg -> Core.Next Model Cmd
-let received model input response =
-  match (input.order, response) with
-  | (None, Requests.Loaded page) | (Some _, Requests.Shipped page) ->
-    Core.stay {
-      ...model
-      applied = input.query
-      pending = None
-      uncertain = false
-      count = page.count
-    }
-  | _ -> Core.stay model
+project : Model -> String -> Page -> Core.Next Model Cmd
+let project m applied page =
+  if page.revision < m.revision then
+    let phase = Option.with_default Idle (Option.map Stale (outstanding m))
+    Core.stay { ...m; phase }
+  else
+    Core.stay { ...m; applied; phase = Idle; count = page.count; revision = page.revision }
+
+resolve : Model -> Shipment -> Outcome -> Core.Next Model Cmd
+let resolve m active = fun
+  | Accepted op page when op == active -> project m op.query page
+  | Committed op revision when op == active ->
+    load { ...m; revision = Int.max m.revision revision } (Refreshing op) op.query
+  | Rejected op when op == active -> Core.stay { ...m; phase = Idle }
+  | Uncertain op when op == active -> Core.stay { ...m; phase = Unknown op }
+  | _ -> Core.stay m
+
+/// The host fences superseded reads by run ID before dispatching a result.
+received : Model -> Requests.Msg -> Core.Next Model Cmd
+let received m response =
+  match (m.phase, response) with
+  | (Reading query, Requests.Loaded page) -> project m query page
+  | (Refreshing _, Requests.Loaded page) -> project m m.applied page
+  | (Writing op, Requests.Shipped result) | (Checking op, Requests.Checked result) ->
+    resolve m op result
+  | _ -> Core.stay m
+
+sync : Model -> Core.Next Model Cmd
+let sync m =
+  match m.phase with
+  | Unknown op -> Core.with_cmd { ...m; phase = Checking op } (Http (Requests.receipt op))
+  | Idle -> load m (Reading m.filters.draft) m.filters.draft
+  | Stale op -> load m (Refreshing op) op.query
+  | Writing _ | Reading _ | Checking _ | Refreshing _ -> Core.stay m
+
+/// A missing initial projection may need one read. A foreground transition
+/// never submits the editor's draft or reissues a write.
+resume : Model -> Bool -> Core.Next Model Cmd
+let resume model missing =
+  match model.phase with
+  | Unknown _ | Stale _ -> sync model
+  | Idle when missing -> load model (Reading model.applied) model.applied
+  | Idle | Reading _ | Checking _ | Writing _ | Refreshing _ -> Core.stay model
+
+failed : Model -> Bool -> Core.Next Model Cmd
+let failed m sent =
+  let phase =
+    match m.phase with
+    | Writing op -> if sent then Unknown op else Idle
+    | Checking op -> Unknown op
+    | Reading _ -> Idle
+    | Refreshing op -> Stale op
+    | Idle | Stale _ | Unknown _ -> m.phase
+  Core.stay { ...m; phase }
+
+program_init : Model
+let program_init = { filters = Filters.init; applied = ""; phase = Idle; count = 0; revision = 0 }
+
+restore : Model -> Shipment -> Int -> Bool -> Core.Next Model Cmd
+let restore model op revision confirmed =
+  if model == program_init then
+    let phase = if confirmed then Stale op else Unknown op
+    Core.stay { ...model; applied = op.query; phase; revision }
+  else
+    Core.stay model
 
 update : Model -> Msg -> Core.Next Model Cmd
-let update model msg =
-  match (msg, model.pending, model.uncertain) with
-  | (Filter event, _, _) -> filters model event
-  | (Sync, None, _) ->
-    let query = if model.uncertain then model.applied else model.filters.draft
-    start model (Requests.load_orders { query })
-  | (Ship id, None, false) -> start model (Requests.ship_order { query = model.applied; id })
-  | (Received response, Some input, _) -> received model input response
-  | (Failed, Some input, _) ->
-    Core.stay {
-      ...model
-      pending = None
-      uncertain = model.uncertain || Option.is_some input.order
-    }
-  | (Offline, _, _) -> Core.stay { ...model; pending = None }
-  | _ -> Core.stay model
+let update model = fun
+  | Filter event -> filters model event
+  | Sync -> sync model
+  | Resume missing -> resume model missing
+  | Ship id operation when model.phase == Idle ->
+    let op = { id; query = model.applied; version = 1; operation }
+    Core.with_cmd { ...model; phase = Writing op } (Http (Requests.ship_order op))
+  | Restore op revision confirmed -> restore model op revision confirmed
+  | Ship _ _ -> Core.stay model
+  | Received response -> received model response
+  | Failed -> failed model true
+  | Offline -> failed model false
 
 view : Model -> N.Node Msg
 let view model = N.fragment (N.map_nodes Filter [Filters.view (props model) model.filters])
@@ -122,10 +202,10 @@ let view model = N.fragment (N.map_nodes Filter [Filters.view (props model) mode
 program : Core.Program Model Msg (N.Node Msg) Cmd
 let program = {
   name = "Orders"
-  init = { filters = Filters.init; applied = ""; pending = None; uncertain = false; count = 0 }
+  init = program_init
   update
   view
 }
 
-app : Web.Application Model Msg Cmd
-let app = Web.application Model.schema program
+app : Web.Client Model Msg Cmd
+let app = Web.client program

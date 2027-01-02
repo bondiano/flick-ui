@@ -13,6 +13,7 @@ module Ui.Node exposing (
   fragment,
   element,
   keyed,
+  map,
   map_nodes,
   on_click,
   on_input,
@@ -25,7 +26,9 @@ module Ui.Node exposing (
   stack,
   row,
   button,
+  action,
   input,
+  text_input,
 )
 
 import Ui.Core exposing (InstanceScope)
@@ -109,10 +112,7 @@ let element tag attrs events children = Element { tag; key = None; attrs; events
 keyed : String -> Node msg -> Node msg
 let keyed key = fun
   | Element spec -> Element { ...spec; key = Some key }
-  | Empty -> Empty
-  | Text value -> Text value
-  | Fragment children -> Fragment children
-  | Boundary owner child -> Boundary owner child
+  | node -> node
 
 map_binding : (a -> b) -> EventBinding a -> EventBinding b
 let map_binding f binding = {
@@ -141,6 +141,24 @@ let rec map_nodes f nodes =
         }
     )
     nodes
+
+/// Lift a node into its enclosing message type without evaluating any handler.
+/// A root may retain its caller's captures. Flick 0.5.0 requires closed
+/// nodes inside List, so map the root directly and share the child traversal.
+map : (a -> b) -> Node a -> Node b
+let map f = fun
+  | Empty -> Empty
+  | Text value -> Text value
+  | Fragment children -> Fragment (map_nodes f children)
+  | Boundary owner children -> Boundary owner (map_nodes f children)
+  | Element spec ->
+    Element {
+      tag = spec.tag
+      key = spec.key
+      attrs = spec.attrs
+      events = List.map (map_binding f) spec.events
+      children = map_nodes f spec.children
+    }
 
 always_allow : EventSnapshot -> DefaultAction
 let always_allow _ = AllowDefault
@@ -223,6 +241,15 @@ let row = element Row [] []
 button : List (EventBinding msg) -> List (Node msg) -> Node msg
 let button = element Button []
 
+/// A text button that dispatches one click without submitting a surrounding form.
+action : msg -> String -> Node msg
+let action msg label =
+  element Button [{ name = "type"; value = "button" }] [on_click msg] [text label]
+
 /// Controlled text input element.
 input : String -> List (EventBinding msg) -> Node msg
 let input value events = element Input [{ name = "value"; value }] events []
+
+/// A controlled draft with one local writer.
+text_input : String -> (String -> msg) -> Node msg
+let text_input value edit = input value [on_input edit]

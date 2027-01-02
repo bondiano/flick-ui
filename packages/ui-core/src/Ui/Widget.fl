@@ -1,0 +1,111 @@
+/// A checked widget declaration describes public data and events. It never
+/// holds an adapter, a resource handle or a callback into an attached root.
+module Ui.Widget exposing (
+  Descriptor,
+  Mapping,
+  Request,
+  describe,
+  required,
+  optional,
+  view,
+  fallback,
+)
+
+import Codec
+import Json
+import Ui.Node as N
+
+type alias Contract props event = {
+  name : String
+  version : Int
+  props : Schema props
+  output : Schema event
+  role : String
+}
+
+/// Keep the identity constructor private in the module declaring the widget.
+/// Two widgets with structurally identical props and events stay distinct.
+opaque type Descriptor identity props event = Descriptor identity (Contract props event)
+
+/// The application selects an implementation at build time. Target and
+/// widget identity are type witnesses, never values from a server frame.
+opaque type Mapping target identity props event =
+  | Mapping target (Descriptor identity props event) Bool
+
+type alias Request props event msg = {
+  key : String
+  props : props
+  on_output : Option (event -> msg)
+}
+
+describe : identity -> Contract props event -> Descriptor identity props event
+let describe identity contract = Descriptor identity contract
+
+required : target -> Descriptor identity props event -> Mapping target identity props event
+let required target descriptor = Mapping target descriptor false
+
+optional : target -> Descriptor identity props event -> Mapping target identity props event
+let optional target descriptor = Mapping target descriptor true
+
+/// A host delivers a copied JSON snapshot only to the current binding.
+/// An unknown tag or ill-typed payload produces no message.
+binding : Schema event -> (event -> msg) -> N.EventBinding msg
+let binding schema emit =
+  let codec = Codec.json schema
+  let accept = fun
+    | N.InputEvent value ->
+      Json.parse value
+      |> Result.bind (Codec.decode_result codec)
+      |> Result.to_option
+      |> Option.map emit
+    | N.ClickEvent
+      | N.SubmitEvent
+      | N.KeyEvent _
+      | N.FocusEvent
+      | N.BlurEvent
+      | N.EnterEvent
+      | N.LeaveEvent ->
+      None
+  { event = N.InputChanged; to_msg = accept; prevent_default = fun _ -> N.AllowDefault }
+
+status : String -> String -> List (N.Node msg) -> N.Node msg
+let status key role children =
+  let attrs = [{ name = "role"; value = role }]
+  N.keyed key (N.element N.Stack attrs [] children)
+
+/// An explicitly text-only build has no outlet or output callback.
+fallback : Descriptor identity props event -> String -> String -> N.Node msg
+let fallback (Descriptor _ contract) key label = status key contract.role [N.text label]
+
+outlet :
+  Mapping target identity props event -> Request props event msg -> String -> String -> N.Node msg
+let outlet (Mapping _ (Descriptor _ contract) optional_text) request payload label =
+  let attrs = [
+    { name = "data-flick-preserve"; value = "" },
+    { name = "data-widget"; value = contract.name },
+    { name = "data-widget-version"; value = show contract.version },
+    { name = "data-widget-key"; value = request.key },
+    { name = "data-widget-props"; value = payload },
+    { name = "role"; value = "group" },
+    { name = "aria-label"; value = label },
+  ]
+  let extra = if optional_text then [{ name = "data-widget-fallback"; value = "text" }] else []
+  let events =
+    match request.on_output with
+    | None -> []
+    | Some emit -> [binding contract.output emit]
+  N.keyed request.key (N.element (N.Html "span") (attrs ++ extra) events [])
+
+view :
+  target -> Mapping target identity props event -> Request props event msg -> String -> N.Node msg
+let view _ mapping request label =
+  let (Mapping _ (Descriptor _ contract) optional_text) = mapping
+  match Codec.encode_result (Codec.json contract.props) request.props with
+  | Err _ ->
+    if optional_text then
+      status request.key contract.role [N.text label]
+    else
+      status request.key "alert" [N.text (contract.name ++ " has invalid public props")]
+  | Ok json ->
+    let node = outlet mapping request (Json.stringify json) label
+    status request.key contract.role [N.text label, node]

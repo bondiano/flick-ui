@@ -1,0 +1,52 @@
+module SlotErrors exposing (
+  missing,
+  incomplete,
+  wrong_props,
+  wrong_output,
+  private_model,
+  overwrite,
+)
+
+import Ui.Component exposing (Action)
+import Ui.Context as Context
+import Ui.Core as C
+import Ui.Node as N
+import Ui.Slot as S
+
+type alias OrderContext = { currency : String; editable : Bool }
+type alias Props = { amount : Int }
+type Msg = Edited String
+type Output = Submitted Int
+type Decision = Confirmed Bool
+type Parent = Save Output | Accept Decision
+
+type alias Row = S.Part Parent String Msg Unit
+
+editor : Props ->{Context.Read OrderContext} C.Program String Msg (N.Node Msg) (Action Unit Output)
+let editor props =
+  let env : OrderContext = Context.read ()
+  {
+    name = "Editor"
+    init = show props.amount
+    update = fun draft _ -> C.stay draft
+    view = fun draft -> N.text (env.currency ++ draft)
+  }
+
+missing : Props -> Row
+let missing props = S.child "a" (editor props) Save
+
+incomplete : Props -> Row
+let incomplete props =
+  Context.with_value { currency = "EUR" } (fun () -> S.child "a" (editor props) Save)
+
+wrong_props : Unit ->{Context.Read OrderContext} Row
+let wrong_props () = S.child "a" (editor { amount = "ten" }) Save
+
+wrong_output : Props ->{Context.Read OrderContext} Row
+let wrong_output props = S.child "a" (editor props) Accept
+
+private_model : Row -> String
+let private_model row = row.model
+
+overwrite : Props -> Int -> Unit
+let overwrite props amount = props.amount = amount

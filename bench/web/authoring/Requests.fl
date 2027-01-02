@@ -1,0 +1,57 @@
+module Orders.Requests exposing (
+  Cmd(..),
+  Msg(..),
+  Handlers,
+  policy,
+  perform,
+  load_orders,
+  complete_load_orders,
+  ship_order,
+  complete_ship_order,
+  receipt,
+  complete_receipt,
+)
+
+import Orders.Contract exposing (Filter, Outcome, Page, Shipment)
+import Ui.Core as Core
+
+type Cmd = LoadOrders Filter | ShipOrder Shipment | Receipt Shipment
+  deriving Eq, Show
+
+type Msg = Loaded Page | Shipped Outcome | Checked Outcome
+  deriving Eq, Show
+
+service Handlers =
+  load_orders : Filter -> Page
+  ship_order : Shipment -> Outcome
+  receipt : Shipment -> Outcome
+
+policy : Cmd -> (String, Core.Policy)
+let policy = fun
+  | LoadOrders _ -> ("LoadOrders", Core.Latest)
+  | ShipOrder _ -> ("ShipOrder", Core.Exhaust)
+  | Receipt _ -> ("Receipt", Core.Exhaust)
+
+perform : Cmd ->{Handlers} Msg
+let perform = fun
+  | LoadOrders filter -> Loaded (Handlers.load_orders filter)
+  | ShipOrder shipment -> Shipped (Handlers.ship_order shipment)
+  | Receipt shipment -> Checked (Handlers.receipt shipment)
+
+load_orders : Filter -> Cmd
+let load_orders = LoadOrders
+
+complete_load_orders : Page -> Msg
+let complete_load_orders = Loaded
+
+ship_order : Shipment -> Cmd
+let ship_order = ShipOrder
+
+complete_ship_order : Outcome -> Msg
+let complete_ship_order = Shipped
+
+receipt : Shipment -> Cmd
+let receipt = Receipt
+
+complete_receipt : Outcome -> Msg
+let complete_receipt = Checked

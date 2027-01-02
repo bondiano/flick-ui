@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { diagnostics, fixture, sample } from './fixture.mjs';
+import './layout.mjs';
 
 function expectSite(code, source, tag, declaration, run, policy = '') {
   const lines = source.split(/\r?\n/);
@@ -43,7 +44,10 @@ test('the installed plugin expands both forms and the custom editor in authored 
     assert.equal(code.match(/Ui\.Node\.on_submit Search/g)?.length, 1);
     assert.equal(code.match(/Ui\.Node\.on_click Reset/g)?.length, 1);
     assert.doesNotMatch(code, /on_click Search/);
-    assert.match(code, /Focus "SearchField"/);
+    assert.match(code, /LocalRef = SearchField/);
+    assert.match(code, /Focus LocalRef \| Scroll LocalRef/);
+    assert.match(code, /Focus SearchField/);
+    assert.match(code, /"data-local-ref"; value = \(local_name SearchField\)/);
     assert.match(code, /"Поиск заказов"/);
     expectSite(code, source, 'DraftChanged', 'bind = draft');
     expectSite(code, source, 'Search', name === 'Filters' ? 'on Search' : '| Search ->');
@@ -78,6 +82,49 @@ suite "generated schema companions" {
 }
 `, 'test');
   await flick('test', '--target', 'vm', '--forbid-only', '--warnings-as-errors');
+});
+
+test('focus and scroll use the declaring module’s closed set of local targets', async t => {
+  const { put, flick, expand } = await fixture(t);
+  const source = await sample('Filters');
+  await put('Filters', source);
+  await put('Internal', source.replace('module Orders.Filters', 'module Orders.Internal')
+    .replace('  LocalRef,\n  local_name,\n', ''));
+  await put('Other', source.replace('module Orders.Filters', 'module Orders.Other')
+    .replace('run (Focus SearchField)', 'run (Focus SearchField), run (Scroll Notes)')
+    .replace('button { type = Submit', 'input { ref = Notes }\n        button { type = Submit'));
+  await flick('check', '--warnings-as-errors');
+  const other = await expand('Other');
+  assert.match(other, /LocalRef = SearchField \| Notes/);
+  assert.match(other, /Scroll Notes/);
+  assert.match(other, /Notes -> "Notes"/);
+  const wrong = `module Orders.Invalid exposing (wrong)
+
+import Orders.Filters as Filters
+import Orders.Other as Other
+
+wrong : Other.LocalRef -> Filters.Cmd
+let wrong target = Filters.Scroll target
+`;
+  await put('Invalid', wrong);
+  const hidden = `module Orders.Hidden exposing (wrong)
+
+import Orders.Filters as Filters
+
+wrong : Filters.Cmd
+let wrong = Filters.Focus Filters.SearchField
+`;
+  await put('Hidden', hidden);
+  await assert.rejects(flick('check', '--diagnostics', 'json'), failure => {
+    const errors = failure.stderr.trim().split('\n').map(line => JSON.parse(line));
+    const issue = errors.find(e => e.code === 'FLICK-T003' && e.message.includes('LocalRef'));
+    assert.ok(issue, failure.stderr);
+    assert.equal(wrong.slice(issue.range.start, issue.range.end), 'target');
+    const privateRef = errors.find(e => e.code === 'FLICK-R005' && e.message.includes('SearchField'));
+    assert.ok(privateRef, failure.stderr);
+    assert.equal(hidden.slice(privateRef.range.start, privateRef.range.end), 'Filters.SearchField');
+    return true;
+  });
 });
 
 test('a negated comparison in a payload guard preserves Flick operator precedence', async t => {
@@ -148,6 +195,7 @@ test('named requests remain pure and two service implementations can perform the
   expectSite(original, source, 'ShipOrder', 'command ShipOrder', 'run (ShipOrder', 'Exhaust');
   await put('RequestsTest', `module Orders.RequestsTest
 
+import Orders.Contract as Contract
 import Orders.Requests as R exposing (Handlers)
 import Ref
 import Test exposing (expect, to)
@@ -157,27 +205,30 @@ suite "typed commands" {
   test "only admitted work needs a service" {
     let calls = Ref.make 0
     let cmd = R.load_orders { query = "a" }
-    let ship = R.ship_order { query = "b"; id = "1042" }
+    let op = { query = "b"; id = "1042"; operation = "a"; version = 1 }
+    let ship = R.ship_order op
+    expect (R.policy (R.receipt op)) |> to.equal ("Receipt", Core.Exhaust)
     expect (R.policy cmd) |> to.equal ("LoadOrders", Core.Latest)
     expect (R.policy ship) |> to.equal ("ShipOrder", Core.Exhaust)
     let repo = {
       load_orders = fun _ ->
         Ref.update calls (+ 1)
-        { count = 10 }
-      ship_order = fun _ -> { count = 1 }
+        { count = 10; revision = 0 }
+      ship_order = Contract.Committed _ 1
+      receipt = Contract.Uncertain
     }
-    let alternate = { ...repo; load_orders = fun _ -> { count = 20 } }
+    let alternate = { ...repo; load_orders = fun _ -> { count = 20; revision = 0 } }
     expect (Ref.get calls) |> to.equal 0
-    expect (provide Handlers repo { R.perform cmd }) |> to.equal (R.Loaded { count = 10 })
-    expect (provide Handlers alternate { R.perform cmd }) |> to.equal (R.Loaded { count = 20 })
-    expect (provide Handlers repo { R.perform ship }) |> to.equal (R.Shipped { count = 1 })
+    expect (provide Handlers repo { R.perform cmd }) |> to.equal (R.Loaded { count = 10; revision = 0 })
+    expect (provide Handlers alternate { R.perform cmd }) |> to.equal (R.Loaded { count = 20; revision = 0 })
+    expect (provide Handlers repo { R.perform ship }) |> to.equal (R.Shipped (Contract.Committed op 1))
     expect (Ref.get calls) |> to.equal 1
   }
 }
 `, 'test');
   await flick('test', '--target', 'vm', '--forbid-only', '--warnings-as-errors');
   await put('Requests', source.replace('Latest', 'Queue 0').replace('Exhaust', 'Concurrent  3')
-    .replace('let load_orders', 'type Msg = Loaded Page | Shipped Page\n  let load_orders'));
+    .replace('let load_orders', 'type Msg = Loaded Page | Shipped Outcome | Checked Outcome\n  let load_orders'));
   await flick('check', '--warnings-as-errors');
   const code = await expand('Requests');
   assert.match(code, /Ui\.Core\.Queue 0/);
@@ -196,7 +247,7 @@ test('invalid policies, declarations, run bindings and results point at the offe
     ['(LoadOrders filter)', '(Missing filter)', /Undeclared command/, 'Missing'],
     ['(LoadOrders filter)', '(LoadOrders other)', /Pass filter/, 'other'],
     ['(LoadOrders filter)', '(OrdersRepo.list filter)', /Expected a typed command/, '.'],
-    ['let load_orders', 'type Msg = Loaded Int | Shipped Page\n  let load_orders', /LoadOrders returns Page but Loaded expects Int/, 'Loaded'],
+    ['let load_orders', 'type Msg = Loaded Int | Shipped Outcome | Checked Outcome\n  let load_orders', /LoadOrders returns Page but Loaded expects Int/, 'Loaded'],
     ['let load_orders', 'let perform', /Duplicate helper/, 'perform'],
     ['let ship_order', 'let complete_load_orders', /Duplicate helper/, 'complete_load_orders'],
     ['(ShipOrder shipment) Shipped', '(ShipOrder shipment) LoadOrders', /Result conflicts/, 'LoadOrders'],
@@ -235,6 +286,10 @@ test('message collisions and invalid transitions identify the authored handler',
   const cases = [
     ['on Search', 'on DraftChanged', /Conflicting message constructor/, 'DraftChanged'],
     ['on Search', 'on Focus', /Conflicting message constructor/, 'Focus'],
+    ['on Search', 'on Scroll', /Conflicting message constructor/, 'Scroll'],
+    ['on Search', 'on SearchField', /Conflicting message constructor/, 'SearchField'],
+    ['ref = SearchField', 'ref = Focus', /Ref conflicts with command/, 'Focus'],
+    ['ref = SearchField', 'ref = Apply', /Output conflicts with ref/, 'Apply'],
     ['on Search', 'on Apply', /Conflicting message constructor/, 'Apply'],
     ['on Search', 'on Search draft', /Argument shadows/, 'draft'],
     ['on Search', 'on Search model', /Argument shadows/, 'model'],
@@ -243,6 +298,8 @@ test('message collisions and invalid transitions identify the authored handler',
     ['emit (Apply draft)', 'OrdersRepo.list draft', /Expected set, emit or run/, 'OrdersRepo'],
     ['emit (Apply draft)', 'emit (Missing draft)', /Undeclared output/, 'Missing'],
     ['run (Focus SearchField)', 'run (Focus Other)', /Unknown focus target/, 'Other'],
+    ['run (Focus SearchField)', 'run (Scroll Other)', /Unknown scroll target/, 'Other'],
+    ['run (Focus SearchField)', 'run (Focus Other.SearchField)', /Unknown focus target/, 'Other.SearchField'],
     ['run (Focus SearchField)', 'set { draft = "again" }', /Multiple writes/, 'draft'],
     ['draft = ""', 'draft = ""; draft = "second"', /Duplicate field/, 'draft'],
   ].map(([from, to, message, token]) => [source.replace(from, to), message, token]);
@@ -262,6 +319,7 @@ test('Flick enforces typed payloads and purity in authored component code', asyn
   const update = impure.slice(impure.indexOf('let update'), impure.indexOf('\n\n  view'));
   await diagnostics(t, [
     [compact.replace('emit (Apply draft)', 'emit (Apply 123)'), /String/, '123', 'FLICK-T003'],
+    [explicit.replace('Focus SearchField', 'Focus "SearchField"'), /LocalRef/, '"SearchField"', 'FLICK-T003'],
     [impure, /Alloc/, update, 'FLICK-E001'],
   ]);
 });

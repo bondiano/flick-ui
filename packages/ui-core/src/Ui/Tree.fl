@@ -11,6 +11,8 @@ module Ui.Tree exposing (
   content,
   child,
   root_scope,
+  owners,
+  program,
   mount,
   managed,
   subscriptions,
@@ -20,6 +22,8 @@ module Ui.Tree exposing (
 )
 
 import Effect
+import EqHash
+import HashMap
 import Ui.Core as C exposing (InstanceScope)
 import Ui.Component exposing (Action(..))
 import Ui.Host as H
@@ -67,11 +71,28 @@ type alias Instance props model msg cmd = {
   failed : Option String
 }
 
+// List is a dense array. Accumulate without copying a growing prefix and
+// consume duplicate siblings in their previous order, one lifetime at a time.
+type Chain a = End | Link a (Chain a)
+
+type alias Index a = HashMap.HashMap EqHash.Canonical (Int, String, String) (Chain a)
+
+index_children : List (Instance p m e c) -> Index (Instance p m e c)
+let index_children children =
+  let remember = fun item index ->
+    match (item.parent, List.last item.owner.path) with
+    | (Some parent, Some { component; key = Some key }) ->
+      let id = (parent.generation, component, key)
+      let rest = Option.with_default End (HashMap.get id index)
+      HashMap.insert id (Link item rest) index
+    | _ -> index
+  List.fold_right remember HashMap.empty children
+
 type alias Build props model msg cmd = {
   define : props -> Spec props model msg cmd
   next : Int
-  old : List (Instance props model msg cmd)
-  live : List (Instance props model msg cmd)
+  old : Index (Instance props model msg cmd)
+  live : Chain (Instance props model msg cmd)
 }
 
 type alias Snapshot props model msg cmd =
@@ -86,13 +107,14 @@ resolve :
   (String, Spec props model msg cmd, msg -> msg) ->
   (Build props model msg cmd, Instance props model msg cmd)
 let resolve build parent (key, spec, emit) =
-  let path = C.child_path parent.path spec.name (Some key)
-  let matches = fun item -> item.parent == Some parent && item.owner.path == path
-  match List.find matches build.old with
-  | Some item ->
-    let old = List.filter (_.owner != item.owner) build.old
+  // Generations are unique within this root, even for equal parent paths.
+  let id = (parent.generation, spec.name, key)
+  match HashMap.get id build.old with
+  | Some (Link item rest) ->
+    let old = HashMap.insert id rest build.old
     ({ ...build; old }, { ...item; spec; emit })
-  | None ->
+  | None | Some End ->
+    let path = C.child_path parent.path spec.name (Some key)
     let owner = { path; generation = build.next }
     let item = { owner; parent = Some parent; model = spec.init; spec; emit; failed = None }
     ({ ...build; next = build.next + 1 }, item)
@@ -112,7 +134,7 @@ build_instance :
   Instance props model msg cmd ->
   (Build props model msg cmd, List (Node (Message msg)))
 let rec build_instance build item =
-  let remember = fun current -> { ...build; live = List.append [current] build.live }
+  let remember = fun current -> { ...build; live = Link current build.live }
   match parts item with
   | Err reason ->
     let failed = { ...item; failed = Some reason }
@@ -140,9 +162,15 @@ rebuild :
 let rebuild define next instances =
   match instances with
   | [] -> (next, [], [])
-  | [root, ...old] ->
-    let (build, node) = build_instance { define; next; old; live = [] } root
-    (build.next, List.reverse build.live, node)
+  | [root, ...children] ->
+    let old = index_children children
+    let (build, node) = build_instance { define; next; old; live = End } root
+    let live =
+      List.unfold build.live (fun
+        | End -> None
+        | Link item rest -> Some (item, rest)
+      )
+    (build.next, List.reverse live, node)
 
 initial : App props model msg cmd -> Snapshot props model msg cmd
 let initial app =
@@ -175,6 +203,15 @@ let rebind app reset snapshot =
 render : Snapshot props model msg cmd -> Node (Message msg)
 let render = fun
   | (_, _, nodes) -> N.fragment nodes
+
+/// Active instances in render order, including the root. Inspectors can
+/// address a generation without reaching into its Model or definition.
+owners : Snapshot props model msg cmd -> List InstanceScope
+let owners = fun
+  | (_, instances, _) ->
+    List.filter_map
+      (fun item -> if Option.is_none item.failed then Some item.owner else None)
+      instances
 
 /// Subscription ownership follows the same generations as event dispatch.
 subscriptions : Snapshot props model msg cmd -> List Fx.Key
@@ -210,6 +247,42 @@ let step item input =
 
 type alias Delivery msg cmd = Log.RecordInput (Message msg) (Work cmd)
 
+// Instances are in preorder. If the next instance is not a child, this
+// lifetime previously had no descendants to retire.
+has_children : Int -> InstanceScope -> List (Instance p m e c) -> Bool
+let has_children index owner instances =
+  match List.get (index + 1) instances with
+  | Some next -> next.parent == Some owner
+  | None -> false
+
+// A local update cannot change the parent's props or its sibling programs.
+// Only replace a direct leaf with a single unambiguous boundary. A change
+// to the shape of the tree or a failure goes through normal reconciliation.
+refresh_leaf : Instance p m e c -> List (Node (Message e)) -> Option (List (Node (Message e)))
+let refresh_leaf item nodes =
+  match parts item with
+  | Ok [{ nodes = content; children = [] }] ->
+    let mapped = N.map_nodes (At item.owner) content
+    let replace = fun count node ->
+      match node with
+      | N.Boundary owner _ when owner == item.owner -> (count + 1, N.Boundary owner mapped)
+      | _ -> (count, node)
+    let (count, changed) = List.map_accum 0 replace nodes
+    if count == 1 then Some changed else None
+  | _ -> None
+
+refresh : (p -> Spec p m e c) -> Snapshot p m e c -> Int -> Instance p m e c -> Snapshot p m e c
+let refresh define (next, instances, nodes) index item =
+  let entries = List.set index item instances
+  let changed =
+    match item.parent with
+    | Some parent when parent.generation == -1 && not (has_children index item.owner instances) ->
+      refresh_leaf item nodes
+    | _ -> None
+  match changed with
+  | Some updated -> (next, entries, updated)
+  | None -> rebuild define next entries
+
 transition :
   (props -> Spec props model msg cmd) ->
   Snapshot props model msg cmd ->
@@ -218,11 +291,10 @@ transition :
 let transition define snapshot input =
   let owner = addressed input
   match snapshot with
-  | (next, instances, _) ->
-    match List.find (_.owner == owner) instances with
-    | Some item when Option.is_none item.failed ->
+  | (_, instances, _) ->
+    match List.find_first_with_index (_.owner == owner) instances with
+    | Some (item, index) when Option.is_none item.failed ->
       let (updated, actions) = step item input
-      let entries = List.map (fun old -> if old.owner == owner then updated else old) instances
       let (work, outputs) =
         List.partition_map
           (fun
@@ -234,7 +306,7 @@ let transition define snapshot input =
         match item.parent with
         | None -> []
         | Some parent -> List.map (fun msg -> At parent (item.emit msg)) outputs
-      (rebuild define next entries, work, sent)
+      (refresh define snapshot index updated, work, sent)
     | _ -> (snapshot, [], [])
 
 live : Snapshot props model msg cmd -> InstanceScope -> Bool
@@ -260,6 +332,19 @@ let rec deliver define source state msg =
     let entry = { path; source; msg; commands }
     let (final, entries) = List.map_accum next (deliver define (Log.FromChild path)) emitted
     (final, List.append [entry] (List.concat entries))
+
+/// A pure root for projection hosts such as Web.client. A single external
+/// event includes the entire chain of mapped outputs in its commit. Use
+/// mount/managed for per-delivery logs, subscriptions and command admission.
+program :
+  App props model msg cmd ->
+  C.Program (Snapshot props model msg cmd) (Message msg) (Node (Message msg)) (Work cmd)
+let program app =
+  let update = fun state msg ->
+    let (next, entries) = deliver app.define Log.FromHandler state msg
+    // An output can remove the sender before the host sees the commit.
+    C.with_cmds next (List.filter (live next _.owner) (List.flat_map .commands entries))
+  { name = (app.define app.root).name; init = initial app; view = render; update }
 
 /// Mount a pure component tree without executing effects.
 mount :

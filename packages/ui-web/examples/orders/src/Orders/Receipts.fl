@@ -1,0 +1,38 @@
+/// Private authority data. An operation is scoped by principal, then bound
+/// to an immutable business payload. The current filter is only a projection.
+module Orders.Receipts exposing (Operation, Entry, Book, Verdict(..), lookup, record, expire)
+
+type alias Operation = { id : String; version : Int; operation : String }
+  deriving Schema
+
+type alias Entry = { owner : String; target : Operation; committed : Bool; expired : Bool }
+  deriving Schema
+
+type alias Book = List Entry
+
+type Verdict = Missing | Confirmed | Denied | Conflict | Expired
+  deriving Eq, Show
+
+lookup : String -> Operation -> Book -> Verdict
+let lookup owner target book =
+  let matches = fun entry -> entry.owner == owner && entry.target.operation == target.operation
+  match List.find matches book with
+  | None -> Missing
+  | Some entry when entry.target != target -> Conflict
+  | Some entry when entry.expired -> Expired
+  | Some entry -> if entry.committed then Confirmed else Denied
+
+record : String -> Operation -> Bool -> Book -> Book
+let record owner target committed book =
+  if lookup owner target book == Missing then
+    [{ owner; target; committed; expired = false }] ++ book
+  else
+    book
+
+/// Forget public evidence without freeing the key for reuse. The demo
+/// retains the domain fact separately from its availability for lookup.
+expire : String -> Operation -> Book -> Book
+let expire owner target =
+  List.map (fun entry ->
+    if entry.owner == owner && entry.target == target then { ...entry; expired = true } else entry
+  )

@@ -1,0 +1,214 @@
+/// Typed children over Ui.Tree. Each child owns its own Model and message
+/// type. The parent describes keyed programs and handles their outputs.
+module Ui.Slot exposing (
+  Choice(..),
+  Part,
+  App,
+  Snapshot,
+  Message,
+  content,
+  child,
+  managed_child,
+  map_command,
+  left,
+  right,
+  app,
+)
+
+import Flick.Defect as Defect
+import HashSet
+import Ui.Core as C
+import Ui.Component as Component exposing (Action(..))
+import Ui.Node as N
+import Ui.Tree as T
+
+/// Only the adapter needs to split this sum. Logged messages contain
+/// ordinary typed data, never callbacks or child state.
+type Choice a b = Left a | Right b
+  deriving Eq, Show
+
+type alias Child model event cmd msg = {
+  name : String
+  init : model
+  update : model -> event -> C.Next model (Action cmd msg)
+  view : model -> List (N.Node event)
+  subscriptions : model -> List String
+  fallback : String -> List (N.Node event)
+}
+
+type Item msg spec = Content (List (N.Node msg)) | Keyed String spec
+
+type alias Part msg model event cmd = Item msg (Child model event cmd msg)
+
+type Definition spec = Parent | Instance spec
+
+type alias App parent msg model event cmd =
+  T.App (Definition (Child model event cmd msg)) (Choice parent model) (Choice msg event) cmd
+
+type alias Snapshot parent msg model event cmd =
+  T.Snapshot (Definition (Child model event cmd msg)) (Choice parent model) (Choice msg event) cmd
+
+type alias Message msg event = T.Message (Choice msg event)
+
+content : List (N.Node msg) -> Part msg model event cmd
+let content = Content
+
+/// Supply the current props by constructing the program at the placement
+/// site. Only a new generation uses init. Updates use the latest output map.
+managed_child :
+  String ->
+  C.Program model event (N.Node event) (Action cmd output) ->
+  (output -> msg) ->
+  { subscriptions : model -> List String; fallback : String -> N.Node event } ->
+  Part msg model event cmd
+let managed_child key program route lifecycle =
+  let client = Component.connect program route
+  Keyed key {
+    name = program.name
+    init = program.init
+    update = client.update
+    view = fun model -> [program.view model]
+    subscriptions = lifecycle.subscriptions
+    fallback = fun reason -> [lifecycle.fallback reason]
+  }
+
+child :
+  String ->
+  C.Program model event (N.Node event) (Action cmd output) ->
+  (output -> msg) ->
+  Part msg model event cmd
+let child key program route =
+  managed_child key program route { subscriptions = fun _ -> []; fallback = N.text }
+
+/// Lift a child's own command vocabulary into the host driver. The command
+/// keeps its originating owner and never turns into a parent delivery.
+map_command : (work -> cmd) -> Part msg model event work -> Part msg model event cmd
+let map_command wrap = fun
+  | Content nodes -> Content nodes
+  | Keyed key spec ->
+    let action = fun
+      | Run work -> Run (wrap work)
+      | Emit msg -> Emit msg
+    let update = fun model event ->
+      let next = spec.update model event
+      C.with_cmds (C.next_model next) (List.map action (C.next_cmds next))
+    Keyed key { ...spec; update }
+
+type alias Branch a b = { pack : a -> b; unpack : b -> Option a }
+
+first : Branch a (Choice a b)
+let first = {
+  pack = Left
+  unpack = fun
+    | Left a -> Some a
+    | Right _ -> None
+}
+
+second : Branch b (Choice a b)
+let second = {
+  pack = Right
+  unpack = fun
+    | Left _ -> None
+    | Right b -> Some b
+}
+
+lift :
+  Branch model state -> Branch event input -> Child model event cmd msg -> Child state input cmd msg
+let lift models events spec =
+  let project = fun state ->
+    match models.unpack state with
+    | Some model -> model
+    | None -> Defect.defect ("Incompatible slot for " ++ spec.name)
+  let update = fun state input ->
+    match events.unpack input with
+    | None -> C.stay state
+    | Some event ->
+      let next = spec.update (project state) event
+      C.with_cmds (models.pack (C.next_model next)) (C.next_cmds next)
+  {
+    name = spec.name
+    init = models.pack spec.init
+    update
+    view = fun state -> N.map_nodes events.pack (spec.view (project state))
+    subscriptions = fun state -> spec.subscriptions (project state)
+    fallback = fun reason -> N.map_nodes events.pack (spec.fallback reason)
+  }
+
+place :
+  Branch model state -> Branch event input -> Part msg model event cmd -> Part msg state input cmd
+let place models events = fun
+  | Content nodes -> Content nodes
+  | Keyed key spec -> Keyed key (lift models events spec)
+
+/// Combine independent children by injecting their state and events into
+/// the same branch. Nest left/right for more than two component types.
+left : Part msg a x cmd -> Part msg (Choice a b) (Choice x y) cmd
+let left = place first first
+
+right : Part msg b y cmd -> Part msg (Choice a b) (Choice x y) cmd
+let right = place second second
+
+type alias Spec parent msg model event cmd =
+  T.Spec (Definition (Child model event cmd msg)) (Choice parent model) (Choice msg event) cmd
+
+resolve :
+  Spec parent msg model event cmd ->
+  Definition (Child model event cmd msg) ->
+  Spec parent msg model event cmd
+let resolve root = fun
+  | Parent -> root
+  | Instance child_spec ->
+    let spec = lift second second child_spec
+    let route = fun
+      | Run work -> Run work
+      | Emit msg -> Emit (Left msg)
+    let update = fun state input ->
+      let next = spec.update state input
+      C.with_cmds (C.next_model next) (List.map route (C.next_cmds next))
+    {
+      name = spec.name
+      init = spec.init
+      update
+      view = fun state -> [T.content (spec.view state)]
+      subscriptions = spec.subscriptions
+      fallback = fun reason -> N.fragment (spec.fallback reason)
+    }
+
+parts :
+  List (Part msg model event cmd) ->
+  List (T.Part (Definition (Child model event cmd msg)) (Choice msg event))
+let parts items =
+  let visit = fun seen item ->
+    match item with
+    | Content nodes -> (seen, T.content (N.map_nodes Left nodes))
+    | Keyed key spec ->
+      let id = (spec.name, key)
+      if HashSet.member id seen then
+        Defect.defect ("Duplicate slot " ++ spec.name ++ "[" ++ key ++ "]")
+      else
+        (HashSet.insert id seen, T.child key (Instance spec) identity)
+  let (_, placed) = List.map_accum HashSet.empty visit items
+  placed
+
+/// Reuse Tree's existing reconciliation, command ownership, failure isolation
+/// and replay. No child model is passed to the parent update or view.
+app : C.Program parent msg (List (Part msg model event cmd)) cmd -> App parent msg model event cmd
+let app page =
+  let update = fun state input ->
+    match (state, input) with
+    | (Left model, Left msg) ->
+      let next = page.update model msg
+      C.with_cmds (Left (C.next_model next)) (List.map Run (C.next_cmds next))
+    | _ -> C.stay state
+  let view = fun
+    | Left model -> parts (page.view model)
+    | Right _ -> Defect.defect "Invalid slot root"
+  let root = {
+    name = page.name
+    init = Left page.init
+    update
+    view
+    subscriptions = fun _ -> []
+    fallback = N.text
+  }
+  { root = Parent; define = resolve root }

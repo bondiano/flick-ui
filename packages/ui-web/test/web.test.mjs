@@ -8,6 +8,10 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { runBrowser } from './driver.mjs';
+import { checkLocal, checkGesture } from './local.mjs';
+import { checkLayout } from './layout.mjs';
+import { checkEditors } from './editors.mjs';
+import { checkWidgets } from './widgets.mjs';
 import * as Root from '../dist/Ui/Web/Root.js';
 import { app } from '../dist/Ui/WebExample.js';
 import { renderRoot, responseStream, streamRoot } from '../js/server.mjs';
@@ -37,6 +41,18 @@ test('cancelling after state does not evaluate the view or affect another reques
 
 const root = new URL('../', import.meta.url);
 
+test('keyed editors keep drafts and selection across adoption and moves in Chromium',
+  t => checkEditors(t, root));
+
+test('local refs bind only a committed owner, key and target generation in Chromium',
+  t => checkLocal(t, root));
+
+test('local gestures cannot switch action during the same trusted click in Chromium',
+  t => checkGesture(t, root));
+
+test('typed widget resources follow committed keys, instances, visibility and disposal in Chromium',
+  t => checkWidgets(t, root));
+
 test('a function in the server model fails at derive and application use', async () => {
   const file = 'fixtures/InvalidModel.fl';
   const source = await readFile(new URL(file, root), 'utf8');
@@ -58,10 +74,12 @@ test('Chromium runs the compiled Flick application against real server markup', 
   const { stdout: pageHtml } = await promisify(execFile)('flick', [
     'run', '--target', 'go', '--warnings-as-errors', '--offline', '--quiet',
   ], { cwd: new URL('fixtures/go/', root), timeout: 120000 });
-  const goMarkup = pageHtml.trimEnd();
+  const [first, second, ...layouts] = pageHtml.trimEnd().split('\n');
+  const goMarkup = [first, second].join('\n');
   const expected = renderRoot(Root, app, 'A', model(5)) + '\n' + renderRoot(Root, app, 'B', model(9));
   assert.equal(goMarkup, expected);
   await runBrowser(t, root, goMarkup);
+  await checkLayout(t, root, layouts);
 });
 
 test('two requests load independent snapshots and close their own scopes', async () => {

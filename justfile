@@ -34,6 +34,7 @@ setup:
     flick install --locked --project packages/ui-web/fixtures/go
     flick install --locked --project packages/ui-web/fixtures/go-stream
     flick install --locked --project packages/ui-web/fixtures/auto-view
+    flick install --locked --project bench/web
     flick install --locked --project tools/components
     flick install --locked --project packages/ui-syntax
     flick install --locked --project {{orders_dir}}
@@ -60,6 +61,7 @@ install-offline:
     flick install --locked --offline --project packages/ui-web/fixtures/go
     flick install --locked --offline --project packages/ui-web/fixtures/go-stream
     flick install --locked --offline --project packages/ui-web/fixtures/auto-view
+    flick install --locked --offline --project bench/web
     flick install --locked --offline --project tools/components
     flick install --locked --offline --project packages/ui-syntax
     flick install --locked --offline --project {{orders_dir}}
@@ -78,7 +80,7 @@ fix:
     flick fmt --project tools/components
     flick fmt --project packages/ui-syntax
     flick fmt --project {{orders_dir}}
-    flick fmt {{orders_dir}}/http/src {{orders_dir}}/host/src
+    flick fmt {{orders_dir}}/http/src {{orders_dir}}/http/test {{orders_dir}}/host/src
     flick fmt --project targets/demo
     flick fmt targets/demo/checks/test
     flick fmt targets/generator/src
@@ -107,10 +109,14 @@ build:
     flick build --target vm --warnings-as-errors
     flick build --target js --warnings-as-errors
 
-# Infer browser dependencies from ordinary Flick views before bundling.
+# Infer browser dependencies, then bundle and precompress release applications.
 build-web project profile="release":
     flick build --project "{{project}}" --target js --profile "{{profile}}" --emit-ir=json --offline --warnings-as-errors
     node packages/ui-web/compiler/compile.mjs "{{project}}/dist"
+    if [[ "{{profile}}" == release && "{{project}}" -ef "{{orders_dir}}" ]]; then \
+      node packages/ui-web/compiler/widgets.mjs "{{project}}/dist" "{{project}}/widgets.mjs" && \
+      node "{{project}}/stage.mjs"; \
+    else node packages/ui-web/compiler/bundle.mjs "{{project}}" "{{profile}}"; fi
 
 # Run tests on all three Flick VM execution tiers.
 test-vm:
@@ -138,9 +144,9 @@ clean:
     flick clean
 
 # Verify SSR and hydration against a compiled Flick view in Chromium.
-test-web: build test-go
+test-web: build test-go orders-build
     flick build --project tools/devtools --target js --warnings-as-errors
-    node --test packages/ui-web/test/driver.test.mjs tools/components/*.test.mjs
+    node --test packages/ui-web/test/driver.test.mjs packages/ui-web/test/trace.test.mjs packages/ui-web/test/history.test.mjs packages/ui-web/test/lean-dom.test.mjs packages/ui-web/test/schema-client.test.mjs tools/components/*.test.mjs
     node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
@@ -208,8 +214,8 @@ preview *args:
 preview-perf:
     node tools/devtools/measure.mjs
 
-# Start the development counter, inspector, MCP endpoint and kit page.
-dev *args:
+# Start the inspector, MCP endpoint, isolated Orders pages and kit gallery.
+dev *args: orders-build
     flick build -p ui-kit --target js --warnings-as-errors
     flick dev --project tools/devtools -- {{args}}
 
@@ -232,9 +238,7 @@ orders-expand:
     flick expand --project {{orders_dir}} {{orders_dir}}/src/Orders/Filters.fl {{orders_dir}}/src/Orders/Requests.fl {{orders_dir}}/src/Orders/LivePage.fl {{orders_dir}}/src/Orders/Table.fl {{orders_dir}}/src/Orders/LiveServer.fl
 
 # Two independent builds. Only the client files go into the static directory.
-orders-build:
-    flick build --project {{orders_dir}} --profile release --target js --warnings-as-errors
-    node {{orders_dir}}/stage.mjs
+orders-build: (build-web orders_dir)
     flick build --project {{orders_dir}}/host --target go --warnings-as-errors
 
 # Local Go demo. An existing HTTP application can mount Orders.Routes directly.
@@ -254,16 +258,56 @@ orders-void-test: orders-void-build
 # Check the authored modules with the compiler plugin, without building any hosts.
 orders-check:
     flick fmt --check --project {{orders_dir}}
-    flick fmt --check {{orders_dir}}/http/src {{orders_dir}}/host/src
+    flick fmt --check {{orders_dir}}/http/src {{orders_dir}}/http/test {{orders_dir}}/host/src
     flick check --project {{orders_dir}} --warnings-as-errors
     flick check --project {{orders_dir}}/http --warnings-as-errors
     flick check --project {{orders_dir}}/host --warnings-as-errors
+
+# Offline scenario loop. Both suites run on virtual time.
+orders-scenario:
+    flick test --offline -p ui-test --target vm --native off --filter 'scheduled peers' --forbid-only --warnings-as-errors
+    cd {{orders_dir}} && flick test --offline --target vm --native off --filter 'Orders scenario' --forbid-only --warnings-as-errors test/Orders/Scenario*Test.fl
+
+# Validate each recording before generating the isolated portable witnesses.
+orders-replay file="": orders-build
+    node {{orders_dir}}/replay-targets.mjs {{if file == "" { "tools/devtools/fixtures/*.json" } else { quote(file) } }}
+
+# No wall-clock gate. Smoke checks invariants on the real server and browser.
+orders-bench-smoke: orders-build
+    node bench/web/orders.mjs --smoke
+    node --expose-gc bench/web/history.mjs --smoke
+
+orders-bench: orders-build
+    RESULTS=.flick/orders.json node bench/web/orders.mjs
+    RESULTS=.flick/orders-tails.json node bench/web/orders.mjs --tails
+
+orders-history: orders-build
+    node --expose-gc bench/web/history.mjs
+    node bench/web/history-authoring.mjs
+    node bench/web/go-profile.mjs
+
+# Verify v1 fixtures, keyed commits and peer admission against the Go host.
+orders-wire: orders-build
+    node --test --test-name-pattern='wire v1:' {{orders_dir}}/orders.test.mjs
+
+# Print the local browser and Go observations for one interaction.
+orders-trace: orders-build
+    node --test --test-name-pattern='trace:' {{orders_dir}}/orders.test.mjs
+
+# Compare the same dispatch workload with tracing off, on and sampled.
+trace-bench: build
+    node bench/web/trace.mjs
+
+# Verify shared orders, revocation and foreground recovery across isolated browsers.
+orders-sharing: orders-build
+    node --test --test-name-pattern='sharing:|screen:' {{orders_dir}}/orders.test.mjs
 
 # Exercise the pure components, the HTTP adapter and the browser together.
 orders-test: orders-check orders-build
     flick test --project {{orders_dir}} --target vm --forbid-only --warnings-as-errors
     flick test --project {{orders_dir}} --target js --forbid-only --warnings-as-errors
     flick test --project {{orders_dir}} --target go --forbid-only --warnings-as-errors
+    flick test --project {{orders_dir}}/http --target go --forbid-only --warnings-as-errors
     node --test {{orders_dir}}/orders.test.mjs
 
 # Verify mount diagnostics and the counter's optimized metadata.
@@ -281,15 +325,16 @@ model: lean
 # Include the headless browser checks in the JS end-to-end entry point.
 e2e-js: test-js test-web test-terminal
 
-# Report raw and compressed module sizes without pulling in a bundler.
-bundle-size: build
+# Report module sizes and complete release payloads including the JS runtime.
+bundle-size: build orders-build
+    just build-web bench/web
     flick build -p ui-kit --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-kit"
     flick build -p ui-web --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-web"
     node scripts/bundle-size.mjs
     node tools/components/size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web test-terminal test-desktop-wasm orders-test native-demo
+ci: check build test contracts test-web test-terminal test-desktop-wasm orders-test orders-bench-smoke native-demo
 
 # Independent portable expectations, also executed by the mobile hosts.
 native-demo:

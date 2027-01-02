@@ -2,6 +2,8 @@
 /// Exposes the core MVU primitives, host-neutral node vocabulary, per-root
 /// message log and in-memory test host.
 module Ui exposing (
+  sandbox,
+  decorate,
   module Ui.Core,
   module Ui.Node,
   module Ui.Log,
@@ -14,3 +16,38 @@ import Ui.Node
 import Ui.Log
 import Ui.Host
 import Ui.Component
+
+/// Start with a model-only update. The result mounts and replays as an
+/// ordinary Program and never requests a command.
+sandbox :
+  { name : String; init : model; update : model -> msg -> model; view : model -> view } ->
+  Ui.Core.Program model msg view Unit
+let sandbox spec = {
+  name = spec.name
+  init = spec.init
+  update = fun model msg -> Ui.Core.stay (spec.update model msg)
+  view = spec.view
+}
+
+extend : (a -> key) -> List a -> List a -> List a
+let extend identify existing extra =
+  let add = fun items item ->
+    if List.any (fun current -> identify current == identify item) items then
+      items
+    else
+      List.append items [item]
+  List.fold_left add existing extra
+
+/// Add attributes and bindings to one element. The first attribute of each
+/// name and binding of each event wins, including a control's original value
+/// and input handler. Like keyed, this leaves non-element nodes untouched.
+decorate :
+  List Ui.Node.Attr -> List (Ui.Node.EventBinding msg) -> Ui.Node.Node msg -> Ui.Node.Node msg
+let decorate attrs events = fun
+  | Ui.Node.Element spec ->
+    Ui.Node.Element {
+      ...spec
+      attrs = extend .name spec.attrs attrs
+      events = extend .event spec.events events
+    }
+  | node -> node

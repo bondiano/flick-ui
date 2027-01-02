@@ -1,0 +1,77 @@
+/// A concrete registration. Only this module owns the constructor of the
+/// identity token, so a different widget cannot satisfy this mapping.
+module Ui.OrdersProgress exposing (
+  OrdersProgress,
+  Counts,
+  Output(..),
+  Web(..),
+  web,
+  optional,
+  view,
+  fallback,
+  encode_output,
+)
+
+import Codec
+import Json
+import Ui.Node as N
+import Ui.Widget as Widget
+
+type OrdersProgress = OrdersProgress
+type Web = Web
+
+type alias Counts = { shipped : Int; total : Int }
+  deriving Schema
+
+type Output = Inspect | Dismiss
+  deriving Eq, Show, Schema
+
+label : Counts -> Option String
+let label counts =
+  if counts.shipped < 0 || counts.shipped > counts.total then
+    None
+  else
+    Some ("Отправлено: " ++ show counts.shipped ++ " из " ++ show counts.total)
+
+invalid : String -> N.Node msg
+let invalid key =
+  let attrs = [{ name = "role"; value = "alert" }]
+  N.keyed key (N.element N.Stack attrs [] [N.text "Некорректное количество заказов"])
+
+descriptor : Widget.Descriptor OrdersProgress Counts Output
+let descriptor =
+  Widget.describe OrdersProgress {
+    name = "OrdersProgress"
+    version = 1
+    props = Counts.schema
+    output = Output.schema
+    role = "status"
+  }
+
+web : Widget.Mapping Web OrdersProgress Counts Output
+let web = Widget.required Web descriptor
+
+optional : Widget.Mapping Web OrdersProgress Counts Output
+let optional = Widget.optional Web descriptor
+
+view :
+  target ->
+  Widget.Mapping target OrdersProgress Counts Output ->
+  Widget.Request Counts Output msg ->
+  N.Node msg
+let view target mapping request =
+  match label request.props with
+  | None -> invalid request.key
+  | Some text -> Widget.view target mapping request text
+
+fallback : String -> Counts -> N.Node msg
+let fallback key counts =
+  match label counts with
+  | None -> invalid key
+  | Some text -> Widget.fallback descriptor key text
+
+encode_output : Output -> String
+let encode_output value =
+  Codec.encode_result (Codec.json Output.schema) value
+  |> Result.map Json.stringify
+  |> Result.with_default ""

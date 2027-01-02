@@ -11,7 +11,7 @@ export const sample = (name, dir = 'src') => readFile(join(example, dir, 'Orders
 
 // Each test exercises the published Wasm artifact through the stock compiler.
 // Seed only the pinned std and backends. Flick itself discovers the path plugin.
-export async function fixture(t) {
+export async function fixture(t, { web = false } = {}) {
   const cwd = await mkdtemp(join(root, '.flick/ui-plugin-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const flick = (...args) => promisify(execFile)('flick', ['--offline', ...args], {
@@ -35,6 +35,7 @@ test-dir = "test"
 std = "0.5.0"
 ui-core = { path = "../../packages/ui-core" }
 ui-syntax = { path = "../../packages/ui-syntax" }
+${web ? 'ui-web = { path = "../../packages/ui-web" }' : ''}
 [lint]
 short-functions = "require"
 `);

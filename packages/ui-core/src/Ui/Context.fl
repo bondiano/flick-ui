@@ -1,0 +1,17 @@
+/// A typed, immutable projection supplied while a subtree is described.
+/// Read it when constructing a program. Its update and view then close over
+/// this projection and stay pure, including during replay.
+module Ui.Context exposing (Read, read, with_value)
+
+service Read env =
+  current : Unit -> env
+
+/// A missing context is a type error at the enclosing call site.
+read : Unit ->{Read env} env
+let read () = Read.current ()
+
+/// A nested scope can override the enclosing value for its descendants.
+with_value : env -> (Unit ->{Read env | r; e} a) ->{r; e} a
+let with_value value body =
+  let reader = { current = fun () -> value }
+  provide Read reader { body () }

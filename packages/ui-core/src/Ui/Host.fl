@@ -23,6 +23,7 @@ module Ui.Host exposing (
   resolve,
   reject,
   emit_source,
+  signal,
   enqueue,
   flush,
   try_mount,
@@ -46,6 +47,7 @@ module Ui.Host exposing (
 import Effect
 import Ui.Command as Cmd
 import Ui.Effects as Fx
+import Ui.Lifecycle as Lifecycle
 import EqHash
 import HashMap
 import HashSet
@@ -868,15 +870,38 @@ let resolve root id msg = finish_run root id None msg
 reject : MountedRoot model msg cmd -> Int -> String -> msg ->{State} Bool
 let reject root id reason msg = finish_run root id (Some reason) msg
 
-/// A removed subscription cannot publish through a newly reused key.
-emit_source : MountedRoot model msg cmd -> Int -> msg ->{State} Bool
-let emit_source root id msg =
+emit : MountedRoot model msg cmd -> Int -> (Fx.Source -> model -> Option msg) ->{State} Bool
+let emit root id route =
   flush root
   publish root (fun st ->
     match List.find (_.id == id) st.activity.sources with
     | None -> (false, st)
     | Some _ when not (List.any (== id) st.listening) -> (false, st)
-    | Some source -> deliver_owned source.key.owner (FromSubscription source.key.name) msg st
+    | Some source ->
+      match route source st.model with
+      | None -> (false, st)
+      | Some msg -> deliver_owned source.key.owner (FromSubscription source.key.name) msg st
+  )
+
+/// A removed subscription cannot publish through a newly reused key.
+emit_source : MountedRoot model msg cmd -> Int -> msg ->{State} Bool
+let emit_source root id msg = emit root id (fun _ _ -> Some msg)
+
+/// Validate the complete screen ticket against the committed scope after
+/// flushing queued changes. Only accepted raw signals enter the replay log.
+signal :
+  MountedRoot model msg cmd ->
+  Fx.Source ->
+  Lifecycle.Target model msg ->
+  Lifecycle.Signal ->{State}
+  Bool
+let signal root ticket target input =
+  emit root ticket.id (fun source model ->
+    if source != ticket || source.key != Fx.lifecycle source.key.owner then
+      None
+    else
+      let state = target.read model
+      if (Lifecycle.step state input).state == state then None else Some (target.wrap input)
   )
 
 /// Queue a message without rendering. Close drops all outstanding deliveries.

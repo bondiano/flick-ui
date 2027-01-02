@@ -1,0 +1,151 @@
+/// One lease at a time owns this window. A queued frame cannot start
+/// until the browser has committed and acknowledged the preceding frame.
+module Orders.Window exposing (
+  Window,
+  Action(..),
+  empty,
+  projection,
+  push,
+  publish,
+  take,
+  ack,
+  size,
+  bytes,
+  current,
+  committed,
+)
+
+import Bytes
+import Orders.LiveServer exposing (Frame)
+import Orders.Server as Orders
+import Orders.Wire as Wire
+
+type alias Packet = { frame : Wire.Frame; raw : String; bytes : Int }
+type alias Buffer = {
+  committed : Option Wire.Frame
+  current : Option Packet
+  waiting : Option Packet
+  sent : Bool
+}
+
+opaque type Window = Open Buffer | Closed String
+type Action = Wait | Write String | Disconnect String
+  deriving Eq, Show
+
+empty : Window
+let empty = Open { committed = None; current = None; waiting = None; sent = false }
+
+bytes : String -> Int
+let bytes raw = Bytes.length (Bytes.encode_utf8 raw)
+
+size : Window -> (Int, Int)
+let size = fun
+  | Closed _ -> (0, 0)
+  | Open buffer ->
+    let packets = List.get_somes [buffer.current, buffer.waiting]
+    (List.length packets, List.sum (List.map .bytes packets))
+
+current : Window -> Option Wire.Frame
+let current = fun
+  | Closed _ -> None
+  | Open buffer -> Option.map .frame buffer.current
+
+/// This is the dispatch authority. A sent but unacknowledged packet
+/// must not publish future actions to the peer.
+committed : Window -> Option Wire.Frame
+let committed = fun
+  | Closed _ -> None
+  | Open buffer -> buffer.committed
+
+public_row : Bool -> Orders.Order -> Wire.Row
+let public_row can_ship order =
+  let row = Orders.public_row order
+  if can_ship then row else { ...row; binding = "" }
+
+projection : String -> Frame -> Wire.Frame
+let projection trace frame = {
+  root = Option.with_default "" (Option.map .component (List.head frame.port.path))
+  version = 1
+  widget = 1
+  epoch = frame.port.epoch
+  generation = frame.port.generation
+  revision = frame.revision
+  props = frame.props
+  present = frame.present
+  rows = List.map (public_row frame.can_ship) frame.rows
+  trace
+}
+
+/// Diff only within a page. An in-progress read has no replacement rows.
+/// Every accepted state must also fit a single authoritative resume.
+packet : Option Wire.Frame -> Wire.Frame -> Packet
+let packet previous frame =
+  let raw = Wire.encode frame
+  let full = { frame; raw; bytes = bytes raw }
+  match previous with
+  | Some old when full.bytes <= 16384
+    && old.present
+    && frame.present
+    && old.props.page == frame.props.page ->
+    let patch = Wire.patch (Wire.diff old frame)
+    let count = bytes patch
+    if count < full.bytes then {
+      frame
+      raw = patch
+      bytes = count
+    } else
+      full
+  | _ -> full
+
+buffered : Wire.Frame -> Buffer -> Window
+let buffered frame buffer =
+  let latest =
+    Option.or_else
+      buffer.committed
+      (Option.map .frame (Option.or_else buffer.current buffer.waiting))
+  if frame.revision <= Option.with_default (-1) (Option.map .revision latest) then
+    Open buffer
+  else if Option.is_some buffer.waiting then
+    Closed "slow"
+  else
+    let next = packet latest frame
+    if next.bytes > 16384 then
+      Closed "oversize"
+    else if Option.is_none buffer.current then
+      Open { ...buffer; current = Some next }
+    else
+      Open { ...buffer; waiting = Some next }
+
+publish : Wire.Frame -> Window -> Window
+let publish frame window =
+  match window with
+  | Closed _ -> window
+  | Open buffer -> buffered frame buffer
+
+push : Frame -> Window -> Window
+let push frame = publish (projection "" frame)
+
+take : Window -> (Action, Window)
+let take window =
+  match window with
+  | Closed reason -> (Disconnect reason, window)
+  | Open buffer ->
+    match buffer.current with
+    | Some packet when not buffer.sent -> (Write packet.raw, Open { ...buffer; sent = true })
+    | _ -> (Wait, window)
+
+/// An ACK is transport credit only. It cannot deliver a domain message.
+ack : Int -> Window -> Option Window
+let ack revision = fun
+  | Closed _ -> None
+  | Open buffer ->
+    match buffer.current with
+    | Some packet when buffer.sent && packet.frame.revision == revision ->
+      Some
+        (Open {
+          committed = Some packet.frame
+          current = buffer.waiting
+          waiting = None
+          sent = false
+        })
+    | _ -> None

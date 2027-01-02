@@ -1,34 +1,78 @@
-/// Mount these routes alongside an application's existing routes. Its handler
-/// owns authorization and persistence. The demo header is not authentication.
+/// The application handler owns authorization and persistence. The demo
+/// header prevents accidental submission from forms, but proves no identity.
 module Orders.Routes exposing (routes)
 
 import ByteSize
-import Http.Headers
-import Http.Method
+import Http.Headers as Headers
+import Http.Method as Method
 import Http.Router as Router
 import Http.ServerError exposing (HttpServerError)
 import Http.ServerRequest as Request exposing (ServerRequest)
-import Http.ServerResponse as Response
-import Orders.Contract as Contract
+import Http.ServerResponse as Response exposing (ServerResponse)
+import Orders.Authority as Authority exposing (Reply(..))
+import Orders.Receipts exposing (Verdict(..))
 import Orders.Server as Orders
 
+empty : Int -> ServerResponse
+let empty status = Response.empty { ...Response.defaults; status = Some status }
+
+evidence : String -> Int -> ServerResponse -> ServerResponse
+let evidence outcome revision response =
+  response
+  |> Response.set_header "x-orders-outcome" outcome
+  |> Response.set_header "x-orders-revision" (show revision)
+  |> Response.set_header "cache-control" "no-store"
+
+render : Reply -> ServerResponse
+let render = fun
+  | Page model revision ->
+    match Orders.render model with
+    | Ok html -> evidence "page" revision (Response.html html)
+    | Err _ -> empty 500
+  | Sent model revision ->
+    let body =
+      match Orders.render model with
+      | Ok html -> Response.html html
+      | Err _ -> empty 204
+    evidence "committed" revision body
+  | ResultOf Confirmed revision -> evidence "committed" revision (empty 204)
+  | ResultOf Denied revision -> evidence "rejected" revision (empty 422)
+  | ResultOf Conflict _ -> empty 409
+  | ResultOf Expired _ -> empty 410
+  | ResultOf Missing _ -> empty 404
+
+parse : Bool -> ServerRequest -> String ->{Router.RouteContext} Option Authority.Request
+let parse checking request query =
+  let headers = Request.headers request
+  let key = Headers.get "x-orders-operation" headers
+  let version = Option.bind Int.parse (Headers.get "x-orders-version" headers)
+  match (Router.param "id", key, version) with
+  | (None, _, _) -> Some (Authority.Search query)
+  | (Some id, Some operation, Some v) when operation != ""
+    && String.length operation <= 100
+    && v > 0 ->
+    let op = { query; id; operation; version = v }
+    Some (if checking then Authority.Lookup op else Authority.Submit op)
+  | _ -> None
+
 routes :
-  (ServerRequest -> Contract.Request ->{r; e} Result Response.ServerResponse Orders.Model) ->
+  (ServerRequest -> Authority.Request ->{r; e} Result ServerResponse Reply) ->
   List (Router.Route {Async | r} {HttpServerError | e})
 let routes load =
-  let handle = fun request ->
-    if Http.Headers.get "x-orders-demo" (Request.headers request) != Some "1" then
-      Response.empty { ...Response.defaults; status = Some 403 }
+  let handle = fun checking request ->
+    if Headers.get "x-orders-demo" (Request.headers request) != Some "1" then
+      empty 403
     else
       let limit = Option.with_default ByteSize.zero (ByteSize.kibibytes 4)
       let query = Request.with_max_body_size limit (task { Request.text request })
-      match load request { query; order = Router.param "id" } with
-      | Err response -> response
-      | Ok model ->
-        match Orders.render model with
-        | Ok html -> Response.html html
-        | Err _ -> Response.empty { ...Response.defaults; status = Some 500 }
+      match parse checking request query with
+      | None -> empty 400
+      | Some input ->
+        match load request input with
+        | Err response -> response
+        | Ok result -> render result
   [
-    Router.route (Some Http.Method.POST) "/orders/search" handle,
-    Router.route (Some Http.Method.POST) "/orders/:id/ship" handle,
+    Router.route (Some Method.POST) "/orders/search" (handle false),
+    Router.route (Some Method.POST) "/orders/:id/ship" (handle false),
+    Router.route (Some Method.POST) "/orders/:id/receipt" (handle true),
   ]

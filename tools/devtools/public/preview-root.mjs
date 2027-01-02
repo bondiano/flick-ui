@@ -63,11 +63,14 @@ function attach(container, descriptor, generation, reason) {
         container.querySelector('input')?.focus();
         return;
       }
+      if (request.action === 'scroll') {
+        container.querySelector('input')?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
       fixture.start(owner, request, outcome => {
         if (!alive) return;
         const latest = current.module;
         if (outcome === 'lost') root.send(latest.lost);
-        else if (request.action === 'write') root.send(latest.receipt(request.id));
         else root.send(latest.complete(cmd));
       });
     },

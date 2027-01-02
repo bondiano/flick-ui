@@ -4,6 +4,8 @@ module Orders.Filters exposing (
   Msg(..),
   Output(..),
   Cmd(..),
+  LocalRef,
+  local_name,
   init,
   update,
   view,

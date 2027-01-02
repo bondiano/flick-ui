@@ -120,6 +120,46 @@ for (const profile of ['debug', 'release']) {
     const fixture = await build(t, profile);
     const { app, fallback, editors, dynamic, render, Rename, Select, Prefix } = fixture;
     assert.equal(typeof app[metadata], 'function');
+    for (const program of [fixture.controls, fixture.simple]) {
+      assert.equal(typeof program[metadata], 'function', program.name);
+      const draw = compileView(program[metadata], render);
+      const [initial] = draw(program.init);
+      const [input, row] = initial.children;
+      assert.deepEqual(input.events[0].dispatch('draft')[1].value, Select('draft'));
+      assert.deepEqual(row.children[1].attrs, [
+        { name: 'data-ui-key', value: 'b' }, { name: 'type', value: 'button' },
+      ]);
+      const [draft, commands] = program.update(program.init)(Select('draft'));
+      assert.deepEqual(commands, []);
+      const [typed] = draw(draft);
+      assert.equal(typed.children[1], row, 'draft changes skip the keyed actions');
+      assert.deepEqual(typed.children[0].attrs, [
+        { name: 'value', value: 'draft' }, { name: 'aria-label', value: '# Title' },
+      ]);
+      const [changed] = program.update(draft)(Rename(1)('Bea'));
+      const [patched] = draw(changed);
+      assert.equal(patched.children[0], typed.children[0], 'renaming preserves the input');
+      const action = patched.children[1].children[1];
+      assert.equal(action.children[0].text, 'Bea');
+      assert.deepEqual(action.events[0].dispatch('')[1].value, Select('Bea'));
+      assert.deepEqual(snapshot([patched]), snapshot(render(program.view(changed))));
+      const [relabeled] = program.update(changed)(Prefix('New'));
+      const [labeled] = draw(relabeled);
+      assert.equal(labeled.children[1], patched.children[1]);
+      assert.equal(labeled.children[0].attrs[1].value, 'New Title');
+    }
+    const { fixed_layout: fixed, changing_layout: changing } = fixture;
+    assert.equal(typeof fixed[metadata], 'function');
+    const toolbar = compileView(fixed[metadata], render);
+    const [modified] = fixed.update(fixed.init)(Select('Edited'));
+    for (const model of [fixed.init, modified]) {
+      const tree = toolbar(model);
+      assert.deepEqual(snapshot(tree), snapshot(render(fixed.view(model))));
+      assert.equal(tree[0].children[1].attrs.find(a => a.name === 'data-gap').value, '8');
+    }
+    assert.equal(changing[metadata], undefined, 'computed spacing requires a full render');
+    const gap = model => render(changing.view(model))[0].attrs.find(a => a.name === 'data-gap').value;
+    assert.deepEqual([gap(changing.init), gap(modified)], ['4', '6']);
     assert.equal(fallback[metadata], undefined);
     const [empty] = fallback.update(fallback.init)(Select(''));
     assert.deepEqual(snapshot(render(fallback.view(empty))), ['Empty']);

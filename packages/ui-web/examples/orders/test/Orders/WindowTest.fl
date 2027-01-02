@@ -1,0 +1,81 @@
+module Orders.WindowTest
+
+import Orders.LiveServer as Server
+import Orders.Server as Orders
+import Orders.Table as Table
+import Orders.Window as Window exposing (Action(..))
+import Orders.Wire as Wire
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Live as Live
+
+access : Live.Access
+let access = { owner = "viewer"; allowed = true; now = 0 }
+
+path : Core.InstancePath
+let path = Core.child_path (Core.root_path "screen") "OrdersTable" (Some "main")
+
+suite "orders delivery window" {
+  test "transport credit requires a sent frame and a matching lease revision" {
+    let (fresh, store) = Server.attach access path None (Server.empty "epoch" 25)
+    match fresh with
+    | Err _ -> Test.mismatch "expected an initial projection"
+    | Ok frame ->
+      let ready = Window.push frame Window.empty
+      expect (Option.is_none (Window.ack 0 ready)) |> to.equal true
+      let (message, sent) = Window.take ready
+      match message with
+      | Write text ->
+        expect (Window.size sent) |> to.equal (1, Window.bytes text)
+        expect (Option.map .revision (Wire.read text)) |> to.equal (Some 0)
+      | _ -> Test.mismatch "expected a transmitted mount"
+      expect (Window.committed sent) |> to.equal None
+      expect (Option.is_none (Window.ack 1 sent)) |> to.equal true
+      expect (Server.writes store) |> to.equal 0
+      let (result, updated) = Server.send access frame.port (Table.Ship "1042") store
+      match result with
+      | Ok [next] ->
+        let waiting = Window.push next sent
+        let (blocked, _) = Window.take waiting
+        expect blocked |> to.equal Wait
+        let (count, bytes) = Window.size waiting
+        expect (count, bytes <= 32768) |> to.equal (2, true)
+        let flooded = Window.push { ...next; revision = 2 } waiting
+        let (closed, _) = Window.take flooded
+        expect closed |> to.equal (Disconnect "slow")
+        expect (Window.size flooded) |> to.equal (0, 0)
+        let acked = Option.with_default Window.empty (Window.ack 0 waiting)
+        expect (Window.committed acked) |> to.equal (Some (Window.projection "" frame))
+        let (delivered, _) = Window.take acked
+        match delivered with
+        | Write raw ->
+          let patch = Wire.read_patch raw
+          expect (Option.map (List.map .id _.rows) patch) |> to.equal (Some ["1042"])
+          expect (Option.map .base patch) |> to.equal (Some 0)
+          expect (Option.map .revision patch) |> to.equal (Some 1)
+          expect (String.contains "orders-private-operation:" raw) |> to.equal false
+          let html = Orders.render { query = ""; orders = next.rows }
+          expect (Window.bytes raw < Window.bytes (Result.with_default "" html)) |> to.equal true
+          expect (Window.bytes raw < Window.bytes (Wire.encode (Window.projection "" next))) |> to.equal true
+        | _ -> Test.mismatch "expected a single-row patch"
+        expect (Server.writes updated) |> to.equal 1
+      | _ -> Test.mismatch "expected one committed shipment"
+  }
+
+  test "bounds are in UTF-8 bytes and old revisions cannot replace a queued frame" {
+    let (fresh, _) = Server.attach access path None (Server.empty "epoch" 2)
+    match fresh with
+    | Err _ -> Test.mismatch "expected an initial projection"
+    | Ok frame ->
+      let customer = String.join "" (List.repeat 8300 "Я")
+      let large = { ...frame; rows = List.map (fun row -> { ...row; customer }) frame.rows }
+      expect (Window.bytes customer) |> to.equal 16600
+      let (action, _) = Window.take (Window.push large Window.empty)
+      expect action |> to.equal (Disconnect "oversize")
+      let latest = Window.push { ...frame; revision = 3 } Window.empty
+      let (message, _) = Window.take (Window.push frame latest)
+      match message with
+      | Write raw -> expect (Option.map .revision (Wire.read raw)) |> to.equal (Some 3)
+      | _ -> Test.mismatch "missing current projection"
+  }
+}

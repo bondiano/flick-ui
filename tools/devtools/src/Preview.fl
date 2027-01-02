@@ -3,6 +3,9 @@
 module Preview exposing (app, describe, complete, lost, check, receipt)
 
 import Orders.Client as Client
+import Orders.LiveServer as LiveServer
+import Orders.Repository as Repository
+import Orders.Requests as Requests
 import Orders.Server as Server
 import Ui.Core as C
 import Ui.Node as N
@@ -21,16 +24,21 @@ type alias Request = { action : String; id : String; query : String }
 describe : Client.Cmd -> Request
 let describe = fun
   | Client.Focus target -> { action = "focus"; id = target; query = "" }
-  | Client.Http cmd ->
-    let input = Client.request cmd
-    match input.order with
-    | Some id -> { action = "write"; id; query = input.query }
-    | None -> { action = "read"; id = ""; query = input.query }
+  | Client.Scroll target -> { action = "scroll"; id = target; query = "" }
+  | Client.Http (Requests.LoadOrders input) -> { action = "read"; id = ""; query = input.query }
+  | Client.Http (Requests.ShipOrder op) -> { action = "write"; id = op.id; query = op.query }
+  | Client.Http (Requests.Receipt op) -> { action = "receipt"; id = op.id; query = op.query }
 
 complete : Client.Cmd -> Msg
 let complete = fun
-  | Client.Http cmd -> ClientEvent (Client.completion cmd 6)
-  | Client.Focus _ -> ClientEvent Client.Offline
+  | Client.Http (Requests.LoadOrders filter) ->
+    let repo = Repository.read_for LiveServer.full Repository.initial
+    let page = Repository.load repo { query = filter.query; page = 1; size = 6 }
+    let reply =
+      Requests.complete_load_orders { count = page.total; revision = Repository.version repo }
+    ClientEvent (Client.Received reply)
+  | Client.Http (Requests.ShipOrder op) | Client.Http (Requests.Receipt op) -> Receipt op.id
+  | Client.Focus _ | Client.Scroll _ -> ClientEvent Client.Offline
 
 lost : Msg
 let lost = ClientEvent Client.Failed
@@ -49,7 +57,7 @@ let update model = fun
       ...model
       shipped
       story = "populated"
-      client = { ...model.client; uncertain = false; pending = None }
+      client = { ...model.client; phase = Client.Idle }
     }
   | ClientEvent event ->
     let next = Client.program.update model.client event
@@ -57,13 +65,13 @@ let update model = fun
     let story =
       match event with
       | Client.Received _ -> "populated"
-      | Client.Failed -> if client.uncertain then "uncertain" else "rejected"
+      | Client.Failed -> if Client.uncertain client then "uncertain" else "rejected"
       | _ -> model.story
     C.with_cmds { ...model; client; story } (C.next_cmds next)
 
 table_message : Server.Msg -> Msg
 let table_message = fun
-  | Server.Ship id -> ClientEvent (Client.Ship id)
+  | Server.Ship id -> ClientEvent (Client.Ship id ("preview-" ++ id))
   | Server.Search _ -> check
 
 table : Model -> N.Node Msg
@@ -91,7 +99,12 @@ let view model =
 
 app : String -> Web.Application Model Msg Client.Cmd
 let app story =
-  let client = { ...Client.program.init; uncertain = story == "uncertain" }
+  let phase =
+    if story == "uncertain" then
+      Client.Unknown { id = "1042"; operation = "preview-1042"; query = ""; version = 1 }
+    else
+      Client.Idle
+  let client = { ...Client.program.init; phase }
   Web.application Model.schema {
     name = "Orders"
     init = { client; shipped = []; story }

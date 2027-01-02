@@ -1,5 +1,7 @@
+import { OVERLAYS } from './features.mjs';
+
 // Root-local lookups keep commands from moving focus into a neighboring app.
-const anchors = new WeakMap();
+const anchors = OVERLAYS && new WeakMap();
 
 function byId(container, id) {
   return id && container.querySelector('#' + CSS.escape(id));
@@ -22,16 +24,19 @@ function place(popup, { left, top }) {
   if (popup.style.top !== top) popup.style.top = top;
 }
 
+export function focusElement(node) {
+  node.focus();
+  return node.ownerDocument.activeElement === node;
+}
+
 // Interpret operations projected by Ui.Kit.command after the patch commits.
 // The application handles emitted values itself.
 export function hostCommand(container, { op, target, value }) {
   if (op !== 'focus' && op !== 'position') return false;
   const node = byId(container, target);
   if (!node) return false;
-  if (op === 'focus') {
-    node.focus();
-    return node.ownerDocument.activeElement === node;
-  }
+  if (op === 'focus') return focusElement(node);
+  if (!OVERLAYS) return false;
   const anchor = byId(container, value);
   if (!anchor) return false;
   if (!anchors.has(container)) anchors.set(container, new Map());
@@ -74,7 +79,7 @@ function reposition(container) {
 }
 
 const modal = '[aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
-const documents = new WeakMap();
+const documents = OVERLAYS && new WeakMap();
 
 function stops(dialog) {
   return Array.from(dialog.querySelectorAll('button, input, a[href], [tabindex]'))
@@ -90,7 +95,10 @@ function focusDialog(dialog, target) {
 function candidates(container, bindings) {
   if (!bindings) return Array.from(container.querySelectorAll(modal));
   const open = Array.from(bindings.dialogs).filter(node => node.matches(modal));
-  for (const island of bindings.islands) {
+  for (const { node: island, item } of bindings.islands) {
+    // Third-party DOM is private. It must not put another root into the
+    // inert state or cause the host to move focus during a failed update.
+    if (item.widget) continue;
     for (const node of island.querySelectorAll(modal)) open.push(node);
   }
   // Match document order even after a keyed reorder.
@@ -143,12 +151,15 @@ export function trapTab(container, event) {
   focusDialog(current.node, items.at(next) ?? items[0]);
 }
 
-export function attachCommands(container, signal) {
+export function attachCommands(container, signal, trace) {
   const doc = container.ownerDocument;
   const view = doc.defaultView;
   const update = () => reposition(container);
-  view.addEventListener('resize', update, { signal });
-  view.addEventListener('scroll', update, { signal, capture: true });
+  for (const name of ['resize', 'scroll']) {
+    view.addEventListener(name, update, { signal, capture: name === 'scroll' });
+    trace?.resource('observer-open');
+    if (trace) signal.addEventListener('abort', () => trace.resource('observer-close'), { once: true });
+  }
   signal.addEventListener('abort', () => {
     anchors.delete(container);
     syncDialogs(container, true);

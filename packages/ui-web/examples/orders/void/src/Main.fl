@@ -10,7 +10,7 @@ import Http.Router as Router
 import Http.Server as Server
 import Http.ServerError
 import Http.ServerResponse as Response
-import Http.StaticServer as Static
+import Orders.Static as Static
 import Orders.LiveRoutes as LiveRoutes
 import Platform
 import PlatformError
@@ -36,8 +36,7 @@ let main () =
   let live = LiveRoutes.create (Sessions.authorize sessions)
   try
     scope {
-      let files =
-        Static.route (Static.static_options "packages/ui-web/examples/orders/dist/public") ""
+      let files = Static.route ()
       let api = [
         Router.route (Some Method.GET) "/" (fun _ ->
           Response.redirect "/live.html" Response.defaults
@@ -46,7 +45,7 @@ let main () =
           Response.text "void" Response.defaults
         ),
         Router.route (Some Method.POST) "/api/orders/received" live.receive_order,
-        Router.route (Some Method.POST) "/api/logout" (Sessions.logout sessions),
+        Router.route (Some Method.POST) "/api/logout" (Sessions.logout sessions live.revoke),
       ]
       let handler =
         Router.router Router.config (api ++ live.routes ++ [files])

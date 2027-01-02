@@ -1,0 +1,15 @@
+module PrivateField exposing (Owner, clear)
+
+import Ui.Local as Local
+import Ui.Web.Local as Web
+
+type Owner = Owner
+
+profile : Local.Profile Owner
+let profile = Web.profile Owner
+
+field : Local.Target Owner
+let field = Local.target profile "SearchField" ""
+
+clear : Local.Request Owner
+let clear = Local.focus profile field

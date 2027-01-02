@@ -1,0 +1,26 @@
+module Ui.LayoutTest
+
+import Test exposing (expect, to)
+import Ui.Layout as L
+import Ui.Node as N
+
+suite "portable layout attributes" {
+  test "direction comes from the element and hints are bounded logical dimensions" {
+    let hints = [L.gap (-1), L.padding 65536, L.align L.Stretch, L.width L.Fill, L.height 20]
+    let tree : N.Node Unit = L.stack hints [L.row [L.wrap] []]
+    match tree with
+    | N.Element { tag = N.Stack; attrs; children = [N.Element row] } ->
+      expect attrs |> to.equal [
+        { name = "data-gap"; value = "0" },
+        { name = "data-pad"; value = "65535" },
+        { name = "data-cross"; value = "stretch" },
+        { name = "data-width"; value = "0" },
+        { name = "data-height"; value = "20" },
+      ]
+      expect row.tag |> to.equal N.Row
+      expect row.attrs |> to.equal [{ name = "data-wrap"; value = "true" }]
+    | _ -> Test.mismatch "expected stack containing a row"
+    expect (L.width (L.Fixed 0)).value |> to.equal "1"
+    expect (L.align L.Start).value |> to.equal "start"
+  }
+}

@@ -7,6 +7,8 @@
 | Что открыть | Что работает сейчас |
 | --- | --- |
 | [Страница с размещением](src/Orders/LivePage.fl) | `just orders-void` запускает эту страницу [внутри Void](void/README.md) |
+| [Права и жизненный цикл](SHARING.ru.md) | Две таблицы получают разные выборки и действия. Возврат на экран сохраняет черновик и проверяет неизвестную отгрузку |
+| [Инспектор](../../../../tools/devtools/ORDERS.ru.md) | Показывает строку, источник, решение по команде, данные сервера и изменения DOM |
 | [Серверная таблица](src/Orders/LiveServer.fl) | Загружает заказы при монтировании и перечитывает страницу после поступления или отгрузки заказа |
 | [HTTP-демо](README.md) | `just orders` запускает Go и браузерный клиент с заменой HTML таблицы |
 | [Filters](src/Orders/Filters.fl) и [Explicit](test/Orders/Explicit.fl) | `state`, `bind` и одна форма с короткими `on` или явным `let update` |
@@ -116,8 +118,19 @@ import Ui.Syntax exposing (plugin ports)
 type alias Counts = { total : Int; shipped : Int }
   deriving Schema
 
-type alias Props = { locked : Bool; counts : Counts; page : Int; pages : Int }
+type alias Offer = { id : String; revision : Int; lose : Bool }
   deriving Schema
+
+type alias Props = {
+  locked : Bool
+  unknown : Bool
+  settled : String
+  issued : Int
+  notice : String
+  counts : Counts
+  page : Int
+  pages : Int
+} deriving Schema
 
 ports OrdersTable {}
 ```
@@ -128,18 +141,28 @@ ports OrdersTable {}
 `subscriptions` как чистую функцию `Model -> List (Life.Subscription Msg)`.
 
 ```flick
+unknown : Work.Phase -> Bool
+let unknown = fun
+  | Work.Unknown _ -> true
+  | Work.Idle | Work.Loading | Work.ReadFailed | Work.Writing _ | Work.Checking _ -> false
+
 component OrdersTable {
   props { page_size : Int }
   input Search String
+  input SlowSearch String
   input GoTo Int
   input Ship String
+  input ShipAt Offer
+  input Sync Unit
 
   let init props = Work.initial props.page_size
 
   let receive = fun
-    | Search value -> Work.Search value
+    | Search value | SlowSearch value -> Work.Search value
     | GoTo page -> Work.GoTo page
     | Ship id -> Work.Ship id
+    | ShipAt offer -> Work.ShipAt offer.id offer.revision
+    | Sync _ -> Work.Sync
 
   let update = Work.update
   let commands = Work.policy
@@ -155,25 +178,26 @@ component OrdersTable {
 
   let expose model =
     match model.result with
-    | None -> Table.initial
+    | None -> { ...Table.initial; settled = model.settled; issued = model.issued; notice = model.notice }
     | Some page -> {
       locked = model.phase != Work.Idle
+      settled = model.settled
+      issued = model.issued
+      notice = model.notice
+      unknown = unknown model.phase
       counts = { total = page.total; shipped = page.shipped }
       page = model.filter.page
       pages = page.pages
     }
 
   let view model =
-    let html =
-      match model.result with
-      | Some page when model.phase == Work.Idle -> Repository.render page
-      | _ -> Err "No completed page"
-    { revision = model.revision; html }
+    let rows = Option.with_default [] (Option.map Repository.public_rows model.result)
+    { revision = model.revision; rows; present = Option.is_some model.result }
 }
 ```
 
-Из `input` плагин создаёт публичные конструкторы `Input` и поля `search`,
-`go_to`, `ship` записи `Ports`. Параметр `page_size` и ключ размещения `key`
+Из `input` плагин создаёт публичные конструкторы `Input` и поля
+записи `Ports`, включая `search`, `go_to`, `ship_at` и `sync`. Параметр `page_size` и ключ размещения `key`
 образуют `Config`. В приватном модуле плагин собирает `spec` для
 [Ui.Live](../../../ui-core/src/Ui/Live.fl). Чтобы посмотреть его, выполните
 `just orders-expand` в корне проекта.
@@ -187,7 +211,7 @@ component OrdersTable {
 2. Хост берёт фактический запуск из `Command.starts`, читает страницу из
    [Orders.Repository](src/Orders/Repository.fl) и передаёт `Work.Loaded`
    в `Live.resolve` с тем же портом и ID запуска. Первый [кадр](src/Orders/Wire.fl)
-   содержит HTML и `Props` готовой страницы с ревизией 0. Промежуточные
+   содержит [публичные строки и действия](WIRE.ru.md) вместе с `Props` готовой страницы с ревизией 0. Промежуточные
    состояния загрузки и ключи операций остаются на сервере.
 3. `orders.search "Анна"` передаёт `Search "Анна"` через `receive`. Сообщение
    `Work.Search "Анна"` открывает первую страницу с новым фильтром.
@@ -217,8 +241,9 @@ let invalidated = Life.on changes
 
 ### Предложение для серверной разметки
 
-Сейчас `Repository.render` передаёт видимые поля в
-[Orders.Server.render](src/Orders/Server.fl). Ниже показан возможный вариант
+Сейчас [Orders.TableView](src/Orders/TableView.fl) строит одну таблицу
+из публичных строк. В HTTP-демо её отображает [Orders.Server.render](src/Orders/Server.fl),
+в live-демо это делает браузер. Ниже показан возможный вариант
 `view` с отображением промежуточных фаз для асинхронного хранилища.
 Серверный блок `ui` с этой разметкой пока не поддерживается.
 
@@ -331,6 +356,9 @@ let handler =
 получении действия и публикации снимка. Хост запускает `LiveRoutes.maintain live`
 в области жизни сервера. [Описание запуска](void/README.md) поясняет обработку
 ответа `101` на Go. В демонстрации отгрузка и рассылка выполняются в памяти.
+Если сокет уже открыт приложением, используйте `live.attach request duplex`.
+[Протокол и ограничения](TRANSPORT.ru.md) описывают смену соединения,
+подтверждение ревизии и условия отправки одной строки вместо таблицы.
 
 Кнопка «Добавить заказ №1043» обращается к маршруту Void из `api`.
 
@@ -341,14 +369,21 @@ Router.route (Some Method.POST) "/api/orders/received" live.receive_order
 После проверки Origin и сессии хост сам добавляет заказ Елены Зайцевой
 и уведомляет слушателей. Повторный запрос возвращает тот же `204` без
 добавления строки и без рассылки. Браузер получает обновление по WebSocket.
-От клиента по этому каналу принимаются только `Search`, `GoTo` и `Ship`.
+Браузер посылает `Search`, `GoTo`, `ShipAt` и `Sync`. Для `ShipAt` он передаёт
+номер заказа и ревизию видимой строки. Сервер отклоняет устаревшее действие.
+Результат снимает блокировку в пределах того же поколения, когда совпадают
+и номер заказа в `settled`, и ревизия нажатия в `issued`. После потери поколения новая таблица сама
+по себе ничего не подтверждает. Браузер показывает номер для ручной проверки.
+В демо `SlowSearch` задерживает чтение, а флаг `lose` в `ShipAt` имитирует
+потерю ответа склада. Затем `Sync` проверяет квитанцию той же операции.
 
-В примере чтение и изменение каталога происходят внутри одного `Ref.modify`.
-Сокеты получают кадры после выхода из него. Такой способ подходит для
-небольшого демо. При рассылке каждая загрузка отдельно обходит реестр
-в `Live.resolve`. Для большого числа подписчиков стоит обрабатывать результаты
-пакетами. Вызовы внешней БД следует вынести за пределы `Ref.modify`, а события
-получать от сервиса приложения после фиксации транзакции.
+`LiveRoutes.maintain` управляет очередью из 64 сообщений и исполнителями
+в области жизни сервера. Для чтения исполнитель получает снимок каталога.
+Сокеты и данные авторизации остаются в приложении. Перед отгрузкой,
+сверкой и публикацией хост заново проверяет доступ. Изменение демо-каталога
+и запись результата происходят в одном `Ref.modify`, отправка кадра идёт
+после выхода из него. Для внешней БД вынесите ввод-вывод в исполнитель
+и зафиксируйте операцию в транзакции.
 
 **Что обязан сделать прикладной слой**
 
@@ -409,61 +444,85 @@ component InvoiceButton {
 
 Форма `run ... Finished` задаёт конструктор ответного сообщения. В журнал попадают имя команды, аргументы по схеме и результат. Внешний объект или захват окружения остаётся в исполнителе. При компиляции это можно свести к обычным `Cmd` и `perform` из раздела 3. Для прямого открытия системного диалога нужна отдельная поддержка пользовательского жеста. Более простой вариант для web — авторизованная ссылка на загрузку.
 
-Для обновления списка после возвращения на экран предлагается клиентская подписка `subscriptions = [Life.resumed Resume]`. Её выход можно связать с отдельным публичным входом таблицы. Вход `Resume` на сервере проверяет фазу. При `Unknown` он делает `Sync`, при `Writing` или `Checking` ждёт текущего результата, при устаревшей ревизии запрашивает `Refresh`. Нативный callback сам не решает, нужно ли повторять команду.
+При возврате из кэша страниц браузера [клиент](live.mjs) заново подключается с последней применённой ревизией. Если тот же экземпляр вернулся в фазе `Unknown`, клиент отправляет `Sync` после подтверждения кадра. При `Writing` или `Checking` он ждёт текущего результата. Нативный хост может привязать тот же переход к `Life.resumed`.
 
 ### Общая граница для Summary
 
+В [Summary.fl](src/Orders/Summary.fl) приходят два публичных числа.
+[Ui.OrdersProgress](../../src/Ui/OrdersProgress.fl) задаёт версию виджета,
+схему этих чисел, допустимые события `Inspect` и `Dismiss` и подпись индикатора.
+
 ```flick
-type alias Counts = { shipped : Int; total : Int }
+import Ui.OrdersProgress as Progress
 
-component Summary {
-  props { counts : Option Counts }
-
-  view = ui {
-    match props.counts with
-    | None -> empty
-    | Some c ->
-      stack
-        text (show c.shipped ++ " из " ++ show c.total ++ " отправлено")
-        HostWidget OrdersProgress { key = "progress"; counts = c }
+let summary counts =
+  Progress.view Progress.Web Progress.web {
+    key = "progress"
+    props = counts
+    on_output = None
   }
-}
 ```
 
-`HostWidget` здесь обозначает типизированную регистрацию представления. В переносимой части хранятся только данные и описания событий. Выбор платформы сделан при сборке приложения. Если доступен только текст, он всё равно передаёт смысл индикатора. Отсутствие обязательного адаптера стоит диагностировать при сборке.
+[Ui.Widget](../../../ui-core/src/Ui/Widget.fl) связывает тип платформы и
+виджета с типами данных и событий. Компилятор указывает на место вызова,
+если передать неподдерживаемую платформу, добавить приватное поле к данным
+или указать обработчик с неверным типом аргумента. Для интерактивного
+варианта используйте `on_output = Some Received`, где конструктор
+`Received` принимает `Progress.Output`. В этом примере индикатор только
+показывает состояние, поэтому обратный канал отключён.
+
+`Progress.web` требует реализации для браузера. `Progress.optional` разрешает
+оставить видимую подпись при отсутствии адаптера. На платформе без виджета
+используйте `Progress.fallback "progress" counts`. В этом случае хост
+получит только узел со статусом и текстом.
+
+### Фокус и сохранение файла
+
+Оба клиента Orders используют [локальный реестр](../../local.md). Команды
+`Focus SearchField` и `Scroll SearchField` принимают ссылку своего компонента.
+У формы поиска при сбросе сначала меняется значение поля. Затем браузер
+переводит в него фокус. Ответа от сервера для этого ждать не нужно.
+При перестановке ключ сохраняет цель. Удаление и вставка того же ключа
+создают новую цель. Запоздалый вызов вернёт `replaced`.
+
+На странице `/live.html` нажмите «Сохранить пример счёта №1042».
+[Локальная кнопка](invoice.mjs) открывает диалог выбора файла в обработчике
+нажатия. В файле только демонстрационный текст. Отмените сохранение и
+попробуйте снова. При отказе или отсутствии поддержки на странице появится
+объяснение, а кнопка останется доступной. [Модель](src/Orders/Invoice.fl)
+хранит номер попытки и результат. В историю не попадают путь и доступ к файлу.
+Ни ответ сервера, ни воспроизведение истории не могут открыть диалог.
 
 ### DOM. Доступ к настоящему элементу
 
-Для фокуса уже есть [hostCommand](../../js/commands.mjs), который ищет элемент внутри корня. Для собственного виджета нужен отдельный объект на время жизни узла. В примере порт `mount` выдаёт браузерный адаптер. Хост передаёт ему пустой контейнер [с data-flick-preserve](../../js/tree.mjs), которым управляет только виджет.
+[Адаптер DOM](../../js/widgets.mjs) регистрируется у приложения. Только
+после успешной отрисовки или принятия серверного HTML он получает пустой
+контейнер с `data-flick-preserve`. В [тесте виджета](../../test/widgets.mjs)
+показаны регистрация, создание и освобождение элементов.
 
 ```js
-export function mountProgress(element, first) {
-  const meter = element.ownerDocument.createElement("progress");
-  meter.setAttribute("aria-label", "Отправлено заказов");
-  element.replaceChildren(meter);
-  let live = true;
-  const observer = new ResizeObserver(([entry]) => {
-    if (live) meter.classList.toggle("compact", entry.contentRect.width < 240);
-  });
-  const update = ({ shipped, total }) => {
-    meter.max = Math.max(total, 1);
-    meter.value = shipped;
-  };
-  update(first);
-  observer.observe(element);
-  return {
-    update,
-    dispose() {
-      if (!live) return;
-      live = false;
-      observer.disconnect();
-      meter.remove();
-    },
-  };
-}
+import * as widgetHost from './web/widgets.mjs';
+import { widgets } from './widgets.mjs';
+
+const options = { project, validate, widgets: widgets(widgetHost) };
 ```
 
-Изменение ширины влияет только на локальный стиль. Серверу оно не посылается. Для событий, меняющих пользовательскую модель, адаптер получает ограниченный `dispatch` с проверкой поколения. [ResizeObserver.disconnect](https://developer.mozilla.org/en-US/docs/Web/API/ResizeObserver/disconnect) снимает наблюдение.
+У контейнера остаются ключ и атрибуты хоста. Адаптер управляет дочерними
+элементами. Когда ширина становится меньше 240 CSS-пикселей, индикатор
+становится тоньше. При этом черновик, выделение и журнал не меняются.
+Хост отключает `ResizeObserver` при скрытии и создаёт новый при показе.
+При сбое остаётся текстовый статус. Подробнее о [контракте и проверках
+наблюдателя](../../widgets.md#private-descendants-and-resize).
+
+При сборке `just orders-build` проверяет [реестр](widgets.mjs) по ссылкам
+на обязательные виджеты в IR Flick. Для отсутствующего адаптера, другой
+платформы или версии диагностика указывает на `Progress.web` в `Summary.fl`.
+Передайте `options` в `mount`. Изменение чисел обновляет тот же
+элемент `progress`. При перестановке ключ сохраняет владельца. При удалении
+старый обработчик теряет право отправлять события, в том числе после
+возвращения элемента с тем же ключом. На сервере, в Scene и при воспроизведении
+журнала доступна та же подпись без обращения к DOM. Содержимое серверной
+таблицы не участвует в выборе адаптера.
 
 ### iOS. Свой SwiftUI-компонент
 
@@ -521,7 +580,7 @@ fun OrdersProgress(shipped: Int, total: Int, visible: (Boolean) -> Unit) {
 
 [DisposableEffect](https://developer.android.com/develop/ui/compose/side-effects) удерживает подписку на время присутствия узла. Поворот экрана может пересоздать наблюдателя. Корень сессии живёт в `ViewModel` и закрывается в `onCleared`, как в [MainActivity.kt](../../../../targets/android/app/src/main/kotlin/MainActivity.kt). Событие «видим» здесь означает STARTED, в примере SwiftUI выбрано active. Если для работы нужен именно интерактивный экран, на Android следует согласовать контракт с RESUMED.
 
-[Текущий мобильный ABI](../../../../targets/README.md) поддерживает схему демонстрационного приложения. Для Orders нужны новые проверяемые проекции и привязки событий. SwiftUI и Compose получают публичные строки с устойчивыми ключами и токенами действий. HTML-таблица подходит только браузерной реализации. Для мобильного клиента нужна проекция списка, например SwiftUI List или Compose LazyColumn.
+[Текущий мобильный ABI](../../../../targets/README.md) поддерживает схему демонстрационного приложения. Для Orders уже есть [примеры снимков и действий v1](WIRE.ru.md). В мобильном адаптере предстоит сопоставить их со строками SwiftUI и Compose и проверить привязки событий. HTML-таблица подходит только браузерной реализации. Для мобильного клиента нужна проекция списка, например SwiftUI List или Compose LazyColumn.
 
 ### Desktop. Индикатор на существующем Ui.Wgpu
 
@@ -568,11 +627,18 @@ OrdersTable   Load → Loaded                    1 отгрузка
 Summary       counts changed                   обновление после commit
 ```
 
-Для диагностики связывайте interaction ID, путь компонента, generation, run ID и ревизию. Время БД и время браузерного кадра измеряются локально. Текст поиска, секреты сессии и ключ операции в обычную телеметрию не попадают.
+Запустите `just orders-scenario` для [сценария по виртуальным часам](SCENARIO.ru.md)
+и `just orders-trace` для [записи взаимодействия](../../trace.md) с Go и Chromium.
+Идентификатор действия связывает запрос, поколение, запуск команды и ревизию.
+Длительности измеряются на каждом хосте отдельно. Путь с ключами, текст
+поиска, секреты сессии и ключ операции в обычную телеметрию не попадают.
 
 `just orders-void-test` запускает [приложение Void](void/README.md) и проверяет
 Origin, отзыв сессии и работу таблицы в двух вкладках. [LiveServerTest](test/Orders/LiveServerTest.fl)
 проверяет начальную загрузку, фильтры подписчиков, повторную доставку события,
 отгрузку и восстановление до истечения срока жизни экземпляра.
-Для перезапуска процесса, доставки патчей, скрытия экрана и удаления виджета
-во время работы нужны отдельные проверки. Нужны счётчики вызовов mount, update, dispose, регистраций слушателей и живых GPU-ресурсов. Ни один из этих сценариев не покрывается одним тестом HTTP-демо.
+[HTTP-тест](orders.test.mjs) перезапускает процесс с файлом квитанций.
+[Chromium с отдельным Go-хостом](live-browser.test.mjs) проверяет перезапуск,
+доставку одной строки, ввод и сохранение индикатора. [Тесты виджетов](../../test/widgets.mjs)
+считают создания, обновления, приостановки и освобождения ресурсов.
+Перезапуск самого Void и работа GPU-адаптера в эту проверку не входят.

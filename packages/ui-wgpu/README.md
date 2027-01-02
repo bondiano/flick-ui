@@ -5,6 +5,9 @@ reads the committed tree from `Ui.Host`, and renders the whole window with wgpu.
 The package lives outside the portable workspace because it imports `Vm.Graphics`,
 `Vm.Window` and `Vm.Input`. The core has no graphics dependency.
 
+The [portable layout guide](../ui-web/layout.md) describes the shared
+row and stack hints, fixed widths, cross alignment and wrapping behavior.
+
 ## Try it
 
 Run from the repository root with a graphics-capable VM (`dev` or `client`).

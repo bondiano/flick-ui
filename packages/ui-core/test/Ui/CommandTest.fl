@@ -263,3 +263,39 @@ suite "batched admission" {
     H.close root
   }
 }
+
+suite "planner checkpoint" {
+  test "draining starts a new event delta without losing the next command ID" {
+    let first = Cmd.submit (request Latest 1) Cmd.empty
+    let second = Cmd.submit (request Latest 2) first
+    expect (Cmd.since first second) |> to.equal [
+      Cmd.Ended 0 Cmd.Interrupted, Cmd.Started { id = 1; request = request Latest 2 },
+    ]
+    let (_, drained) = Cmd.take_events second
+    expect (Cmd.since drained (Cmd.finish 1 drained)) |> to.equal [Cmd.Ended 1 Cmd.Completed]
+    expect (Cmd.since drained (Cmd.finish 0 drained)) |> to.equal []
+  }
+
+  test "pure checkpoint preserves owner generations and ticket fences without reacquiring" {
+    let plan = Fx.empty
+      |> Fx.reconcile 0 [owner] [key]
+      |> Fx.schedule 1 (request (Queue 1) 7)
+      |> Fx.schedule 2 (request (Queue 1) 8)
+    let checkpoint = Fx.checkpoint plan
+    expect (Option.is_none (Fx.replay_from 2 checkpoint)) |> to.equal true
+    let resumed = Option.with_default Fx.empty (Fx.replay_from 1 checkpoint)
+    expect (Fx.timeline resumed) |> to.equal []
+    expect (Cmd.history resumed.commands) |> to.equal []
+    expect (Cmd.waiting resumed.commands) |> to.equal [request (Queue 1) 8]
+    expect resumed.sources |> to.equal [{ id = 0; key }]
+    let replacement = { ...owner; generation = 9 }
+    let fresh = { ...key; owner = replacement }
+    let next = Fx.reconcile 3 [replacement] [fresh] resumed
+    expect (Fx.timeline next) |> to.equal [
+      (3, Unlisten { id = 0; key }), (3, Interrupt 0), (3, Join 0), (3, Listen { id = 1; key = fresh }),
+    ]
+    expect (Cmd.waiting next.commands) |> to.equal []
+    let late = Fx.schedule 4 (request Latest 10) next
+    expect (Cmd.active late.commands) |> to.equal []
+  }
+}

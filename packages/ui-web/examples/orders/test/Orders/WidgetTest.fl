@@ -1,0 +1,124 @@
+module Orders.WidgetTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Html as Html
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.OrdersProgress as Progress
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+import Ui.Test.Story as Story
+
+type alias Model = { flipped : Bool; visible : Bool; selected : Bool }
+type Msg = Move | Visible Bool | Received Progress.Output
+
+counts : Progress.Counts
+let counts = { shipped = 1; total = 3 }
+
+widget : N.Node Msg
+let widget =
+  Progress.view Progress.Web Progress.web {
+    key = "progress"
+    props = counts
+    on_output = Some Received
+  }
+
+view : Model -> N.Node Msg
+let view model =
+  let other = N.keyed "other" (N.button [N.on_click Move] [N.text "Move"])
+  let order = if model.flipped then [other, widget] else [widget, other]
+  N.stack (if model.visible then order else [other])
+
+update : Model -> Msg -> Core.Next Model Unit
+let update model = fun
+  | Move -> Core.stay { ...model; flipped = not model.flipped }
+  | Visible visible -> Core.stay { ...model; visible }
+  | Received Progress.Inspect -> Core.stay { ...model; selected = true }
+  | Received Progress.Dismiss -> Core.stay { ...model; selected = false }
+
+program : Core.Program Model Msg (N.Node Msg) Unit
+let program = {
+  name = "Summary"
+  init = { flipped = false; visible = true; selected = false }
+  view
+  update
+}
+
+suite "typed progress widget" {
+  test "invalid counts expose only an alert until a valid projection restores the outlet" {
+    let bad = [{ shipped = 1; total = 0 }, { shipped = -1; total = 2 }, { shipped = 0; total = -1 }]
+    let alert = "Некорректное количество заказов"
+    let expected = Ok ("<div data-ui=\"stack\" data-ui-key=\"progress\" role=\"alert\">" ++ alert ++ "</div>")
+    let render = fun mapping props ->
+      Progress.view Progress.Web mapping { key = "progress"; props; on_output = None }
+    List.each (fun props ->
+      expect (Html.render (render Progress.web props)) |> to.equal expected
+      expect (Html.render (render Progress.optional props)) |> to.equal expected
+      expect (Html.render (Progress.fallback "progress" props)) |> to.equal expected
+    ) bad
+    let app : Core.Program Progress.Counts Progress.Counts (N.Node Progress.Counts) Unit = {
+      name = "Counts"
+      init = { shipped = 1; total = 0 }
+      update = fun _ next -> Core.stay next
+      view = render Progress.web
+    }
+    let root = Host.mount app
+    expect (Scene.find root (Scene.Role "alert")).texts |> to.equal [alert]
+    Story.send root { shipped = 0; total = 0 }
+    let first = Scene.find root (Scene.Label "Отправлено: 0 из 0")
+    Story.send root { shipped = -1; total = 1 }
+    expect (Scene.find root (Scene.Role "alert")).texts |> to.equal [alert]
+    Story.send root { shipped = 2; total = 2 }
+    let restored = Scene.find root (Scene.Label "Отправлено: 2 из 2")
+    expect (restored.id != first.id) |> to.equal true
+    Host.close root
+  }
+
+  test "SSR exposes just the public schema and accessible fallback" {
+    let markup = Html.render widget
+    let has = fun value -> Result.map (String.contains value) markup
+    expect (has "data-widget=\"OrdersProgress\"") |> to.equal (Ok true)
+    expect (has "aria-label=\"Отправлено: 1 из 3\"") |> to.equal (Ok true)
+    expect (has "{&quot;shipped&quot;:1,&quot;total&quot;:3}") |> to.equal (Ok true)
+    expect (has "Inspect") |> to.equal (Ok false)
+    expect (has "data-widget-fallback") |> to.equal (Ok false)
+    let zero = Progress.fallback "progress" { total = 0; shipped = 0 }
+    expect (Html.render zero)
+    |> to.equal (Ok "<div data-ui=\"stack\" data-ui-key=\"progress\" role=\"status\">Отправлено: 0 из 0</div>")
+  }
+
+  test "Scene selects the committed outlet and a stale binding cannot reach its new lifetime" {
+    let root = Host.mount program
+    let selector = Scene.Label "Отправлено: 1 из 3"
+    let original = Scene.find root selector
+    Scene.expect_attr root selector "data-widget-key" (Some "progress")
+    Scene.expect_attr root selector "data-widget-version" (Some "1")
+    Scene.expect_attr root selector "data-widget" (Some "OrdersProgress")
+    expect (Scene.find root (Scene.Role "status")).texts |> to.equal ["Отправлено: 1 из 3"]
+    let _ = Scene.click root (Scene.Text "Move")
+    expect (Scene.find root selector).id |> to.equal original.id
+    match original.events with
+    | [(N.InputChanged, id)] ->
+      let output = fun value -> N.InputEvent (Progress.encode_output value)
+      let _ = Host.dispatch root id (N.InputEvent "{\"tag\":\"Forged\"}")
+      expect (List.length (Log.entries (Host.log root))) |> to.equal 1
+      let _ = Host.dispatch root id (output Progress.Inspect)
+      expect (Host.model root).selected |> to.equal true
+      Story.send root (Visible false)
+      Story.send root (Visible true)
+      expect ((Scene.find root selector).id != original.id) |> to.equal true
+      expect (Host.dispatch root id (output Progress.Dismiss)) |> to.equal N.AllowDefault
+      expect (Host.model root).selected |> to.equal true
+      let _ = Scene.type_text root selector (Progress.encode_output Progress.Dismiss)
+      let frames = Replay.run program (Host.log root)
+      expect (List.map (.model.selected) frames) |> to.equal [false, true, true, true, false]
+      expect (List.flat_map .commands frames) |> to.equal []
+    | _ -> Test.mismatch "expected one typed event channel"
+    Host.close root
+    Host.close root
+    expect (Host.stats root).live_nodes |> to.equal 0
+    expect (Host.stats root).live_bindings |> to.equal 0
+  }
+}

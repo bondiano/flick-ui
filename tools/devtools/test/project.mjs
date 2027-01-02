@@ -7,7 +7,7 @@ export async function scratch({ localOrders = false } = {}) {
   const project = await mkdtemp(resolve('tools/preview-test-'));
   let server;
   try {
-    for (const file of ['src', 'public', 'preview.mjs', 'generations.mjs', 'flick.toml', 'flick.lock', 'package.json', 'server.mjs', 'mcp.mjs']) {
+    for (const file of ['src', 'public', 'preview.mjs', 'generations.mjs', 'flick.toml', 'flick.lock', 'package.json', 'server.mjs', 'mcp.mjs', 'orders-host.mjs', 'orders-bridge.mjs']) {
       await cp(resolve('tools/devtools', file), resolve(project, file), { recursive: true });
     }
     if (localOrders) {

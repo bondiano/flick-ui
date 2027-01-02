@@ -1,5 +1,6 @@
 module Orders.ClientTest
 
+import Orders.Contract as Contract
 import Orders.Client as Client exposing (Cmd(..), Msg(..))
 import Orders.Explicit as Explicit
 import Orders.Filters as Filters
@@ -55,8 +56,14 @@ suite "orders client" {
     expect (Story.commands b path) |> to.equal [Emit (Explicit.Apply "Анна")]
     let _ = Scene.click a reset
     let _ = Scene.click b reset
-    expect (Story.commands a path) |> to.equal [Emit (Filters.Apply ""), Run (Filters.Focus "SearchField")]
-    expect (Story.commands b path) |> to.equal [Emit (Explicit.Apply ""), Run (Explicit.Focus "SearchField")]
+    match Story.commands a path with
+    | [Emit (Filters.Apply ""), Run (Filters.Focus target)] ->
+      expect (Filters.local_name target) |> to.equal "SearchField"
+    | _ -> Test.mismatch "expected generated apply and focus"
+    match Story.commands b path with
+    | [Emit (Explicit.Apply ""), Run (Explicit.Focus target)] ->
+      expect (Explicit.local_name target) |> to.equal "SearchField"
+    | _ -> Test.mismatch "expected explicit apply and focus"
     Scene.expect_attr a input "value" (Some "")
     Scene.expect_attr b input "value" (Some "")
     let states = ["Анна", "Анна", ""]
@@ -73,8 +80,8 @@ suite "orders client" {
     let _ = Host.enqueue root Log.FromHandler (Filter Filters.Search)
     let _ = Host.flush root
     expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "Анна" })]
-    Story.send root (Received (Requests.Loaded { count = 1 }))
-    Story.send root (Ship "1042")
+    Story.send root (Received (Requests.Loaded { count = 1; revision = 0 }))
+    Story.send root (Ship "1042" "first")
     let _ = Scene.type_text root (Scene.Label "Поиск заказов") "Илья"
     submit root
     expect (Story.commands root path) |> to.equal []
@@ -93,31 +100,35 @@ suite "orders client" {
     submit root
     expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "Анна" })]
     let _ = Scene.type_text root input "Илья"
-    Story.send root (Received (Requests.Loaded { count = 1 }))
+    Story.send root (Received (Requests.Loaded { count = 1; revision = 0 }))
     Scene.expect_attr root input "value" (Some "Илья")
-    Story.send root (Ship "1042")
-    expect (Story.commands root path) |> to.equal [Http (Requests.ShipOrder { query = "Анна"; id = "1042" })]
-    Story.send root (Ship "1042")
+    Story.send root (Ship "1042" "first")
+    expect (Story.commands root path) |> to.equal [Http (Requests.ShipOrder { query = "Анна"; id = "1042"; version = 1; operation = "first" })]
+    Story.send root (Ship "1042" "first")
     expect (Story.commands root path) |> to.equal []
     Host.close root
   }
 
-  test "a lost reply blocks another shipment until a successful read" {
+  test "a lost reply blocks another shipment until a receipt and fresh projection" {
     let root = Host.mount Client.program
     let path = Core.root_path Client.program.name
-    Story.send root (Ship "1042")
+    Story.send root (Ship "1042" "first")
     Story.send root Failed
-    expect (Host.model root).uncertain |> to.equal true
+    let op = { id = "1042"; query = ""; version = 1; operation = "first" }
+    expect (Client.uncertain (Host.model root)) |> to.equal true
     let _ = Scene.type_text root (Scene.Label "Поиск заказов") "new draft"
     Story.send root Sync
-    expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "" })]
+    expect (Story.commands root path) |> to.equal [Http (Requests.Receipt op)]
     Story.send root Offline
-    Story.send root (Ship "1042")
+    Story.send root (Ship "1042" "first")
     expect (Story.commands root path) |> to.equal []
     Story.send root Sync
+    expect (Story.commands root path) |> to.equal [Http (Requests.Receipt op)]
+    Story.send root (Received (Requests.Checked (Contract.Committed op 1)))
     expect (Story.commands root path) |> to.equal [Http (Requests.LoadOrders { query = "" })]
-    Story.send root (Received (Requests.Loaded { count = 1 }))
-    expect (Host.model root).uncertain |> to.equal false
+    Story.send root (Received (Requests.Loaded { count = 1; revision = 1 }))
+    expect (Client.uncertain (Host.model root)) |> to.equal false
+    expect (Host.model root).phase |> to.equal Client.Idle
     expect (Host.model root).filters.draft |> to.equal "new draft"
     Host.close root
   }

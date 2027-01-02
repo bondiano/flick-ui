@@ -1,0 +1,232 @@
+module Orders.ScenarioCommandsTest
+
+import Orders.Authority as Authority
+import Orders.Client as Client exposing (Cmd(..))
+import Orders.Contract as Contract
+import Orders.Explicit as Explicit
+import Orders.Receipts as Receipt
+import Orders.Requests as Requests exposing (Handlers)
+import Orders.Scenario exposing (Loss(..), Action(..), Step, schedule)
+import Orders.ScenarioPair as Pair
+import Orders.Server as Rows
+import Ref
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Command as Command
+import Ui.Component as Component
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Log as Log
+import Ui.Node as N
+import Ui.Test.Play as Play
+import Ui.Test.Replay as Replay
+import Ui.Test.Scene as Scene
+
+type Form = Compact | Long
+type Msg = ClientMsg Client.Msg | Editor Explicit.Msg
+type alias Root = Host.MountedRoot Client.Model Msg Cmd
+type alias Driver = Play.Player Client.Model Msg Cmd
+type alias Book = Ref Authority.StateOf
+
+/// A separate expansion of the command declaration and the long editor's
+/// output mapping. Both variants use the production recovery transitions.
+policy : Form -> Cmd -> (String, Core.Policy)
+let policy form = fun
+  | Focus _ -> ("Focus", Core.Latest)
+  | Scroll _ -> ("Scroll", Core.Latest)
+  | Http cmd ->
+    match form with
+    | Compact -> Requests.policy cmd
+    | Long ->
+      match cmd with
+      | Requests.LoadOrders _ -> ("LoadOrders", Core.Latest)
+      | Requests.ShipOrder _ -> ("ShipOrder", Core.Exhaust)
+      | Requests.Receipt _ -> ("Receipt", Core.Exhaust)
+
+editor : Client.Model -> Explicit.Msg -> Core.Next Client.Model Cmd
+let editor model msg =
+  let next = Explicit.update { disabled = Client.locked model } model.filters msg
+  let route = fun
+    | Component.Emit (Explicit.Apply query) -> Http (Requests.LoadOrders { query })
+    | Component.Run (Explicit.Focus target) -> Focus (Explicit.local_name target)
+    | Component.Run (Explicit.Scroll target) -> Scroll (Explicit.local_name target)
+  let commands = List.map route (Core.next_cmds next)
+  let phase =
+    match commands with
+    | [Http (Requests.LoadOrders filter), ..._] -> Client.Reading filter.query
+    | _ -> model.phase
+  Core.with_cmds { ...model; filters = Core.next_model next; phase } commands
+
+form_view : Form -> Client.Model -> N.Node Msg
+let form_view form model =
+  match form with
+  | Compact -> N.fragment (N.map_nodes ClientMsg [Client.program.view model])
+  | Long ->
+    let field = Explicit.view { disabled = Client.locked model } model.filters
+    N.fragment (N.map_nodes Editor [field])
+
+view : Form -> Client.Model -> N.Node Msg
+let view form model =
+  let ship = N.button [N.on_click (ClientMsg (Client.Ship "1042" "op"))] [N.text "1042"]
+  let sync = N.button [N.on_click (ClientMsg Client.Sync)] [N.text "Sync"]
+  N.fragment [form_view form model, ship, sync]
+
+app : Form -> Core.Program Client.Model Msg (N.Node Msg) Cmd
+let app form = {
+  name = "Orders"
+  init = Client.program.init
+  update = fun model -> fun
+    | ClientMsg msg -> Client.program.update model msg
+    | Editor msg -> editor model msg
+  view = view form
+}
+
+load : Book -> Contract.Filter ->{State} Contract.Page
+let load book filter =
+  match Ref.modify book (Authority.apply "operator" (Authority.Search filter.query)) with
+  | Authority.Page model revision ->
+    let rows = List.filter (Rows.matches model.query) model.orders
+    { count = List.length rows; revision }
+  | _ -> { count = 0; revision = -1 }
+
+write : Book -> Contract.Shipment ->{State} Contract.Outcome
+let write book op =
+  match Ref.modify book (Authority.apply "operator" (Authority.Submit op)) with
+  | Authority.Sent _ _ -> Contract.Uncertain op
+  | _ -> Contract.Rejected op
+
+lookup : Book -> Contract.Shipment ->{State} Contract.Outcome
+let lookup book op =
+  match Ref.modify book (Authority.apply "operator" (Authority.Lookup op)) with
+  | Authority.ResultOf Receipt.Confirmed revision -> Contract.Committed op revision
+  | _ -> Contract.Uncertain op
+
+perform : Form -> Book -> Requests.Cmd ->{State} Requests.Msg
+let perform form book cmd =
+  match form with
+  | Compact ->
+    let handlers = { load_orders = load book; ship_order = write book; receipt = lookup book }
+    provide Handlers handlers { Requests.perform cmd }
+  | Long ->
+    match cmd with
+    | Requests.LoadOrders filter -> Requests.Loaded (load book filter)
+    | Requests.ShipOrder op -> Requests.Shipped (write book op)
+    | Requests.Receipt op -> Requests.Checked (lookup book op)
+
+driver : Form -> Book -> Ref (List Cmd) -> Cmd -> Play.Command Msg
+let driver form book calls cmd =
+  let (name, policy) = policy form cmd
+  let execute = fun () ->
+    Ref.update calls (List.append _ [cmd])
+    match cmd with
+    | Focus _ | Scroll _ -> ClientMsg Client.Failed
+    | Http request -> ClientMsg (Client.Received (perform form book request))
+  { name; policy; delay_ms = 10; execute }
+
+/// Simulate a delayed page from before the matching row existed. Keep the
+/// actual request and scheduler record, replacing only the delivery.
+lagging : Book -> Ref (List Cmd) -> Cmd -> Play.Command Msg
+let lagging book calls cmd =
+  let job = driver Compact book calls cmd
+  let execute = fun () ->
+    let result = job.execute ()
+    match result with
+    | ClientMsg (Client.Received (Requests.Loaded page)) when page.revision == 0
+      && List.length (Ref.get calls) > 1 ->
+      ClientMsg (Client.Received (Requests.Loaded { count = 0; revision = 0 }))
+    | ClientMsg _ | Editor _ -> result
+  { ...job; execute }
+
+clicks : Root -> String ->{State; AssertionFailed} Unit
+let clicks root text =
+  ignore (Scene.click root (Scene.Text text))
+  ignore (Scene.click root (Scene.Text text))
+
+step : Root -> Driver -> Step ->{State; AssertionFailed} Unit
+let step root player item =
+  Play.advance player (item.at - Play.now player)
+  let model = Host.model root
+  match item.action with
+  | Edit text -> ignore (Scene.type_text root Pair.input text)
+  | Enter ->
+    expect (Play.history player) |> to.equal []
+    Pair.submit root
+  | Ready -> expect (model.applied, model.count) |> to.equal ("Анна", 1)
+  | ShipTwice id -> clicks root id
+  | Unknown -> expect (Client.uncertain model) |> to.equal true
+  | SyncTwice -> clicks root "Sync"
+  | Resume -> Test.mismatch "unexpected browser fault"
+  | Confirmed ->
+    expect (model.filters.draft, model.applied) |> to.equal ("Илья", "Анна")
+    expect (model.phase, model.revision) |> to.equal (Client.Idle, 1)
+
+witness : Form ->{Alloc, State; AssertionFailed} Unit
+let witness form =
+  let book = Ref.make Authority.initial
+  let calls = Ref.make []
+  let spec = app form
+  let root = Host.mount spec
+  let player = Play.attach root spec.name (driver form book calls)
+  List.each (step root player) (schedule WarehouseReply)
+  let op = { id = "1042"; operation = "op"; version = 1; query = "Анна" }
+  let read = Http (Requests.LoadOrders { query = "Анна" })
+  let expected = [read, Http (Requests.ShipOrder op), Http (Requests.Receipt op), read]
+  let starts = Command.starts (Play.history player)
+  expect (List.flat_map .commands (Log.entries (Host.log root))) |> to.equal expected
+  expect (List.map (.request.value) starts) |> to.equal expected
+  expect (List.map (.request.policy) starts)
+  |> to.equal [Core.Latest, Core.Exhaust, Core.Exhaust, Core.Latest]
+  expect (Ref.get calls) |> to.equal expected
+  expect (Authority.revision (Ref.get book)) |> to.equal 1
+  let session = Replay.record root
+  let model = Host.model root
+  Host.close root
+  let replayed = Replay.managed spec (policy form) session
+  expect (Option.map .model (List.last replayed)) |> to.equal (Some model)
+  expect (Ref.get calls) |> to.equal expected
+  expect (Authority.revision (Ref.get book)) |> to.equal 1
+
+suite "Orders scenario with virtual services" {
+  test "an empty replica cannot disprove a write or replace a confirmed revision" {
+    let book = Ref.make Authority.initial
+    let calls = Ref.make []
+    let spec = app Compact
+    let root = Host.mount spec
+    let player = Play.attach root spec.name (lagging book calls)
+    List.each (step root player) (List.take 7 (schedule WarehouseReply))
+    let committed = Ref.get book
+    expect (Authority.revision committed) |> to.equal 1
+    // Route the first receipt and the first refresh to a lagging replica.
+    Ref.set book Authority.initial
+    Play.advance player 10
+    expect (Client.uncertain (Host.model root)) |> to.equal true
+    expect (Authority.revision (Ref.get book)) |> to.equal 0
+    Ref.set book committed
+    clicks root "Sync"
+    Play.advance player 10
+    expect (Host.model root).revision |> to.equal 1
+    Ref.set book Authority.initial
+    Play.advance player 10
+    let op = { id = "1042"; operation = "op"; version = 1; query = "Анна" }
+    let stale = Host.model root
+    expect (stale.phase, stale.revision, stale.count) |> to.equal (Client.Stale op, 1, 1)
+    expect (Client.locked stale, Client.uncertain stale) |> to.equal (true, false)
+    Ref.set book committed
+    clicks root "Sync"
+    Play.advance player 10
+    let final = Host.model root
+    expect (final.phase, final.filters.draft) |> to.equal (Client.Idle, "Илья")
+    let read = Http (Requests.LoadOrders { query = "Анна" })
+    let check = Http (Requests.Receipt op)
+    expect (Ref.get calls) |> to.equal [read, Http (Requests.ShipOrder op), check, check, read, read]
+    expect (Authority.revision (Ref.get book)) |> to.equal 1
+    Host.close root
+  }
+
+  test "generated handlers and named commands" {
+    witness Compact
+  }
+
+  test "explicit editor, policy and command interpreter" {
+    witness Long
+  }
+}

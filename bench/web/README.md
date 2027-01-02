@@ -1,5 +1,10 @@
 # Keyed rows in Chromium
 
+For independently editable child components, see [typed slot benchmarks](slots.md).
+
+For the Go server, real browser clients and subscriber pressure see
+[Orders measurements](orders.md) · [На русском](orders.ru.md) · [History and allocation profiles](retention.md).
+
 Run from the repository root after `just setup`. Use Flick 0.5.0, Node 24,
 Elm 0.19.1 and esbuild 0.28.2 on PATH. The first Elm build needs package
 registry access or a populated ELM_HOME. The runner uses the Playwright
@@ -15,6 +20,39 @@ RESULTS=bench/web/dist/baseline.json node bench/web/run.mjs
 Archive the JSON outside `dist` before rebuilding. The Flick compiler replaces
 the output directory. With no RESULTS override, the runner writes
 `bench/web/dist/results.json` or `bench/web/dist/smoke.json`.
+
+### Release size and transfer
+
+`just bundle-size` includes the application, the Flick runtime, std and DOM
+code in each of the last three application measurements. It also checks
+that Brotli and gzip decompress to the published files. The keyed example
+uses the compiler plan in [web.config.json](web.config.json) and a
+`Web.client` root. To exercise that exact release without building Elm, run
+
+```sh
+just build-web bench/web
+NAMES=main BUNDLES=bench/web/dist/public RESULTS=bench/web/dist/rows.json node bench/web/run.mjs --smoke
+```
+
+The initial release measurements used Flick 0.5.0, esbuild 0.28.2,
+Node 24.22.3 and Chromium 161 on macOS arm64. Sizes are bytes of JavaScript
+for one cold navigation. The two Orders pages are independent.
+
+| Page | Minified | gzip level 9 | Brotli | Previous JS transfer |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 keyed rows | 28,741 | 11,620 | 10,595 | 17,807 gzip |
+| Orders HTTP | 61,349 | 23,186 | 20,640 | 584,835 uncompressed, 93 requests |
+| Orders Live | 88,424 | 30,825 | 27,372 | 676,508 uncompressed, 116 requests |
+
+CI enforces the gzip column above as byte limits for the three releases.
+Even one byte over budget or a second script fails `just bundle-size`.
+The next targets are 10 KiB for rows, 20 KiB for HTTP and 25 KiB for Live.
+The live client retains validation of frames, patches and widget
+payloads. The other two releases have no runtime schema code. The Orders
+browser tests check the downloaded script count and encoded body bytes
+after the first render. HTML, CSS, HTTP headers and WebSocket frames are
+measured separately from these scripts. The scale probes in `orders.mjs`
+use the standalone module server so they can import the individual renderers.
 
 The default comparison is Flick and Elm. To include [SolidJS](solid.jsx),
 point `SOLID_TOOLS` at a separate, absolute project directory containing

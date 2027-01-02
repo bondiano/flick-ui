@@ -2,7 +2,9 @@
 
 [Русский](README.ru.md)
 
-Run `just setup` once, then `just dev`. This builds the kit gallery and runs
+[Troubleshoot Orders, inspect traces and pair MCP](ORDERS.md)
+
+Run `just setup` once, then `just dev`. This builds the kit gallery and Orders browser and Go assets, then runs
 `flick dev --project tools/devtools` with the JS runtime. Open
 [Counter](http://127.0.0.1:4174/) in a browser. Use `FLICK_UI_PORT=9000 just dev`
 to change the port. The server binds to 127.0.0.1 only.
@@ -20,6 +22,14 @@ Try [two roots](http://127.0.0.1:4174/?workspace). Pick **workspace**, toggle
 the right counter and filter by `Workspace/Counter[right]` or the exact tag
 `Increment`. The counters have independent Models and share a total from
 `Ui.Store.snapshot`. Creation and removal show up in the diff.
+
+Open [typed editors](http://127.0.0.1:4174/?editors) and select **editors**.
+Type in **Order A**, click **Reverse**, then choose **Review A**. The first
+editor keeps its path `Orders/Editor[A]` and generation. The dialog owns
+`Orders/Review[A]`. Remove and restore A with **Toggle A** to see a fresh
+generation. This example exposes action names and generations to the panel
+and MCP. Drafts and the [provided context](../../packages/ui-core/slots.md)
+stay in the page.
 
 Each root keeps its initial Model, Flick message log and command run metadata.
 Viewing an entry folds pure update through that delivery, including command

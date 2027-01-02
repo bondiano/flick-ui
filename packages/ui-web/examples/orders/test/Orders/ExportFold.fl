@@ -1,0 +1,121 @@
+/// Fold the actual retained delivery order before running a separate
+/// virtual-repository scenario. No root, service provider or driver exists.
+module Orders.ExportFold exposing (
+  Start,
+  live,
+  http,
+  live_edit,
+  http_edit,
+  checked,
+  loaded,
+  projection,
+  http_ship,
+  live_ship,
+  disconnected,
+  reconcile,
+  sync,
+  failed,
+  resumed,
+)
+
+import Orders.Client as Client
+import Orders.Contract as Contract
+import Orders.Filters as Filters
+import Orders.LivePage as Page
+import Orders.Requests as Requests
+import Orders.Table as Table
+import Test exposing (AssertionFailed, expect, to)
+import Ui.Component exposing (Action(..))
+import Ui.Core as Core
+
+type alias Start = { draft : String; applied : String; revision : Int; seq : Int }
+type alias Step msg = (Int, msg)
+
+live_edit : String -> Page.Msg
+let live_edit value = Page.Filter (Filters.DraftChanged value)
+
+http_edit : String -> Client.Msg
+let http_edit value = Client.Filter (Filters.DraftChanged value)
+
+operation : String -> Contract.Shipment
+let operation query = { query; id = "1042"; operation = "fixture-1"; version = 1 }
+
+checked : String -> Int -> Client.Msg
+let checked query revision =
+  Client.Received (Requests.Checked (Contract.Committed (operation query) revision))
+
+loaded : Int -> Int -> Client.Msg
+let loaded count revision = Client.Received (Requests.Loaded { count; revision })
+
+projection : Int -> Table.Props -> Page.Msg
+let projection = Page.Projected
+
+http_ship : Client.Msg
+let http_ship = Client.Ship "1042" "fixture-1"
+
+live_ship : Bool -> Page.Msg
+let live_ship = Page.RequestShip "1042"
+
+disconnected : Page.Msg
+let disconnected = Page.Disconnected
+
+reconcile : Page.Msg
+let reconcile = Page.Reconcile
+
+sync : Client.Msg
+let sync = Client.Sync
+
+failed : Client.Msg
+let failed = Client.Failed
+
+resumed : Bool -> Client.Msg
+let resumed = Client.Resume
+
+fold :
+  (model -> msg -> Core.Next model cmd) ->
+  (Int, model) ->
+  List (Step msg) ->{; AssertionFailed}
+  (model, List cmd)
+let fold update (first, initial) steps =
+  let step = fun (previous, model, commands) (seq, msg) ->
+    expect seq |> to.equal (previous + 1)
+    let next = update model msg
+    (seq, Core.next_model next, List.append commands (Core.next_cmds next))
+  let (_, model, commands) = List.fold_left step (first, initial, []) steps
+  (model, commands)
+
+live : Start -> Table.Props -> (Bool, String) -> List (Step Page.Msg) ->{; AssertionFailed} Unit
+let live start props (lose, draft) steps =
+  let initial = {
+    ...Page.program.init
+    revision = start.revision
+    filters = { draft = start.draft }
+    online = true
+    props
+  }
+  let (model, commands) = fold Page.program.update (start.seq, initial) steps
+  let ship = Emit (Table.ShipAt { id = "1042"; revision = start.revision; lose })
+  let receipts = if lose then [Emit (Table.Sync ())] else []
+  expect commands |> to.equal ([ship] ++ receipts)
+  expect (model.filters.draft, model.pending, model.props.settled) |> to.equal (draft, "", "1042")
+  expect model.props.counts.shipped |> to.equal (props.counts.shipped + 1)
+
+http : Start -> Int -> String -> List (Step Client.Msg) ->{; AssertionFailed} Unit
+let http start count draft steps =
+  let initial = {
+    ...Client.program.init
+    revision = start.revision
+    filters = { draft = start.draft }
+    applied = start.applied
+    count
+  }
+  let (model, commands) = fold Client.program.update (start.seq, initial) steps
+  let op = operation start.applied
+  expect commands
+  |> to.equal [
+    Client.Http (Requests.ShipOrder op),
+    Client.Http (Requests.Receipt op),
+    Client.Http (Requests.LoadOrders { query = start.applied }),
+  ]
+  expect (model.applied, model.filters.draft, model.phase)
+  |> to.equal (start.applied, draft, Client.Idle)

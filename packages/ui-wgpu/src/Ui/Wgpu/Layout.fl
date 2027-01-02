@@ -55,7 +55,10 @@ type Paint =
 type alias Item = { bounds : Rect; clip : Rect; paint : Paint }
 type alias Frame = { items : List Item; hits : List Hit }
 
-type Block = Line String | Group ViewElement Int (List Block)
+/// A group stores its measured lines, each with the width of every child.
+/// A stack has one child per line. A row can pack several children per line.
+type Block = Line String | Group ViewElement Int (List (List (Int, Block)))
+type alias Band = List (Int, Block)
 type alias Area = {
   bounds : Rect
   clip : Rect
@@ -91,12 +94,17 @@ let height_of = fun
   | Line _ -> 12
   | Group _ h _ -> h
 
-natural : ViewElement -> List Block -> Int
-let natural el children =
-  let heights = List.map height_of children
-  let spaces = Int.max 0 (List.length children - 1) * gap el
-  let inner = if el.tag == Row then List.fold_left Int.max 0 heights else List.sum heights + spaces
-  let h = inner + pad el * 2
+line_height : Band -> Int
+let line_height = List.fold_left (fun h (_, child) -> Int.max h (height_of child)) 0
+
+total : ViewElement -> List Band -> Int
+let total el bands =
+  let spaces = Int.max 0 (List.length bands - 1) * gap el
+  List.sum (List.map line_height bands) + spaces
+
+natural : ViewElement -> List Band -> Int
+let natural el bands =
+  let h = total el bands + pad el * 2
   if el.tag == Button || el.tag == Input then
     Int.max 26 h
   else if el.tag == Image then
@@ -109,12 +117,61 @@ let visible = fun
   | ViewText _ _ -> true
   | ViewBox el _ -> attr "hidden" el == None && attr "type" el != Some "hidden"
 
-measure : ViewNode -> Block
-let rec measure = fun
+fixed : ViewNode -> Int
+let fixed = fun
+  | ViewText _ _ -> 0
+  | ViewBox el _ -> size "data-width" 0 el
+
+allocated : Int -> ViewNode -> Int
+let allocated width node =
+  let n = fixed node
+  if n == 0 then width else n
+
+/// Pack by fixed basis before dividing the space left on each line. Even an
+/// oversized first child gets a line of its own, clipped to the parent.
+pack : Int -> Int -> List ViewNode -> List (List ViewNode)
+let pack width spacing nodes =
+  let step = fun (used, line, lines) node ->
+    let n = fixed node
+    if not (List.is_empty line) && used + n > width then
+      (n + spacing, [node], [List.reverse line] ++ lines)
+    else
+      (used + n + spacing, [node] ++ line, lines)
+  let (_, last, rest) = List.fold_left step (0, [], []) nodes
+  List.reverse ([List.reverse last] ++ rest)
+
+columns : Int -> Int -> List ViewNode -> List Int
+let columns width spacing children =
+  let widths = List.map fixed children
+  let count = List.length (List.filter (== 0) widths)
+  let free = Int.max 0 (width - spacing * (List.length widths - 1) - List.sum widths)
+  let step = fun (i, acc) n ->
+    if n > 0 then
+      (i, List.append [n] acc)
+    else
+      let w = free * (i + 1) / count - free * i / count
+      (i + 1, List.append [w] acc)
+  let (_, sizes) = List.fold_left step (0, []) widths
+  List.reverse sizes
+
+bands : Int -> ViewElement -> List ViewNode -> List (List (Int, ViewNode))
+let bands width el children =
+  if el.tag != Row then
+    List.map (fun node -> [(allocated width node, node)]) children
+  else
+    let lines =
+      if attr "data-wrap" el == Some "true" then pack width (gap el) children else [children]
+    List.map (fun line -> List.zip (columns width (gap el) line) line) lines
+
+measure : Int -> ViewNode -> Block
+let rec measure width = fun
   | ViewText _ value -> Line value
   | ViewBox el nodes ->
-    let children = List.map measure (List.filter visible nodes)
-    Group el (size "data-height" (natural el children) el) children
+    let inner = Int.max 0 (width - 2 * pad el)
+    let lines = bands inner el (List.filter visible nodes)
+    let child = fun (w, node) -> (w, measure w node)
+    let measured = List.map (List.map child) lines
+    Group el (size "data-height" (natural el measured) el) measured
 
 /// Intersect the actual drawing and event areas, preserving the original UVs.
 intersect : Rect -> Rect -> Rect
@@ -210,26 +267,6 @@ let ink el inherited =
   else
     number "data-fg" inherited el
 
-/// A nonzero data-width reserves a column. Other row children share the remainder.
-fixed : Block -> Int
-let fixed = fun
-  | Line _ -> 0
-  | Group el _ _ -> size "data-width" 0 el
-
-columns : Int -> Int -> List Block -> List Int
-let columns width spacing children =
-  let widths = List.map fixed children
-  let count = List.length (List.filter (== 0) widths)
-  let free = Int.max 0 (width - spacing * (List.length widths - 1) - List.sum widths)
-  let step = fun (i, acc) n ->
-    if n > 0 then
-      (i, List.append [n] acc)
-    else
-      let w = free * (i + 1) / count - free * i / count
-      (i + 1, List.append [w] acc)
-  let (_, sizes) = List.fold_left step (0, []) widths
-  List.reverse sizes
-
 /// A glyph may move above or below its line, within its parent's visible
 /// content. Keep the column clip and never revive a fully hidden line.
 child_clip : Block -> Option Lens -> Rect -> Rect -> Rect
@@ -240,25 +277,44 @@ let child_clip block lens content bounds =
     if clip.height == 0 then clip else { ...clip; y = content.y; height = content.height }
   | _ -> clip
 
-positions : Area -> ViewElement -> List Block -> List Area
-let positions parent el children =
+offset : ViewElement -> Int -> Int
+let offset el free =
+  match attr "data-cross" el with
+  | Some "center" -> free / 2
+  | Some "end" -> free
+  | _ -> 0
+
+stretch : ViewElement -> Block -> Bool
+let stretch el child =
+  let cross = attr "data-cross" el
+  let auto =
+    match child with
+    | Line _ -> true
+    | Group node _ _ -> attr "data-height" node == None
+  auto && (cross == None || cross == Some "stretch")
+
+cell : ViewElement -> Rect -> Int -> (Int, Block) -> (Int, (Rect, Block))
+let cell el box x (width, child) =
+  let horizontal = el.tag == Row
+  let height = if horizontal && stretch el child then box.height else height_of child
+  let left = if horizontal then x else offset el (box.width - width)
+  let top = if horizontal then offset el (box.height - height) else 0
+  let bounds = { x = box.x + left; y = box.y + top; width; height }
+  (x + width + gap el, (bounds, child))
+
+positions : Area -> ViewElement -> List Band -> List (Area, Block)
+let positions parent el lines =
   let box = inset parent.bounds (pad el)
   let content = intersect parent.clip box
-  let horizontal = el.tag == Row
-  let spacing = gap el
-  let lengths =
-    if horizontal then columns box.width spacing children else List.map height_of children
-  let start =
-    if el.tag == Button then
-      Int.max 0 ((box.height - List.sum lengths - spacing * (List.length lengths - 1)) / 2 - 1)
-    else
-      0
-  let step = fun (offset, areas) (child, length) ->
-    let bounds =
-      if horizontal then
-        { ...box; x = box.x + offset; width = length }
-      else
-        { ...box; y = box.y + offset; height = length }
+  let single = el.tag == Row && attr "data-wrap" el != Some "true"
+  let start = if el.tag == Button then Int.max 0 ((box.height - total el lines) / 2 - 1) else 0
+  let arrange = fun y line ->
+    let height = if single then box.height else line_height line
+    let band = { ...box; y; height }
+    let (_, cells) = List.map_accum 0 (cell el band) line
+    (y + height + gap el, cells)
+  let (_, rows) = List.map_accum (box.y + start) arrange lines
+  let position = fun (bounds, child) ->
     let area = {
       bounds
       clip = child_clip child parent.lens content bounds
@@ -267,9 +323,8 @@ let positions parent el children =
       ink = ink el parent.ink
       lens = parent.lens
     }
-    (offset + length + spacing, List.append [area] areas)
-  let (_, areas) = List.fold_left step (start, []) (List.zip children lengths)
-  List.reverse areas
+    (area, child)
+  List.map position (List.concat rows)
 
 line : Area -> String -> Item
 let line area text =
@@ -311,7 +366,7 @@ let rec place area block =
     | Group el _ children ->
       let scoped = with_lens el area
       let areas = positions scoped el children
-      let nested = combine (List.zip_with children place areas)
+      let nested = combine (List.map (fun (area, child) -> place area child) areas)
       let target = {
         bounds = area.clip
         box = area.bounds
@@ -326,8 +381,10 @@ let rec place area block =
 layout : Int -> Int -> List ViewNode -> Frame
 let layout width height nodes =
   let clip = { x = 0; y = 0; width; height }
-  let step = fun (y, frames) block ->
-    let bounds = { ...clip; y; height = height_of block }
+  let step = fun (y, frames) node ->
+    let w = allocated width node
+    let block = measure w node
+    let bounds = { ...clip; y; width = w; height = height_of block }
     let area = {
       bounds
       clip = intersect clip bounds
@@ -337,7 +394,7 @@ let layout width height nodes =
       lens = None
     }
     (y + bounds.height + 6, List.append [place area block] frames)
-  let (_, frames) = List.fold_left step (0, []) (List.map measure (List.filter visible nodes))
+  let (_, frames) = List.fold_left step (0, []) (List.filter visible nodes)
   combine (List.reverse frames)
 
 hit : List Hit -> Int -> Int -> Option Hit

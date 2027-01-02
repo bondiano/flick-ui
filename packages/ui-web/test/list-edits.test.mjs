@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { build } from 'esbuild';
 import { listMapIndexed, listSet } from '@flick-lang/runtime/core/list';
 import { compileViews } from '../compiler/compile.mjs';
 import { instrumentLists } from '../compiler/lists.mjs';
@@ -197,4 +198,22 @@ test('the compiler wraps only the native List.set binding and is idempotent', as
   assert.match(once, /\$uiMapIndexed\(\$n1\.listMapIndexed\)/);
   await instrumentLists(dir);
   assert.equal(await readFile(file, 'utf8'), once);
+
+  // Match Flick's release manifest. A dependency can use List.set even
+  // when the browser entry never calls it.
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module', sideEffects: false }));
+  for (const used of [false, true]) {
+    const result = await build({
+      stdin: {
+        contents: used ? once + 'export { $f_set };' : once,
+        resolveDir: join(dir, '_flick', 'List'),
+      },
+      nodePaths: [join(import.meta.dirname, '../node_modules')],
+      format: 'esm', bundle: true, minify: true, write: false, metafile: true,
+    });
+    const { inputs } = Object.values(result.metafile.outputs)[0];
+    const retained = Object.entries(inputs).some(([path, info]) =>
+      path.endsWith('ui-list-edits.mjs') && info.bytesInOutput > 0);
+    assert.equal(retained, used);
+  }
 });

@@ -1,0 +1,54 @@
+module Orders.ExportTest
+
+import Orders.Export as Export
+import Orders.LiveServer as Server
+import Orders.Scenario as Scenario
+import Orders.Table as Table
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Live as Live
+
+example : Export.Fixture
+let example = { applied = "Анна"; draft = "Илья" }
+
+suite "Orders exported regression" {
+  test "shipment committed, warehouse response missing" {
+    Export.live Scenario.WarehouseReply example
+  }
+
+  test "shipment confirmed, browser projection missing" {
+    Export.live Scenario.BrowserReply example
+  }
+
+  test "HTTP body discarded after commit" {
+    Export.http example
+  }
+
+  test "server replay prefix expires without losing the live table or the receipt" {
+    let path = Core.child_path (Core.root_path "OrdersPage") "OrdersTable" (Some "main")
+    let access = { owner = "operator"; allowed = true; now = 0 }
+    let initial = Server.bounded "offline" 25 (fun _ -> Server.full)
+    match Server.attach access path None initial with
+    | (Err _, _) -> Test.mismatch "mount rejected"
+    | (Ok frame, mounted) ->
+      let send = fun state event ->
+        match Server.send access frame.port event state with
+        | (Ok _, ready) -> ready
+        | _ -> Fail.fail (Test.AssertionFailed "authorized delivery rejected")
+      let queries = List.map (fun _ -> Table.Search "Анна") (List.range 0 159)
+      let active = List.fold_left send mounted queries
+      match Server.history access frame.port active with
+      | Ok window ->
+        expect (window.earliest > 0 && window.entries <= 128 && window.bytes <= 65536)
+        |> to.equal true
+        expect window.stopped |> to.equal false
+        expect (Server.loads access frame.port active) |> to.equal (Err (Live.Evicted window.earliest))
+        let written = send active (Table.Ship "1042")
+        let updated = List.fold_left send written queries
+        let (denied, again) = Server.send access frame.port (Table.Ship "1042") updated
+        expect denied |> to.equal (Err Live.Forbidden)
+        expect (Server.writes again) |> to.equal 1
+        expect (Server.ports (Server.shutdown again)) |> to.equal []
+      | Err _ -> Test.mismatch "history unavailable"
+  }
+}

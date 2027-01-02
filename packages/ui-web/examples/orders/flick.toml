@@ -18,6 +18,7 @@ ui-test = { path = "../../../ui-test" }
 ui-syntax = { path = "../../../ui-syntax" }
 
 [build]
+backend-fuel = 20000000000
 target = "js"
 
 [target.js]

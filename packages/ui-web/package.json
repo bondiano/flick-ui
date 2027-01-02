@@ -10,5 +10,8 @@
   "flick": {
     "compiler": "0.5.0",
     "source-dir": "src"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

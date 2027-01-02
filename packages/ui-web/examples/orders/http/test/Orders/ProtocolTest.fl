@@ -1,0 +1,204 @@
+module Orders.ProtocolTest
+
+import Clock
+import Host
+import Http.ClientRequest as Client
+import Http.ServerRequest as Request
+import Orders.Duplex exposing (Duplex)
+import Orders.LiveRoutes as Routes
+import Orders.Table as Table
+import Orders.Trace as Trace
+import Orders.Wire as Wire
+import Queue
+import Ref
+import Test exposing (expect, to)
+
+tab : String
+let tab = "00000000-0000-0000-0000-000000000001"
+
+trace : String
+let trace = "abcdef0123456789abcdef0123456789"
+
+hello : String
+let hello = Wire.hello { key = "main"; tab; epoch = ""; generation = 0; revision = -1 }
+
+command : Wire.Frame -> Int -> Table.Input -> Wire.Event
+let command frame eventId input = {
+  version = 1
+  root = frame.root
+  epoch = frame.epoch
+  generation = frame.generation
+  revision = frame.revision
+  binding = Wire.binding input
+  eventId
+  trace
+  input
+}
+
+/// Exercise attach, receive, authorisation and admission without starting
+/// the supervisor. No network, timer advance or worker completion is needed.
+attempt : Routes.Observed none -> (Wire.Frame -> List String) ->{Async, State, Host.Clock} Unit
+let attempt live script =
+  let queue : Queue.Queue none String = Queue.bounded 8
+  let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+  let socket : Duplex = {
+    receive = fun () -> Queue.take queue
+    send = fun raw ->
+      match Wire.read raw with
+      | None -> false
+      | Some frame ->
+        ignore (Queue.offer_all (script frame) queue)
+        ignore (Queue.end queue)
+        true
+    cancel = fun () -> ignore (Queue.end queue)
+    close = fun () -> ()
+  }
+  ignore (Queue.offer hello queue)
+  live.attach request socket
+
+type alias Entry = { trace : String; stage : String; fields : Trace.Fields }
+
+record : Ref (List Entry) -> Trace.Observer
+let record log id stage fields = Ref.update log (List.append [{ trace = id; stage; fields }] _)
+
+suite "versioned admissions" {
+  test "retransmissions do not start a search, equal submissions do, and a new lease keeps the cursor" {
+    let events = Ref.make []
+    let live = Routes.create_observed Routes.defaults (fun _ -> Ok "secret-owner") (record events)
+    let query = Table.Search "private-filter"
+    attempt live (fun frame ->
+      let first = Wire.envelope (command frame 1 query)
+      [Wire.ack 0, first, first, Wire.envelope (command frame 2 query)]
+    )
+    expect (live.inspect ()).pending |> to.equal 1
+    attempt live (fun frame -> [Wire.ack frame.revision, Wire.envelope (command frame 2 query)])
+    let history = List.reverse (Ref.get events)
+    let event_ids = fun stage -> List.map .fields.eventId (List.filter (_.stage == stage) history)
+    expect (event_ids "admitted") |> to.equal [1, 2]
+    expect (event_ids "ignored") |> to.equal [1, 2]
+    expect (event_ids "interrupted") |> to.equal [1]
+    expect (event_ids "started") |> to.equal []
+    let admissions = List.filter (_.stage == "admitted") history
+    expect (List.map .fields.command admissions) |> to.equal ["LoadOrders", "LoadOrders"]
+    expect (List.map .fields.policy admissions) |> to.equal ["Latest", "Latest"]
+    expect (List.length (List.dedupe (List.map .fields.runId admissions))) |> to.equal 2
+    expect (List.length (List.dedupe (List.map .fields.requestId admissions))) |> to.equal 2
+    expect (List.all (_.trace == trace) history) |> to.equal true
+    live.close ()
+    live.close ()
+    expect (live.inspect ()).pending |> to.equal 0
+    let cancelled = List.filter (_.stage == "cancelled") (Ref.get events)
+    expect (List.map .fields.eventId cancelled) |> to.equal [2]
+  }
+
+  test "revocation cancels the queued run once before any worker starts" {
+    let events = Ref.make []
+    let authorize = fun _ ->
+      if List.any (_.stage == "admitted") (Ref.get events) then Ok "other" else Ok "owner"
+    let live = Routes.create_observed Routes.defaults authorize (record events)
+    attempt live (fun frame ->
+      [Wire.ack 0, Wire.envelope (command frame 1 (Table.Search "query")), "ping"]
+    )
+    expect (live.inspect ()).pending |> to.equal 0
+    expect (live.inspect ()).generations |> to.equal 0
+    live.close ()
+    let history = List.reverse (Ref.get events)
+    expect (List.map .stage history)
+    |> to.equal ["receive", "authorized", "requested", "admitted", "cancelled"]
+    expect (List.length (List.dedupe (List.map .fields.requestId (List.drop 2 history)))) |> to.equal 1
+  }
+
+  test "expiry retires detached work once even when the supervisor has not started" {
+    let events = Ref.make []
+    let live = Routes.create_observed Routes.defaults (fun _ -> Ok "owner") (record events)
+    attempt live (fun frame -> [Wire.ack 0, Wire.envelope (command frame 1 (Table.Search "query"))])
+    expect (live.inspect ()).pending |> to.equal 1
+    let later = Clock.monotonic_time_nanos () + 31000000000n
+    let clock : Host.Clock.Impl = {
+      current_time_millis = fun () -> 0.0
+      current_time_nanos = fun () -> 0n
+      monotonic_time_nanos = fun () -> later
+    }
+    provide Host.Clock clock {
+      live.expire ()
+      live.expire ()
+    }
+    expect (live.inspect ()).pending |> to.equal 0
+    expect (live.inspect ()).generations |> to.equal 0
+    live.close ()
+    let cancelled = List.filter (_.stage == "cancelled") (Ref.get events)
+    expect (List.map .fields.eventId cancelled) |> to.equal [1]
+  }
+
+  test "a forged, obsolete or unpublished binding never reaches the worker queue" {
+    let events = Ref.make []
+    let live = Routes.create_observed Routes.defaults (fun _ -> Ok "owner") (record events)
+    let request = fun frame -> command frame 1 (Table.ShipAt { id = "1042"; revision = 0; lose = false })
+    attempt live (fun frame -> [Wire.envelope (request frame)])
+    let invalid = fun transform ->
+      attempt live (fun frame -> [Wire.ack 0, Wire.envelope (transform (request frame))])
+    invalid (fun e -> { ...e; generation = 2 })
+    invalid (fun e -> { ...e; root = "another-tab" })
+    invalid (fun e -> { ...e; epoch = "old-epoch" })
+    invalid (fun e -> { ...e; binding = "ship:1041" })
+    let unavailable = Table.ShipAt { id = "1041"; revision = 0; lose = false }
+    invalid (fun e -> { ...e; binding = "ship:1041"; input = unavailable })
+    attempt live (fun _ -> [Wire.ack 0, Wire.event (Table.Ship "1042")])
+    expect (live.inspect ()).pending |> to.equal 0
+    expect (List.filter (_.stage == "admitted") (Ref.get events)) |> to.equal []
+    expect (List.length (List.filter (_.stage == "rejected") (Ref.get events))) |> to.equal 5
+    live.close ()
+  }
+}
+
+service Worker =
+  supervise : Unit ->{Async, State, Host.Clock} Unit
+
+suite "observed delivery" {
+  test "a real worker suspends and restores one feed binding without leaking it at close" {
+    let events = Ref.make []
+    let live = Routes.create_observed { ...Routes.defaults; idle_ms = 2000 } (fun _ -> Ok "private") (record events)
+    let request = Request.from_client_request (Client.get "http://localhost/orders/live")
+    let queue : Queue.Queue none String = Queue.bounded 3
+    let response = Ref.make None
+    let socket : Duplex = {
+      receive = fun () -> Queue.take queue
+      send = fun raw ->
+        match Wire.read raw with
+        | Some frame ->
+          let ship = Table.ShipAt { id = "1042"; revision = frame.revision; lose = false }
+          let event = Wire.envelope (command frame 1 ship)
+          ignore (Queue.offer_all [Wire.ack frame.revision, event] queue)
+          true
+        | None ->
+          let patch = Wire.read_patch raw
+          Ref.set response patch
+          ignore (Queue.end queue)
+          true
+      cancel = fun () -> ignore (Queue.end queue)
+      close = fun () -> ()
+    }
+    ignore (Queue.offer hello queue)
+    let worker = { supervise = live.supervise }
+    provide Worker worker {
+      scope s {
+        let fiber = Fiber.spawn s (fun _ -> ()) (task { Worker.supervise () })
+        live.attach request socket
+        expect (live.inspect ()).sources |> to.equal 1
+        expect (live.inspect ()).peers |> to.equal 0
+        live.close ()
+        Fiber.join fiber
+      }
+    }
+    expect (live.inspect ()).sources |> to.equal 0
+    expect (Option.map .trace (Ref.get response)) |> to.equal (Some trace)
+    expect (Option.map .props.settled (Ref.get response)) |> to.equal (Some "1042")
+    let history = List.reverse (Ref.get events)
+    let scoped = List.filter (_.fields.sources >= 0) history
+    expect (List.map .stage scoped) |> to.equal ["authorized", "admitted", "result"]
+    expect (List.map .fields.generation scoped) |> to.equal [1, 1, 1]
+    expect (List.map .fields.sources scoped) |> to.equal [1, 0, 1]
+    expect (List.length (List.filter (_.stage == "committed") history)) |> to.equal 1
+    expect (List.length (List.filter (_.stage == "started") history)) |> to.equal 1
+  }
+}

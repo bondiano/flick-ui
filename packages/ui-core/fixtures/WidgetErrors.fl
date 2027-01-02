@@ -1,0 +1,38 @@
+/// Invalid registrations are compiled by contracts.test.mjs. Each error must
+/// point back to the authored constructor call, before any adapter can run.
+module WidgetErrors exposing (missing, unsupported, wrong_event, private_props, wrong_widget)
+
+import Ui.Node as N
+import Ui.OrdersProgress as Progress
+import Ui.Widget as Widget
+
+type Desktop = Desktop
+type Other = Other
+
+counts : Progress.Counts
+let counts = { shipped = 1; total = 3 }
+
+request : Widget.Request Progress.Counts Progress.Output Unit
+let request = { key = "progress"; props = counts; on_output = None }
+
+missing : N.Node Unit
+let missing = Progress.view Progress.Web None request
+
+unsupported : N.Node Unit
+let unsupported = Progress.view Desktop Progress.web request
+
+wrong_event : N.Node String
+let wrong_event =
+  Progress.view Progress.Web Progress.web {
+    key = "progress"
+    props = counts
+    on_output = Some String.to_upper
+  }
+
+private_props : N.Node Unit
+let private_props =
+  let secret = { shipped = 1; total = 3; session = "private" }
+  Progress.view Progress.Web Progress.web { ...request; props = secret }
+
+wrong_widget : Widget.Mapping Progress.Web Other Progress.Counts Progress.Output -> N.Node Unit
+let wrong_widget mapping = Progress.view Progress.Web mapping request

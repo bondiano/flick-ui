@@ -23,6 +23,8 @@ let remember el state =
       [(token.text, Emit.changed token.text, token.span)] ++ state.bindings
     | _ -> state.bindings
   match get "ref" el.props with
+  | Some token when List.contains token.text ["Focus", "Scroll"] ->
+    Err (S.error ("Ref conflicts with command " ++ token.text) token.span)
   | Some token when List.any (fun (key, _) -> key == token.text) state.refs ->
     Err (S.error ("Duplicate ref " ++ token.text) token.span)
   | Some token -> Ok { ...state; bindings; refs = [(token.text, token.span)] ++ state.refs }

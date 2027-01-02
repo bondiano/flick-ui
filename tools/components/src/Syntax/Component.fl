@@ -34,6 +34,26 @@ let props_type c =
   else
     A.fields (R.span c.parts.props) (fields c.props)
 
+// Each module owns a distinct constructor set. The host sees the symbolic
+// name only at projection time, never an id supplied by a remote message.
+commands : Component -> List Code
+let commands c =
+  match c.view.refs with
+  | [] -> [A.alias c.name.span "Cmd" (A.ty c.name.span "Unit")]
+  | [(_, at), ..._] ->
+    let ref = A.ty at "LocalRef"
+    variant : (String, B.Span) -> (String, List Code)
+    let variant (name, _) = (name, [])
+    arm : (String, B.Span) -> (Code, Code)
+    let arm (name, site) = (A.con site name [], A.text site name)
+    let body = A.cases at (A.name at "target") (List.map arm c.view.refs)
+    [
+      A.adt at "LocalRef" (List.map variant c.view.refs) ["Eq", "Show"],
+      A.adt at "Cmd" [("Focus", [ref]), ("Scroll", [ref])] ["Eq", "Show"],
+      A.signature at "local_name" (A.arrow at ref (A.ty at "String")),
+      A.binding at "local_name" [A.var at "target"] body,
+    ]
+
 declarations : Component -> List Variant -> List Code
 let declarations c variants =
   let at = c.name.span
@@ -45,17 +65,13 @@ let declarations c variants =
     match c.parts.output with
     | None -> A.alias at "Output" (A.ty at "Unit")
     | Some (tag, ty) -> A.adt tag.span "Output" [(tag.text, [A.ty ty.span ty.text])] classes
-  let cmd =
-    match c.view.refs with
-    | [] -> A.alias at "Cmd" (A.ty at "Unit")
-    | [(_, ref_at), ..._] -> A.adt ref_at "Cmd" [("Focus", [A.ty ref_at "String"])] classes
   [
     A.alias at "Props" (props_type c),
     A.alias state "Model" (A.fields state (fields c.state)),
     A.adt at "Msg" (List.map case_ variants) classes,
     output,
-    cmd,
   ]
+    ++ commands c
     ++ SchemaCode.record at "Model" (C.types c.state)
     ++ SchemaCode.adt at "Msg" (List.map (fun v -> (v.tag, v.payload)) variants)
 
@@ -143,8 +159,10 @@ placement : Component -> Result B.Diagnostic (List Code)
 let placement c =
   match c.parts.output with
   | None -> Ok []
-  | Some (tag, _) when tag.text == "Focus" && not (List.is_empty c.view.refs) ->
-    Err (S.error "Output conflicts with Focus command" tag.span)
+  | Some (tag, _) when List.contains tag.text ["Focus", "Scroll"] && not (List.is_empty c.view.refs) ->
+    Err (S.error ("Output conflicts with " ++ tag.text ++ " command") tag.span)
+  | Some (tag, _) when List.any (fun (name, _) -> name == tag.text) c.view.refs ->
+    Err (S.error ("Output conflicts with ref " ++ tag.text) tag.span)
   | Some (tag, ty) ->
     let event = "on_" ++ R.snake tag.text
     if List.any (_.label == event) c.props then

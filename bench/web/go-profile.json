@@ -1,0 +1,214 @@
+{
+  "metadata": {
+    "revision": "125de45dfaba3a9d1fca6add1e1f95ad55f75952",
+    "go": "go version go1.27.5 darwin/arm64",
+    "cpu": "Apple M4 Max",
+    "node": "v24.22.3",
+    "peers": 8,
+    "network": "loopback",
+    "binary": "ff1cbe6b9bb3f51bf96381b43ff6d81a53ec6302007e47f9fa62df743e2f91d7",
+    "probe": "ReadMemStats following a forced collection at every phase, baseline includes startup"
+  },
+  "samples": [
+    {
+      "allocatedBytes": 744464,
+      "allocations": 3856,
+      "collections": 1,
+      "gcPauseNs": 2873708,
+      "goroutines": 7,
+      "heapBytes": 678448,
+      "heapObjects": 2533,
+      "stage": "baseline",
+      "elapsedMs": 883.9581670000007
+    },
+    {
+      "allocatedBytes": 1777040,
+      "allocations": 16143,
+      "collections": 1,
+      "gcPauseNs": 197000,
+      "goroutines": 54,
+      "heapBytes": 1331408,
+      "heapObjects": 5950,
+      "stage": "idle",
+      "elapsedMs": 934.079667
+    },
+    {
+      "allocatedBytes": 1357712,
+      "allocations": 12867,
+      "collections": 1,
+      "gcPauseNs": 2197791,
+      "goroutines": 55,
+      "heapBytes": 1072176,
+      "heapObjects": 5168,
+      "stage": "slow",
+      "elapsedMs": 955.4698340000014
+    },
+    {
+      "allocatedBytes": 1757696,
+      "allocations": 16558,
+      "collections": 1,
+      "gcPauseNs": 98750,
+      "goroutines": 49,
+      "heapBytes": 1104520,
+      "heapObjects": 5451,
+      "stage": "active",
+      "elapsedMs": 972.231917000001
+    },
+    {
+      "allocatedBytes": 2281752,
+      "allocations": 15950,
+      "collections": 1,
+      "gcPauseNs": 631750,
+      "goroutines": 55,
+      "heapBytes": 1441760,
+      "heapObjects": 6645,
+      "stage": "reconnect",
+      "elapsedMs": 1006.5215000000007
+    },
+    {
+      "allocatedBytes": 507960,
+      "allocations": 3523,
+      "collections": 1,
+      "gcPauseNs": 70875,
+      "goroutines": 7,
+      "heapBytes": 1044808,
+      "heapObjects": 4849,
+      "stage": "detached",
+      "elapsedMs": 1012.0213340000009
+    },
+    {
+      "allocatedBytes": 5332184,
+      "allocations": 63094,
+      "collections": 1,
+      "gcPauseNs": 119833,
+      "goroutines": 7,
+      "heapBytes": 1047224,
+      "heapObjects": 4855,
+      "stage": "expired",
+      "elapsedMs": 31946.897084000004
+    }
+  ],
+  "detached": {
+    "feed": {
+      "fanout": 16,
+      "listeners": 8,
+      "starts": 1,
+      "stops": 0,
+      "version": 2
+    },
+    "peaks": [
+      {
+        "bytes": 1466,
+        "frames": 2,
+        "generation": 3,
+        "lag": 2
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 2,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 6,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 8,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 5,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 1,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 7,
+        "lag": 1
+      },
+      {
+        "bytes": 981,
+        "frames": 1,
+        "generation": 4,
+        "lag": 1
+      }
+    ],
+    "peers": 0
+  },
+  "expired": {
+    "feed": {
+      "fanout": 16,
+      "listeners": 0,
+      "starts": 1,
+      "stops": 1,
+      "version": 2
+    },
+    "peaks": [],
+    "peers": 0
+  },
+  "peaks": [
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 8,
+      "lag": 1
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 7,
+      "lag": 1
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 6,
+      "lag": 1
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 5,
+      "lag": 1
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 4,
+      "lag": 1
+    },
+    {
+      "bytes": 1466,
+      "frames": 2,
+      "generation": 3,
+      "lag": 2
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 2,
+      "lag": 1
+    },
+    {
+      "bytes": 969,
+      "frames": 1,
+      "generation": 1,
+      "lag": 1
+    }
+  ],
+  "slowDisconnects": 1,
+  "resyncs": 8
+}

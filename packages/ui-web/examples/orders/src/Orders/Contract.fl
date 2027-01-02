@@ -1,11 +1,19 @@
-/// The current filter travels with the command. No client can replace the server's orders.
-module Orders.Contract exposing (Request, Filter, Shipment, Page)
-
-type alias Request = { query : String; order : Option String }
-  deriving Schema
+/// Public HTTP data. The operation key is independent of the run and of
+/// reconnects. Only id and version describe the shipment, never the filter.
+module Orders.Contract exposing (Filter, Shipment, Page, Outcome(..))
 
 type alias Filter = { query : String }
-type alias Shipment = { query : String; id : String }
 
-/// Keep the returned HTML at the host. Replay needs only the public row count.
-type alias Page = { count : Int }
+type alias Shipment = { query : String; id : String; version : Int; operation : String }
+  deriving Schema
+
+/// HTML stays at the browser boundary. A revision orders projections even
+/// when a replica returns a successful response with no matching rows.
+type alias Page = { count : Int; revision : Int }
+
+type Outcome =
+  | Accepted Shipment Page
+  | Committed Shipment Int
+  | Rejected Shipment
+  | Uncertain Shipment
+  deriving Eq, Show

@@ -25,8 +25,10 @@ export async function instrumentLists(dist, needsDiff = true) {
   function wrap(name, op, adapter, alias) {
     const value = native + '.' + op;
     const declaration = 'const $f_' + name + ' = ';
+    // Both factories just return closures. Let the bundler drop the adapter
+    // when the application doesn't reach either operation.
     const tracked = 'import { ' + adapter + ' as ' + alias + ' } from "../ui-list-edits.mjs"; ' +
-      declaration + alias + '(' + value + ');';
+      declaration + '/*#__PURE__*/ ' + alias + '(' + value + ');';
     source = source.replace('\n' + declaration + value + ';\n', '\n' + tracked + '\n');
   }
   const original = source;

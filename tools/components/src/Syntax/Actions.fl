@@ -119,25 +119,31 @@ let command op message changes =
   let name = if op.text == "emit" then "Ui.Component.Emit" else "Ui.Component.Run"
   { ...changes; commands = [A.call op.span name [message]] ++ changes.commands }
 
-focus : Env -> Word -> Result B.Diagnostic Code
-let focus env target =
-  if has target.text env.refs then
-    Ok (A.call target.span "Focus" [A.text target.span target.text])
-  else
-    Err (S.error ("Unknown focus target " ++ target.text) target.span)
+local_command : Env -> Word -> List Word -> Parsed Code
+let local_command env tag words =
+  let (target, after) = List.span (_.text != ")") words
+  match (target, after) with
+  | ([token], [_, ...rest]) when has token.text env.refs ->
+    Ok (A.call tag.span tag.text [A.name token.span token.text], rest)
+  | ([], _) -> Err (S.error "Expected a local ref" tag.span)
+  | (_, []) -> Err (S.error "Expected ) in action" (R.span target))
+  | (_, [_, ..._]) ->
+    let at = R.span target
+    let action_name = if tag.text == "Focus" then "focus" else "scroll"
+    Err (S.error ("Unknown " ++ action_name ++ " target " ++ S.text_of env.block at) at)
 
 action : Env -> Changes -> List Word -> Parsed Changes
 let action env changes = fun
   | [op, brace, ...rest] when [op.text, brace.text] == ["set", "{"] -> writes env changes rest
   | [op, open_, tag, ...rest] when op.text == "emit" && open_.text == "(" ->
     emit env tag rest |> Result.map (fun (msg, after) -> (command op msg changes, after))
-  | [op, l, tag, target, r, ...rest] when op.text == "run"
-    && [l.text, tag.text, r.text] == ["(", "Focus", ")"] ->
-    focus env target |> Result.map (fun msg -> (command op msg changes, rest))
+  | [op, l, tag, ...rest] when [op.text, l.text] == ["run", "("]
+    && List.contains tag.text ["Focus", "Scroll"] ->
+    local_command env tag rest |> Result.map (fun (msg, after) -> (command op msg changes, after))
   | [token, ..._] ->
     Err
       (S.error
-        "Expected set, emit or run (Focus Ref). Use let update for other transitions"
+        "Expected set, emit or run (Focus Ref) or run (Scroll Ref). Use let update for other transitions"
         token.span)
   | [] -> Err (S.error "Expected an action or value" (S.whole env.block))
 

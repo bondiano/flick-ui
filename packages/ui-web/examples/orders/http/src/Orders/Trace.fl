@@ -1,0 +1,43 @@
+/// Host metadata only. Application values, credentials and operation keys
+/// do not belong in the observer or the transport's interaction identifier.
+module Orders.Trace exposing (Observer, Fields, empty, silent, valid)
+
+import Host
+import Orders.Wire as Wire
+
+type alias Fields = {
+  generation : Int
+  revision : Int
+  eventId : Int
+  requestId : Int
+  runId : Int
+  rows : Int
+  sources : Int
+  bytes : Int
+  queueMs : Int
+  command : String
+  policy : String
+} deriving Schema
+
+type alias Observer = String -> String -> Fields ->{State, Host.Clock} Unit
+
+empty : Fields
+let empty = {
+  generation = -1
+  revision = -1
+  eventId = -1
+  requestId = -1
+  runId = -1
+  rows = -1
+  sources = -1
+  bytes = -1
+  queueMs = -1
+  command = ""
+  policy = ""
+}
+
+silent : Observer
+let silent _ _ _ = ()
+
+valid : String -> Bool
+let valid = Wire.valid_trace
