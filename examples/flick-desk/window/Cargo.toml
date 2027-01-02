@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "flick-desk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+desk-agent = { path = "../agent" }
+flick-zgui = { path = "../../../desktop/renderer" }
+
+[profile.dev]
+incremental = false
+debug = 0

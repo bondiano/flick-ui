@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "desk-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flick-desktop-runner = { path = "../../../desktop/runner" }
+libc = { version = "0.2", default-features = false }
+serde_json = "1"
+
+[profile.dev]
+incremental = false
+debug = 0

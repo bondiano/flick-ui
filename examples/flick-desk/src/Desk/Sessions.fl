@@ -1,0 +1,87 @@
+/// Stream identities are independent of selection, view order and the child process.
+module Desk.Sessions exposing (
+  Session,
+  Sessions,
+  Key,
+  Change(..),
+  ResultEvent(..),
+  Command(..),
+  definition,
+  find,
+  owner,
+  active,
+)
+
+import Ui.Store as Store
+
+type alias Key = { id : String; generation : Int }
+
+type alias Session = {
+  key : Key
+  draft : String
+  transcript : String
+  running : Bool
+}
+
+type alias Sessions = List Session
+
+type ResultEvent = Output String | Exited Int | Rejected String | Failed String
+  deriving Eq, Show
+
+type Change = Draft String String | Begin Key String | End Key | Close Key | Deliver Key ResultEvent
+  deriving Eq, Show
+
+type Command = Write Change | Start Key String | Cancel Key
+  deriving Eq, Show
+
+new : String -> Session
+let new id = { key = { id; generation = 0 }; draft = ""; transcript = ""; running = false }
+
+find : Sessions -> String -> Option Session
+let find sessions id = List.find (_.key.id == id) sessions
+
+owner : Session -> Key
+let owner session = { id = session.key.id; generation = session.key.generation + 1 }
+
+active : Session -> Key -> Bool
+let active session key = session.running && session.key == key
+
+append : Session -> String -> Bool -> Session
+let append session line running =
+  let transcript = String.take_right 65536 (session.transcript ++ line ++ "\n")
+  { ...session; transcript; running }
+
+receive : Session -> ResultEvent -> Session
+let receive session = fun
+  | Output text -> append session text true
+  | Exited 0 -> { ...session; running = false }
+  | Exited code -> append session ("Exit " ++ show code) false
+  | Failed reason -> append session ("Failed: " ++ reason) false
+  | Rejected reason -> append session ("Rejected: " ++ reason) false
+
+apply : Change -> Session -> Session
+let apply change session =
+  match change with
+  | Draft id draft -> if session.key.id == id then { ...session; draft } else session
+  | Begin key prompt ->
+    if not session.running && owner session == key then
+      append { ...session; key; draft = "" } ("> " ++ prompt) true
+    else
+      session
+  | Close _ -> session
+  | End key -> if active session key then append session "Stopped" false else session
+  | Deliver key event -> if active session key then receive session event else session
+
+reduce : Sessions -> Change -> Sessions
+let reduce sessions change =
+  match change with
+  | Close key when List.length sessions > 1 -> List.filter (_.key != key) sessions
+  | Close _ -> sessions
+  | Draft _ _ | Begin _ _ | End _ | Deliver _ _ -> List.map (apply change) sessions
+
+definition : Store.Definition Sessions Change
+let definition = {
+  name = "Sessions"
+  init = [new "Alpha", new "Beta"]
+  update = reduce
+}

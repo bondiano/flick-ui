@@ -1,0 +1,18 @@
+module Desk.Selection exposing (Props, Model, Msg(..), Output, Cmd, init, update, view, program)
+
+import Ui.Component
+import Ui.Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component Selection {
+  props { id : String; caption : String }
+  state { selected = "Alpha"; reversed = false }
+
+  on Choose = set { selected = props.id }
+  on Reverse = if reversed then set { reversed = false } else set { reversed = true }
+
+  view = ui {
+    button { on_click = Choose } (text props.caption)
+  }
+}

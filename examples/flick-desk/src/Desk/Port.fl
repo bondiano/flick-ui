@@ -1,0 +1,48 @@
+module Desk.Port exposing (Port, fixture, live)
+
+import Desk.Sessions exposing (Change(..), Key, ResultEvent(..))
+import Int
+import Ui.Desktop as Desktop
+
+type alias Port = {
+  start : Key -> String ->{IO} List Change
+  cancel : Key ->{IO} Unit
+  poll : Unit ->{IO} List Change
+}
+
+fixture : Port
+let fixture = {
+  start = fun key prompt -> [Deliver key (Output ("Echo: " ++ prompt)), Deliver key (Exited 0)]
+  cancel = fun _ -> ()
+  poll = fun _ -> []
+}
+
+encode : Key -> String
+let encode key = key.id ++ "\t" ++ show key.generation
+
+event : String -> String -> ResultEvent
+let event tag value =
+  match tag with
+  | "output" -> Output value
+  | "exit" ->
+    match Int.parse value with
+    | Some code -> Exited code
+    | None -> Failed "Invalid exit status"
+  | "reject" -> Rejected value
+  | _ -> Failed value
+
+decode : String -> List Change
+let decode reply =
+  match String.split "\t" reply with
+  | [id, serial, tag, ...values] ->
+    match Int.parse serial with
+    | Some generation -> [Deliver { id; generation } (event tag (String.join "\t" values))]
+    | None -> []
+  | _ -> []
+
+live : Port
+let live = {
+  start = fun key prompt -> decode (Desktop.request "start" (encode key ++ "\t" ++ prompt))
+  cancel = fun key -> ignore (Desktop.request "stop" (encode key))
+  poll = fun () -> decode (Desktop.request "poll" "")
+}
