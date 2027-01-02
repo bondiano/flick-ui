@@ -38,6 +38,13 @@ if (new URLSearchParams(location.search).has('workspace')) {
     run: work => Workspace.At(work.key)(Counter.Saved(work.count)),
   }));
 }
+if (new URLSearchParams(location.search).has('editors')) {
+  const { inspectEditors } = await import('./editors.mjs');
+  const container = document.createElement('div');
+  container.dataset.uiRoot = 'editors';
+  counter.after(container);
+  roots.set('editors', inspectEditors(container, host));
+}
 const disconnect = Array.from(roots, ([id, root]) => connect(id, root));
 const dispose = panel(roots);
 addEventListener('pagehide', () => {

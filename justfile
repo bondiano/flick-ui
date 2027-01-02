@@ -146,8 +146,8 @@ test-web: build test-go orders-build
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
 
-# Start the development counter, inspector, MCP endpoint and kit page.
-dev *args:
+# Start the inspector, MCP endpoint, isolated Orders pages and kit gallery.
+dev *args: orders-build
     flick build -p ui-kit --target js --warnings-as-errors
     flick dev --project tools/devtools -- {{args}}
 
@@ -196,6 +196,10 @@ orders-check:
 orders-scenario:
     flick test --offline -p ui-test --target vm --native off --filter 'scheduled peers' --forbid-only --warnings-as-errors
     cd {{orders_dir}} && flick test --offline --target vm --native off --filter 'Orders scenario' --forbid-only --warnings-as-errors test/Orders/Scenario*Test.fl
+
+# Validate each recording before generating the isolated portable witnesses.
+orders-replay file="": orders-build
+    node {{orders_dir}}/replay-targets.mjs {{if file == "" { "tools/devtools/fixtures/*.json" } else { quote(file) } }}
 
 # Verify v1 fixtures, keyed commits and peer admission against the Go host.
 orders-wire: orders-build
