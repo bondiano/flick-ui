@@ -1454,6 +1454,7 @@ name = "flick-zgui"
 version = "0.1.0"
 dependencies = [
  "flick-desktop-runner",
+ "parley",
  "zgui",
 ]
 

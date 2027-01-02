@@ -1,0 +1,32 @@
+module Triangle exposing (main)
+
+import Ui.Core as C
+import Ui.Desktop as Desktop
+import Ui.Gpu as G exposing (Point)
+import Ui.Node as N exposing (Node)
+
+type Msg = Place Point | Clear
+
+update : Option Point -> Msg -> C.Next (Option Point) Unit
+let update _ = fun
+  | Place point -> C.stay (Some point)
+  | Clear -> C.stay None
+
+view : Option Point -> Node Msg
+let view position =
+  let triangles =
+    match position with
+    | Some a -> [{ a; b = { x = 120; y = 880 }; c = { x = 880; y = 880 }; fill = 4059345 }]
+    | None -> []
+  let scene = { clear = 990502; pass = G.Flat; triangles }
+  let panel =
+    match G.surface G.Zgui scene Place with
+    | Ok node -> N.keyed "canvas" node
+    | Err reason -> N.text (show reason)
+  N.stack [N.text "Click to place the apex", panel, N.button [N.on_click Clear] [N.text "Clear"]]
+
+program : C.Program (Option Point) Msg (Node Msg) Unit
+let program = { name = "Triangle"; init = Some { x = 500; y = 100 }; update; view }
+
+main : Unit ->{IO, Alloc, State} Unit
+let main () = Desktop.run program

@@ -1,0 +1,62 @@
+module Ui.GpuTest
+
+import Test exposing (expect, to)
+import Ui.Core as C
+import Ui.Gpu as G exposing (Point)
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N exposing (Node)
+
+scene : G.Scene
+let scene = { clear = 0; pass = G.Flat; triangles = [] }
+
+panel : Node Point
+let panel =
+  match G.surface G.Zgui scene identity with
+  | Ok surface -> N.keyed "surface" surface
+  | Err reason -> N.text (show reason)
+
+program : C.Program Point Point (Node Point) Unit
+let program = {
+  name = "Replay"
+  init = { x = 0; y = 0 }
+  update = fun _ p -> C.stay p
+  view = fun p ->
+    let label = N.keyed "label" (N.stack [N.text (show p.x)])
+    if p.x == 0 then
+      N.stack [label, panel]
+    else if p.x == 1 then
+      N.stack [label]
+    else
+      N.stack [panel, label]
+}
+
+suite "GPU scene data without a graphics host" {
+  test "local pointer moves a keyed surface, replay is pure, removal revokes input" {
+    let root = H.mount program
+    let id = BindingId 0
+    ignore (H.dispatch root id (N.InputEvent "-1 100"))
+    expect (Log.length (H.log root)) |> to.equal 0
+    ignore (H.dispatch root id (N.InputEvent "550 700"))
+    expect (H.binding_ids root) |> to.equal [id]
+    expect (Log.replay program.update program.init (H.log root)) |> to.equal ({ x = 550; y = 700 }, [])
+    ignore (H.dispatch root id (N.InputEvent "1 0"))
+    ignore (H.dispatch root id (N.InputEvent "500 500"))
+    expect (H.binding_ids root) |> to.equal []
+    expect (Log.length (H.log root)) |> to.equal 2
+    ignore (H.send root (Log.FromCommand "restore") { x = 5; y = 2 })
+    expect (H.binding_ids root) |> to.equal [BindingId 1]
+    H.close root
+    H.close root
+    expect (H.stats root).live_nodes |> to.equal 0
+  }
+
+  test "unsupported host and invalid colour fail at construction" {
+    let failure = fun host value ->
+      match G.surface host value identity with
+      | Ok _ -> None
+      | Err reason -> Some reason
+    expect (failure (G.Unsupported "terminal") scene) |> to.equal (Some (G.UnsupportedHost "terminal"))
+    expect (failure G.Zgui { ...scene; clear = 16777216 }) |> to.equal (Some G.InvalidScene)
+  }
+}
