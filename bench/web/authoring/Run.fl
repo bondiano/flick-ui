@@ -1,0 +1,14 @@
+/// Identical in-memory operations for both declarations.
+module Orders.Run exposing (call)
+
+import Orders.Contract as Contract
+import Orders.Requests as R exposing (Handlers)
+
+call : R.Cmd -> R.Msg
+let call cmd =
+  let handlers = {
+    load_orders = fun _ -> { count = 1; revision = 1 }
+    ship_order = Contract.Committed _ 1
+    receipt = Contract.Committed _ 1
+  }
+  provide Handlers handlers { R.perform cmd }

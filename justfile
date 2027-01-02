@@ -201,6 +201,20 @@ orders-scenario:
 orders-replay file="": orders-build
     node {{orders_dir}}/replay-targets.mjs {{if file == "" { "tools/devtools/fixtures/*.json" } else { quote(file) } }}
 
+# No wall-clock gate. Smoke checks invariants on the real server and browser.
+orders-bench-smoke: orders-build
+    node bench/web/orders.mjs --smoke
+    node --expose-gc bench/web/history.mjs --smoke
+
+orders-bench: orders-build
+    RESULTS=.flick/orders.json node bench/web/orders.mjs
+    RESULTS=.flick/orders-tails.json node bench/web/orders.mjs --tails
+
+orders-history: orders-build
+    node --expose-gc bench/web/history.mjs
+    node bench/web/history-authoring.mjs
+    node bench/web/go-profile.mjs
+
 # Verify v1 fixtures, keyed commits and peer admission against the Go host.
 orders-wire: orders-build
     node --test --test-name-pattern='wire v1:' {{orders_dir}}/orders.test.mjs
@@ -208,6 +222,10 @@ orders-wire: orders-build
 # Print the local browser and Go observations for one interaction.
 orders-trace: orders-build
     node --test --test-name-pattern='trace:' {{orders_dir}}/orders.test.mjs
+
+# Compare the same dispatch workload with tracing off, on and sampled.
+trace-bench: build
+    node bench/web/trace.mjs
 
 # Verify shared orders, revocation and foreground recovery across isolated browsers.
 orders-sharing: orders-build
@@ -236,15 +254,16 @@ model: lean
 # Include the headless browser checks in the JS end-to-end entry point.
 e2e-js: test-js test-web
 
-# Report raw and compressed module sizes without pulling in a bundler.
-bundle-size: build
+# Report module sizes and complete release payloads including the JS runtime.
+bundle-size: build orders-build
+    just build-web bench/web
     flick build -p ui-kit --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-kit"
     flick build -p ui-web --profile release --target js --warnings-as-errors --out-dir "$PWD/.flick/release-web"
     node scripts/bundle-size.mjs
     node tools/components/size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web orders-test native-demo
+ci: check build test contracts test-web orders-test orders-bench-smoke native-demo
 
 # Independent portable expectations, also executed by the mobile hosts.
 native-demo:
