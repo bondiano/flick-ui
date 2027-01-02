@@ -1,79 +1,104 @@
 # Headless frame budget · Бюджет кадра без окна
 
-Follow the [VM source setup](../../desktop/runner/README.md), then run from
-the repository root with Node.js available.
+Use Flick 0.5.0, Rust, Git, Node.js and just. The [runner](../../desktop/runner/README.md)
+extracts its [pinned VM](../../desktop/runner/lang.rev) on the first run.
 
 ```sh
 just perf
 just ratchet
-# Quick diagnostic run with an unoptimized Rust host
-DESKTOP_PROFILE=debug DESKTOP_FRAMES=2 DESKTOP_WARMUP=1 just perf
 node --test tools/perf/ratchet.test.mjs
+# Short control run with the original Flick lists, on the same VM and host
+DESKTOP_EXECUTOR=reference-list DESKTOP_WARMUP=1 DESKTOP_LIST_FRAMES=3 DESKTOP_FRAMES=36 just perf
+# Debug the host
+DESKTOP_PROFILE=debug DESKTOP_FRAMES=2 DESKTOP_WARMUP=1 just perf
 ```
 
-`just perf` builds release Flick images and, by default, a release Rust host.
-It runs one deterministic series per scenario after five warmup frames and
-samples 120 frames. Set `DESKTOP_WARMUP` and `DESKTOP_FRAMES` to change this.
-Use `DESKTOP_LIST_FRAMES` to shorten only the expensive sort during diagnostics.
-Repeat the command in fresh processes on a quiet machine. Archive
-`bench/desktop/dist/results.json` before the next run. It contains the raw
-samples, machine, source revisions, toolchains and profiles.
-`CARGO_TARGET_DIR` can select an existing build cache.
+## Boundary and verification
 
-## Measurement
+`just perf` builds release images and a release Rust host. It loads one VM
+per scenario and samples 120 frames after five warmups. Each frame starts
+at `EmbeddedVm::start_call` with its frame number and ends after the host
+has decoded, compared and applied the projected rows and removed missing keys.
+This includes VM execution, native operations, transfer and retained updates.
+The timer excludes image loading, checks of the resulting screen and pixel
+presentation. A passing run establishes a headless budget. It cannot establish
+a display's refresh rate or interactive latency in Desk.
 
-Flick 0.5.0's public embed API uses Reference. Each scenario loads once.
-The timed path starts at submitting the input and ends after the Rust
-host has applied the returned cells. It excludes VM loading, validation of
-the result and window presentation. The benchmark binary counts calls to
-System alloc, alloc_zeroed and realloc. These are allocation counts, not
-net live bytes. Percentiles use nearest ranks. Do not mix executor or
-profile series, or interpret a VM budget as measured display refresh.
-
-| Series | Work inside each frame | Independent checks |
+| Series | Work inside each frame | Independent expectations after each frame |
 | --- | --- | --- |
-| list | Permute 10,000 rows with stride 197, sort, filter and recompute text | All 8,000 visible IDs in order and each text value |
-| widgets | Recompute and apply 1,000 keyed labels | Stable IDs, patch count and all labels |
-| stream | Fold 83 or 84 numbered events each tick over a virtual 120 Hz clock | Count and arithmetic sum for each batch, exactly 10,000 events per 120 ticks |
+| list | Generate 10,000 rows with stride 197, sort, filter and recompute text | All 8,000 visible IDs in order, active count, patches and every label |
+| widgets | Recompute and diff 1,000 keyed labels | Stable IDs, patch count and all labels |
+| stream | Aggregate 83 or 84 numbered events per virtual tick | Count and arithmetic sum for each batch, exactly 10,000 events per 120 ticks |
 | history | Click Counter through the real mailbox, VM, Ui.Host log and commit receipt | Incremented text every frame, first and last quarter means, clean teardown |
 
-The first three series isolate projection and retained cell updates. The
-separate history probe includes worker scheduling. The message log appends
-to a list, and command delivery traverses prior entries. Compare the first
-and last quarters of a long history independently of the three targets.
+Both [Columns.fl](src/Columns.fl) and [Frames.fl](src/Frames.fl) run on
+Reference. The default `vm-int-columns` series opts into the Rust embed
+service `host:int-columns`. Flick decides the input range, permutation,
+sorting, predicate, projections, time windows and reductions. The service
+operates on immutable packed integers, one native operation per call. It
+counts occurrences for dense keys and falls back to comparison sort for
+sparse or signed values. Each projected pair carries a little-endian i32
+key, one byte of length and the decimal text. The stream returns two ordinary
+tuples. Neither the VM service nor the host caches answers between frames.
 
-## Regression policy and migration
+`reference-list` keeps the original per-element Flick implementation as
+a control. The change requires opting into bulk operations in the program
+and registering the service in the embedder. Ordinary lists still use the
+existing runtime. The host now retains decimal text in place by key across
+both series. The separate history probe still runs the full application
+on a worker thread, including scheduling and log traversal. It has no
+8.3 ms gate.
 
-[Budgets](../../tools/perf/budgets.json) start in report mode. Missing or
-invalid data is a failure even there. On a named reference machine, require
-repeated release runs of at least 100 measured frames before setting
-`enforce` for one workload. Once enabled, a p99 above 8.3 ms fails
-`just ratchet`. Keep the old raw report before changing VM revision,
-executor, compiler settings or workload. Start a new series and re-establish
-the baseline on that machine. There is no migration of application data.
+## Reading reports and migrating
 
-## Как читать результаты
+`bench/desktop/dist/results.json` contains raw nanoseconds, calls to
+System alloc, alloc_zeroed and realloc, source revisions, toolchains and
+profiles. Control and debug runs write `diagnostic.json` instead. Archive
+each report before the next run. Use `DESKTOP_WARMUP`, `DESKTOP_FRAMES`
+and `DESKTOP_LIST_FRAMES` to adjust the counts and `CARGO_TARGET_DIR` to
+select the build cache. Compare runs with matching profiles, VM tier and
+executor on a quiet machine. Times include scheduling stalls.
 
-`just perf` собирает образ Flick в release и запускает Reference через
-публичный embed API. По умолчанию на сценарий приходится пять кадров
-прогрева и 120 измеренных кадров. Результаты и исходные замеры лежат
-в `bench/desktop/dist/results.json`. Перед повтором сохраните копию файла.
-Время отсчитывается от передачи входа до применения изменений в хосте.
-Запуск VM и вывод пикселей не входят в замер. Считаются выделения памяти
-и перераспределения, а не изменение числа занятых байтов.
+The [ratchet](../../tools/perf/ratchet.mjs) recomputes nearest-rank p50 and
+p99 and mean allocation counts from raw frames. It rejects missing or
+inconsistent data even in report mode. Each enforced [budget](../../tools/perf/budgets.json)
+requires at least 100 release samples in the default series and p99 at or
+below 8.3 ms. Establish repeatability on the same machine before enabling
+a budget. The [workflow](../../.github/workflows/perf.yml) retains three
+fresh processes as separate reports. Historical list reports cannot stand
+in for an enforced column run. No application data migration is needed.
 
-Сценарии проверяют сортировку и фильтрацию 10 000 строк, изменения текста
-1 000 виджетов и обработку 10 000 событий за виртуальную секунду.
-Отдельный прогон счётчика сравнивает начало и конец истории реального
-корня. Сравнивать стоит серии одного профиля и исполнителя.
+This is an opt-in embed service and a headless host representation change.
+The portable update, view, binding lifetimes and replay rules are unchanged.
+There is no new evaluation or ownership rule for the reference model or Lean.
 
-Сейчас пороги справочные. На эталонной машине после повторяемых release-
-прогонов минимум по 100 кадров можно включить `enforce` для конкретного
-сценария. Тогда `just ratchet` отклонит p99 выше 8,3 мс. При смене VM,
-профиля или нагрузки исходные результаты сохраняют и начинают новую
-серию. Бюджет кадра VM сам по себе не подтверждает 120 кадров/с в окне.
+## Измерение и переход
 
-## Observed release run · Результаты замера
+`just perf` запускает Reference через API встраивания. По умолчанию после
+пяти кадров прогрева стенд измеряет 120 кадров каждого сценария. В серии
+`vm-int-columns` программа Flick определяет диапазоны, порядок операций,
+условие фильтра и агрегацию. Она вызывает операции Rust над столбцами через
+`host:int-columns`. Хост сравнивает десятичные подписи по ключам и удаляет
+исчезнувшие ячейки. Время от отправки номера кадра до этих изменений включает
+вызовы службы и передачу результата. В этот интервал не входят загрузка
+образа, проверка ответа и вывод пикселей.
+
+Для перехода на столбцы нужно зарегистрировать службу в хосте и использовать
+её операции в программе. Исходная реализация на списках доступна через
+`DESKTOP_EXECUTOR=reference-list`. Обычные списки исполняются по-прежнему.
+Изменений в переносимой модели, правилах воспроизведения и доказательствах
+Lean нет. Миграция данных приложений не нужна.
+
+В `bench/desktop/dist/results.json` хранятся исходные замеры, версии и число
+выделений памяти на кадр. Отладочные и контрольные запуски пишут
+`diagnostic.json`. Проверка `just ratchet` пересчитывает процентили и среднее
+число выделений. Для включённого порога требуется не менее 100 кадров в
+release и p99 до 8,3 мс включительно. Сравнивайте повторные замеры одного
+исполнителя на одной машине. Задержки планировщика входят в результат.
+Проба истории приложения учитывает очередь событий и не входит в три
+целевых сценария. Бюджет без окна не гарантирует 120 кадров/с на дисплее.
+
+## Original list series · Исходная серия со списками
 
 [Raw samples](m4-max-reference.json) from UI
 `e95bfdd0dba385d825a4b8ac2f14757638b43188` and VM
@@ -93,8 +118,7 @@ None of the three target series met 8.3 ms at p99.
 
 The history probe averaged 37.376 ms for the first 30 frames and
 27.284 ms for the last 30. A single noisy run cannot establish how the
-cost changes over longer histories. To check the saved report directly,
-run `node tools/perf/ratchet.mjs bench/desktop/m4-max-reference.json`.
+cost changes over longer histories. The raw data is preserved for historical comparison.
 
 Измерения сделаны под нагрузкой во время других сборок. В таблице приведены
 миллисекунды и среднее число выделений памяти на кадр. Ни один из трёх

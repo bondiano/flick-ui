@@ -1,8 +1,8 @@
 # Flick desktop hosts
 
-Use Flick 0.5.0, Rust, Git and a local checkout of `bondiano/flick-lang`
-containing its v0.5.0 tag. The default checkout is `../flick-lang`.
-To use a different checkout set `FLICK_LANG` to its absolute path.
+Use Flick 0.5.0, Rust and Git. The VM uses a [pinned commit](runner/lang.rev)
+based on 0.5.0. Preparation prefers a local `bondiano/flick-lang` checkout
+at `FLICK_LANG` (default `../flick-lang`) and otherwise fetches the commit.
 Run `just setup` from the repository root. Preparation extracts the pinned
 VM sources without changing the source checkout. The renderer also fetches
 zgui commit `6fabe3ba2758bb132260ca18dd43ec3aa05eaf9b` into `.flick/zgui`.
