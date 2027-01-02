@@ -90,3 +90,91 @@ test('SIGINT restores an already raw input to its original state', async () => {
   await terminal.done;
   assert.equal(io.input.isRaw, true);
 });
+
+function control(id, tag, attrs = {}) {
+  const events = ['focus', 'keydown', 'click', 'input', 'submit', 'blur'].map(name => ({ name, id }));
+  return { id, tag, parent: -1, text: '', events,
+    attrs: Object.entries(attrs).map(([name, value]) => ({ name, value })) };
+}
+
+function fixture(items) {
+  const events = [];
+  const session = {
+    items, events,
+    screen: () => session.items,
+    focus: id => { events.push(['target', id]); return true; },
+    dispatch: id => name => value => { events.push([name, id, value]); return false; },
+    resize: () => () => false,
+    close: () => {},
+  };
+  return session;
+}
+
+test('disabled roots never receive key, click, submit or edit events', async () => {
+  for (const tag of ['button', 'input']) {
+    const io = tty();
+    const session = fixture([control(1, tag, { disabled: 'true' })]);
+    const terminal = await attach(session, io);
+    io.input.write('x\r \x1b');
+    await terminal.done;
+    assert.deepEqual(session.events.filter(([name]) => name !== 'target'), []);
+    io.restored();
+  }
+});
+
+test('a root outside the tab order only receives shortcuts', async () => {
+  const io = tty();
+  const session = fixture([control(5, 'stack')]);
+  const terminal = await attach(session, io);
+  io.input.write('\r\x1b');
+  await terminal.done;
+  assert.deepEqual(session.events.filter(([name]) => name !== 'target'),
+    [['keydown', 5, 'Enter'], ['keydown', 5, 'Escape']]);
+});
+
+test('automatic focus dispatches once per selection and paints the committed response', async () => {
+  const io = tty();
+  const session = fixture([control(1, 'input'), control(2, 'input')]);
+  const dispatch = session.dispatch;
+  session.dispatch = id => name => value => {
+    if (name === 'focus') session.items = [control(id, 'input', { value: 'ready' + id })];
+    return dispatch(id)(name)(value);
+  };
+  const terminal = await attach(session, io);
+  assert.match(io.writes.join(''), /ready1/);
+  const before = io.writes.length;
+  session.items = [control(2, 'input')];
+  terminal.refresh();
+  terminal.refresh();
+  io.input.write('\x1b');
+  await terminal.done;
+  assert.deepEqual(session.events.filter(([name]) => name === 'focus'), [['focus', 1, ''], ['focus', 2, '']]);
+  assert.deepEqual(io.writes.slice(before, -1), ['\x1b[1;8H2']);
+  io.restored();
+});
+
+test('close during resize leaves the shell restoration as the final write', async () => {
+  const io = tty();
+  const session = fixture([]);
+  session.resize = () => () => { queueMicrotask(() => terminal.close()); return true; };
+  const terminal = await attach(session, io);
+  io.output.emit('resize');
+  await terminal.done;
+  assert.ok(io.writes.at(-1).endsWith('\x1b[?1049l'));
+  io.restored();
+});
+
+test('keydown disabling the target prevents default click on the previous frame', async () => {
+  const io = tty();
+  const session = fixture([control(1, 'button')]);
+  const dispatch = session.dispatch;
+  session.dispatch = id => name => value => {
+    if (name === 'keydown') session.items = [control(id, 'button', { disabled: 'true' })];
+    return dispatch(id)(name)(value);
+  };
+  const terminal = await attach(session, io);
+  io.input.write('\r\x1b');
+  await terminal.done;
+  assert.deepEqual(session.events, [['target', 1], ['focus', 1, ''], ['keydown', 1, 'Enter'], ['target', -1]]);
+  io.restored();
+});

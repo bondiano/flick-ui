@@ -56,6 +56,7 @@ export async function attach(session, { input = process.stdin, output = process.
   const fail = error => close(error);
   const resize = () => enqueue(async () => {
     await runPromise(() => session.resize(output.columns)(output.rows));
+    if (closing) return;
     previous = [];
     write('\x1b[2J');
     await paint();
@@ -85,18 +86,33 @@ export async function attach(session, { input = process.stdin, output = process.
 
   async function emit(node, name, value = '') {
     for (let current = node; current && !closing; current = current.parent) {
+      if ('disabled' in current.attrs) continue;
       const binding = current.events.find(event => event.name === name);
       if (binding) return runPromise(() => session.dispatch(binding.id)(name)(value));
     }
     return false;
   }
 
-  async function paint() {
-    const next = tree(await runPromise(session.screen));
+  async function focus(next, id) {
     if (closing) return;
-    if (!next.controls.includes(active)) {
-      active = next.controls[0];
-      await runPromise(() => session.focus(active ?? -1));
+    const applied = await runPromise(() => session.focus(id ?? -1));
+    if (!applied || closing) return;
+    active = id;
+    if (id !== undefined) await emit(next.nodes.get(id), 'focus');
+  }
+
+  async function paint() {
+    if (closing) return;
+    let next = tree(await runPromise(session.screen));
+    if (closing) return;
+    if (!next.controls.includes(active) && active !== next.controls[0]) {
+      await focus(next, next.controls[0]);
+      if (closing) return;
+      // The focus handler may itself commit a different tree. Paint its
+      // result without recursively starting a new focus cycle.
+      next = tree(await runPromise(session.screen));
+      if (closing) return;
+      if (!next.controls.includes(active)) active = undefined;
     }
     for (const id of cursors.keys()) if (!next.nodes.has(id)) cursors.delete(id);
     const cells = layout(next, output.columns || 80, output.rows || 24, active, cursors);
@@ -111,15 +127,22 @@ export async function attach(session, { input = process.stdin, output = process.
     if (ids.length < 2) return;
     const next = ids[(ids.indexOf(active) + delta + ids.length) % ids.length];
     await emit(frame.nodes.get(active), 'blur');
-    if (closing || !await runPromise(() => session.focus(next))) return;
-    active = next;
-    await emit(frame.nodes.get(next), 'focus');
+    if (closing) return;
+    const current = tree(await runPromise(session.screen));
+    if (current.controls.includes(next)) await focus(current, next);
   }
 
   async function handle(key) {
-    const node = frame.nodes.get(active) ?? frame.roots[0];
-    if (await emit(node, 'keydown', key)) return paint();
+    const target = frame.nodes.get(active) ?? frame.roots[0];
+    if (await emit(target, 'keydown', key)) return paint();
+    if (closing) return;
+    // A non-cancelling key handler can still remove or disable a control.
+    // The fallback root handles shortcuts only, never default activation.
+    frame = tree(await runPromise(session.screen));
+    if (closing) return;
+    const node = frame.controls.includes(active) ? frame.nodes.get(active) : undefined;
     if (key === 'Escape') { close(); return; }
+    if (!node) return paint();
     if (key === 'Tab' || key === 'ArrowDown') await move(1);
     else if (key === 'Shift+Tab' || key === 'ArrowUp') await move(-1);
     else if (node?.tag === 'input') {
