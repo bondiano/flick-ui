@@ -1,0 +1,55 @@
+/// Interrupt and close a real suspended component call. The test peer never
+/// returns input, so either path must release its own renderer.
+module WindowLifetime exposing (main)
+
+import App
+import Bytes
+import Effect
+import Host
+import Ui.Desktop.Window.Raw as Raw
+
+require : Bool -> String ->{; AppError} Unit
+let require ok message = if not ok then App.fail message
+
+open_peer : Unit ->{IO, Async; AppError} Int
+let open_peer () =
+  let owner = Raw.open "Lifetime"
+  let batch = "2:v11:" ++ show owner ++ "1:11:02:-14:text1:X1:01:0"
+  require (Raw.commit owner (Bytes.encode_utf8 batch)) "missing first frame"
+  owner
+
+close_wait : Int ->{IO, Async; AppError} Unit
+let close_wait owner = scope group {
+  let closer =
+    Fiber.spawn
+      group
+      (fun _ -> ())
+      (task {
+        Effect.yield_now ()
+        Raw.close owner
+      })
+  let message = Raw.receive owner
+  require (Fiber.join closer) "first close failed"
+  require (Bytes.length message == 0) "close did not wake the waiter"
+  require (not (Raw.close owner)) "duplicate close"
+}
+
+cancel_wait : Int ->{IO, Async; AppError} Unit
+let cancel_wait owner = scope group {
+  let waiting = Fiber.spawn group (fun _ -> ()) (task { Raw.receive owner })
+  Effect.yield_now ()
+  Effect.yield_now ()
+  Effect.yield_now ()
+  Fiber.interrupt waiting
+  require (not (Raw.close owner)) "cancel left an active attachment"
+}
+
+main : Unit ->{IO, Async; AppError} Unit
+let main () =
+  let first = open_peer ()
+  close_wait first
+  let second = open_peer ()
+  require (second != first) "reused owner"
+  require (not (Raw.close first)) "stale close reached a fresh window"
+  cancel_wait second
+  Host.raw_stdout_line "closed and cancelled"

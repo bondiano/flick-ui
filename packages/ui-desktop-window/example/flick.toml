@@ -1,0 +1,22 @@
+schema-version = 1
+
+[project]
+kind = "app"
+entry = "WindowCounter"
+
+[build]
+target = "vm"
+environment = "vm/desktop"
+
+[dependencies]
+std = "0.5.0"
+ui-desktop-window = { path = ".." }
+desktop-examples = { path = "../../../desktop/runner/examples" }
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4

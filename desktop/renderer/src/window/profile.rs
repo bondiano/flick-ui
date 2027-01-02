@@ -1,6 +1,6 @@
 //! One outstanding Reorder at a time. Only a presented, mounted change advances
 //! the driver. All presentations count towards the external GPU trace serial.
-use super::{Window, input, run};
+use super::{Source, Window, input, run};
 use flick_desktop_runner::SendError;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,7 +28,12 @@ pub fn profile_desk(
         session: RefCell::new(None),
         passed: Cell::new(false),
     });
-    run(image, "Main".into(), None, None, Some(probe.clone()))?;
+    run(
+        Source::Image(image, None),
+        "Main".into(),
+        None,
+        Some(probe.clone()),
+    )?;
     if !probe.passed.get() {
         return Err("Desk profile did not complete".into());
     }

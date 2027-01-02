@@ -2,7 +2,7 @@
 
 The Rust workspace under `desktop/` links the public `flick_vm::embed` API from
 a [pinned revision](lang.rev) based on Flick 0.5.0. The host owns the event loop. Stock `flick run` has no
-`host:desktop` provider. Use the external runner for these examples.
+`host:desktop` provider. Use the external runner for these examples or the [stock VM package](../../packages/ui-desktop-window/README.md) for a document window.
 
 From the repository root with Flick 0.5.0, Rust and Git:
 

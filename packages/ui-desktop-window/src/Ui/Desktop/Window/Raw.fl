@@ -1,0 +1,20 @@
+/// The VM validates these four signatures against the pinned component.
+module Ui.Desktop.Window.Raw exposing (open, commit, receive, close)
+
+import Bytes exposing (Bytes)
+
+open : String ->{IO} Int
+foreign open from "plugin:ui_window" "open"
+  arity 1
+
+commit : Int -> Bytes ->{IO, Async} Bool
+foreign commit from "plugin:ui_window" "commit"
+  arity 2
+
+receive : Int ->{IO, Async} Bytes
+foreign receive from "plugin:ui_window" "receive"
+  arity 1
+
+close : Int ->{IO} Bool
+foreign close from "plugin:ui_window" "close"
+  arity 1

@@ -1,0 +1,7 @@
+module WindowCounter exposing (main)
+
+import Counter
+import Ui.Desktop.Window as Window
+
+main : Unit ->{IO, Alloc, State, Async; AppError} Unit
+let main () = Window.run "Counter" Counter.program

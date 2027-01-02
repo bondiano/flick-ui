@@ -6,7 +6,24 @@
 написаны на Flick в [src](src). По умолчанию приложение отвечает эхом
 и не запускает агент.
 
-## Запуск
+## Штатная VM
+
+Из корня репозитория на macOS соберите [штатный CLI и zgui](../../packages/ui-desktop-window/README.ru.md).
+Установленный ранее релиз 0.5.0 ещё не поддерживает импорт `host-document`.
+
+```sh
+just stock-setup
+export PATH="$PWD/.flick/stock/bin:$PATH"
+export FLICK_STORE="$PWD/.flick/store" FLICK_NO_CHECKOUT_STD=1
+cd examples/flick-desk/desktop
+flick run --target vm
+```
+
+После установки из корня достаточно `just desk-stock`. Приложение использует
+общий [модуль хранилища и команд](src/Desk/Root.fl). Ответы формируются
+локально. Для настоящего агента используйте внешний runner.
+
+## Внешний runner
 
 Нужны Flick 0.5.0, Rust с Cargo, Python 3 и репозиторий `flick-lang` с
 ревизией из [prepare.sh](../../desktop/runner/prepare.sh). Если он находится

@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 pub mod surface;
 mod window;
-pub use window::{open, open_service, profile_desk, smoke};
+pub use window::{document, open, open_service, profile_desk, smoke};
 
 #[derive(Default)]
 struct Tree {
     nodes: HashMap<i32, Node>,
     children: HashMap<i32, Vec<i32>>,
+    last_binding: Option<i32>,
 }
 
 fn attr<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
@@ -42,7 +43,10 @@ fn surface_node(node: &Node) -> bool {
 
 impl Tree {
     fn stage(&self, nodes: &[Node]) -> Result<Self, String> {
-        let mut next = Self::default();
+        let mut next = Self {
+            last_binding: self.last_binding,
+            ..Self::default()
+        };
         let mut ancestry = vec![-1];
         let mut bindings = HashSet::new();
         for node in nodes {
@@ -76,17 +80,34 @@ impl Tree {
             while ancestry.last().is_some_and(|parent| *parent != node.parent) {
                 ancestry.pop();
             }
-            if ancestry.is_empty() || (node.parent == -1 && !next.nodes.is_empty()) {
+            if ancestry.is_empty()
+                || ancestry.len() > 256
+                || (node.parent == -1 && !next.nodes.is_empty())
+            {
                 return Err(format!("invalid preorder at {id}"));
             }
             for (event, binding) in &node.events {
-                if !matches!(
-                    event.as_str(),
-                    "click" | "input" | "submit" | "key" | "enter" | "leave" | "focus" | "blur"
-                ) || !bindings.insert(*binding)
+                if *binding < 0
+                    || !matches!(
+                        event.as_str(),
+                        "click" | "input" | "submit" | "key" | "enter" | "leave" | "focus" | "blur"
+                    )
+                    || !bindings.insert(*binding)
                 {
                     return Err(format!("invalid binding {binding} on {id}"));
                 }
+                // Ui.Host allocates monotonically. A callback captured by a
+                // former control can never be redirected or resurrected.
+                if self.last_binding.is_some_and(|last| *binding <= last)
+                    && !self.nodes.get(&id).is_some_and(|old| {
+                        old.events
+                            .iter()
+                            .any(|(name, b)| b == binding && name == event)
+                    })
+                {
+                    return Err(format!("reused binding {binding} on {id}"));
+                }
+                next.last_binding = next.last_binding.max(Some(*binding));
             }
             if !matches!(node.tag.as_str(), "text" | "input" | "image") && !surface_node(node) {
                 ancestry.push(id);
@@ -133,6 +154,22 @@ mod tests {
             events: vec![],
         }
     }
+    #[test]
+    fn bindings_cannot_be_reassigned_or_restored_after_revocation() {
+        let mut parent = node(0, -1, "stack");
+        let mut child = node(1, 0, "button");
+        child.events.push(("click".into(), 5));
+        let tree = Tree::default()
+            .stage(&[parent.clone(), child.clone()])
+            .unwrap();
+        let removed = tree.stage(&[parent.clone()]).unwrap();
+        assert!(removed.stage(&[parent.clone(), child.clone()]).is_err());
+        parent.events = child.events.clone();
+        assert!(tree.stage(&[parent]).is_err());
+        child.events[0].0 = "focus".into();
+        assert!(tree.stage(&[node(0, -1, "stack"), child]).is_err());
+    }
+
     #[test]
     fn reorder_changes_order_and_routes_only_current_bindings() {
         let list = node(0, -1, "list");

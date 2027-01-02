@@ -1,0 +1,32 @@
+schema-version = 1
+
+[package]
+name = "ui-desktop-window"
+version = "0.1.0"
+flick = ">=0.5, <0.6"
+when = "vm"
+vm-plugin = "plugin"
+
+[project]
+kind = "lib"
+
+[host]
+name = "desktop"
+backend = "flick/vm"
+unsupported-constructors = ["Ui.Node.Html"]
+
+[build]
+target = "vm"
+
+[dependencies]
+std = "0.5.0"
+ui-core = { path = "../ui-core" }
+ui-desktop = { path = "../../desktop/runner/flick" }
+
+[lint]
+no-let-assert = true
+short-functions = "require"
+max-function-lines = 60
+max-nesting = 4
+max-complexity = 10
+max-params = 4

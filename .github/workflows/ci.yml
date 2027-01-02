@@ -70,7 +70,7 @@ jobs:
   desktop:
     name: External VM, Desk and zgui
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       FLICK_LANG: .flick/lang-src
       CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/target
@@ -101,13 +101,18 @@ jobs:
           just desk-test
           just renderer-test
           cargo test --locked --manifest-path packages/ui-desktop-wasm/adapter/Cargo.toml
-      - name: Check both VM tiers on a trapping component and guard browser dependencies
+      - name: Build the stock desktop CLI and test the document protocol on both tiers
         run: |
           rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          just stock-setup
+          just stock-test
+      - name: Check both VM tiers on a trapping component and guard browser dependencies
+        run: |
+          export PATH="$PWD/.flick/stock/bin:$PATH"
           flick install --locked --project packages/ui-desktop-wasm/example
           bash packages/ui-desktop-wasm/build.sh --trap-fixture
-          FLICK_TEST_TRAP=1 just test-desktop-wasm
+          FLICK_TEST_TRAP=1 just --set local_bin "$PWD/.flick/stock/bin" test-desktop-wasm
           # The upstream test invokes cargo tree. Run it without compiling a second native VM.
-          export CARGO_MANIFEST_DIR="$PWD/.flick/desktop-lang/vm/flick-vm"
+          export CARGO_MANIFEST_DIR="$PWD/.flick/desktop-sdk/vm/flick-vm"
           rustc --edition 2024 --test "$CARGO_MANIFEST_DIR/tests/wasm_deps.rs" -o .flick/wasm-deps
           .flick/wasm-deps

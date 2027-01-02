@@ -1,0 +1,72 @@
+/// Stock VM desktop host. The renderer acknowledges a whole frame before
+/// the next command runs or another event can reach the mounted root.
+module Ui.Desktop.Window exposing (run, run_root)
+
+import App
+import Bytes
+import Scope
+import Ui.Core exposing (Program)
+import Ui.Desktop.Wasm.Wire as Wire
+import Ui.Desktop.Window.Raw as Raw
+import Ui.Host as H exposing (MountedRoot)
+import Ui.Log as Log
+import Ui.Node exposing (Node)
+
+type alias Execute cmd msg = cmd ->{IO, Alloc, State} Option msg
+
+type alias Session m e c = {
+  owner : Int
+  root : MountedRoot m e c
+  execute : Execute c e
+}
+
+flush : Session m e c ->{IO, State, Async} Bool
+let flush session = Raw.commit session.owner (Wire.batch session.owner (H.snapshot session.root))
+
+receive : Session m e c ->{IO, Alloc, State, Async; AppError} Bool
+let receive session =
+  let bytes = Raw.receive session.owner
+  if Bytes.length bytes == 0 then
+    false
+  else
+    match Wire.decode session.owner bytes with
+    | None -> App.fail "invalid desktop input"
+    | Some (id, snapshot) ->
+      ignore (H.dispatch session.root id snapshot)
+      true
+
+advance : Session m e c -> List c ->{IO, Alloc, State, Async; AppError} Option (List c)
+let advance session = fun
+  | [] -> if receive session then Some [] else None
+  | [command, ...rest] ->
+    match session.execute command with
+    | None -> Some rest
+    | Some msg ->
+      ignore (H.send session.root (Log.FromCommand "desktop") msg)
+      Some rest
+
+loop : Session m e c -> Int -> List c ->{IO, Alloc, State, Async; AppError} Unit
+let rec loop session cursor pending =
+  let before = (H.stats session.root).commits
+  match advance session pending with
+  | None -> ()
+  | Some rest ->
+    if (H.stats session.root).commits == before then
+      loop session cursor rest
+    else if flush session then
+      let entries = Log.entries (H.log session.root)
+      let commands = List.flat_map .commands (List.drop cursor entries)
+      loop session (List.length entries) (List.append rest commands)
+
+/// Takes ownership of the root, including its subscriptions, even if open fails.
+run_root : String -> MountedRoot m e c -> Execute c e ->{IO, Alloc, State, Async; AppError} Unit
+let run_root title root execute = scope {
+  Scope.defer (fun _ -> H.close root)
+  let owner = Raw.open title
+  Scope.defer (fun _ -> ignore (Raw.close owner))
+  let session = { owner; root; execute }
+  if flush session then loop session (Log.length (H.log root)) []
+}
+
+run : String -> Program m e (Node e) Unit ->{IO, Alloc, State, Async; AppError} Unit
+let run title program = run_root title (H.mount program) (fun _ -> None)

@@ -1,5 +1,6 @@
 //! Single-owner VM session. Window objects stay on the calling thread.
 #![forbid(unsafe_code)]
+mod document;
 mod mailbox;
 mod worker;
 

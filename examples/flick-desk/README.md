@@ -6,7 +6,24 @@ Flick Desk is a two-session VM example. The interface, state and session port
 are Flick modules in [src](src). A native adapter supplies an optional local
 process. The default fixture echoes a submitted prompt without invoking any CLI.
 
-## Run
+## Stock VM
+
+From the repository root on macOS, build the [stock CLI and zgui](../../packages/ui-desktop-window/README.md).
+The original 0.5.0 release predates the `host-document` import.
+
+```sh
+just stock-setup
+export PATH="$PWD/.flick/stock/bin:$PATH"
+export FLICK_STORE="$PWD/.flick/store" FLICK_NO_CHECKOUT_STD=1
+cd examples/flick-desk/desktop
+flick run --target vm
+```
+
+After setup, `just desk-stock` from the repository root also opens the app.
+Both launchers share [store ownership and commands](src/Desk/Root.fl).
+This entry uses local echo. Use the external runner for the live provider.
+
+## External runner
 
 From the repository root, use Flick 0.5.0, Rust with Cargo, Python 3 and a
 checkout of `flick-lang` containing the pinned revision in

@@ -3,10 +3,13 @@
 # developer's branch or fetch new objects into their checkout.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=$(cat desktop/runner/lang.rev)
+case ${1:-} in
+  "") dest=.flick/desktop-lang; version=$(cat desktop/runner/lang.rev) ;;
+  --window-sdk) dest=.flick/desktop-sdk; version=$(cat desktop/stock/lang.rev) ;;
+  *) echo "usage: $0 [--window-sdk]" >&2; exit 2 ;;
+esac
 [[ $version =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid VM revision" >&2; exit 1; }
 source_root="${FLICK_LANG:-../flick-lang}"
-dest=.flick/desktop-lang
 backup=
 if [[ -f "$dest/.revision" && "$(cat "$dest/.revision")" == "$version" ]]; then exit 0; fi
 if [[ -e "$dest" || -L "$dest" ]]; then

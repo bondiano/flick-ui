@@ -99,11 +99,11 @@ from the release graph.
 
 | Issue | Scope | Target location | Status |
 | - | - | - | - |
-| [#3](https://github.com/bondiano/flick-ui/issues/3) | Flick GUI apps on the VM with a native zgui desktop host | `desktop/` | External window only. [Stock CLI gap](../desktop/README.md#stock-vm-boundary-for-3) |
+| [#3](https://github.com/bondiano/flick-ui/issues/3) | Flick GUI apps on the VM with a native zgui desktop host | `desktop/` | [Stock VM window](../packages/ui-desktop-window/README.md) and external runner |
 | [#5](https://github.com/bondiano/flick-ui/issues/5) | External Rust `zgui` runner over `flick_vm::embed` (bounded mailbox, close wakeups) | `desktop/runner/` | [External runner](../desktop/runner/README.md) |
 | [#4](https://github.com/bondiano/flick-ui/issues/4) | `zgui` retained-node renderer, IME, keyboard focus, accessibility | `desktop/renderer/` | Keyed zgui adapter. Manual IME and VoiceOver gate |
 | [#28](https://github.com/bondiano/flick-ui/issues/28) | [`Gpu.surface`](#gpu-surfaces-on-the-desktop-vm) for custom wgpu drawing inside `ui {}` | `desktop/renderer/` | [Bounded scenes](../desktop/renderer/GPU.md) |
-| [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | [Stock CLI memory host](../packages/ui-desktop-wasm/README.md) |
+| [#2](https://github.com/bondiano/flick-ui/issues/2) | Package-declared desktop Wasm runtime plugin on stock `flick run --target vm` | `packages/ui-desktop-wasm/` | [Memory](../packages/ui-desktop-wasm/README.md) and [zgui](../packages/ui-desktop-window/README.md) components |
 | [#7](https://github.com/bondiano/flick-ui/issues/7) | Flick Desk reference desktop app (Flick-only UI + session store) | `examples/flick-desk/` | [Local Desk](../examples/flick-desk/README.md) |
 | [#6](https://github.com/bondiano/flick-ui/issues/6) | Opt-in local agent CLI session transport for Flick Desk | `examples/flick-desk/` | Opt-in process and scripted provider tests |
 | [#1](https://github.com/bondiano/flick-ui/issues/1) | 120 fps (`p99 <= 8.3 ms`) headless VM frame-time harness (List, Widgets, Stream) | `bench/` | [Enforced for Reference with integer columns](../bench/desktop/README.md) |

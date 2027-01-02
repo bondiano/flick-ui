@@ -19,6 +19,9 @@ struct State {
     active: HashSet<(i32, String)>,
     pending: Option<Vec<Node>>,
     accepted: Option<Vec<Node>>,
+    // Only the renderer process has an IPC request pending. Use the same
+    // condition variable so that window close interrupts every kind of wait.
+    request: Option<Result<Vec<u8>, String>>,
     failure: Option<Error>,
     stats: Stats,
 }
@@ -28,6 +31,7 @@ impl State {
         self.closed = true;
         self.pending = None;
         self.accepted = None;
+        self.request = None;
         self.queue.clear();
         self.active.clear();
     }
@@ -148,6 +152,30 @@ impl Drop for Frame {
 }
 
 impl Mailbox {
+    pub(crate) fn request(&self, request: Result<Vec<u8>, String>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return false;
+        }
+        let valid = state.request.is_none();
+        state.request = Some(if valid {
+            request
+        } else {
+            Err("overlapping desktop requests".into())
+        });
+        self.ready.notify_one();
+        valid
+    }
+
+    pub(crate) fn wait_for_request(&self) -> Option<Result<Vec<u8>, String>> {
+        let state = self.state.lock().unwrap();
+        let mut state = self
+            .ready
+            .wait_while(state, |s| s.request.is_none() && !s.closed)
+            .unwrap();
+        state.request.take()
+    }
+
     pub(crate) fn offer(&self, nodes: Vec<Node>) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.closed {

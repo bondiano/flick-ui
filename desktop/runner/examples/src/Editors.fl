@@ -1,4 +1,4 @@
-module Editors exposing (main)
+module Editors exposing (program, main)
 
 import Ui.Core as C
 import Ui.Desktop as Desktop
@@ -41,11 +41,13 @@ let view model =
     N.element N.ListNode [] [] (if model.reverse then List.reverse rows else rows),
   ]
 
+program : C.Program Model Msg (Node Msg) Unit
+let program = {
+  name = "Editors"
+  init = { a = "Alpha"; b = "Beta"; reverse = false; visible = true }
+  update
+  view
+}
+
 main : Unit ->{IO, Alloc, State} Unit
-let main () =
-  Desktop.run {
-    name = "Editors"
-    init = { a = "Alpha"; b = "Beta"; reverse = false; visible = true }
-    update
-    view
-  }
+let main () = Desktop.run program

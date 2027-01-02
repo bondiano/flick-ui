@@ -1,4 +1,4 @@
-module Counter exposing (main)
+module Counter exposing (program, main)
 
 import Ui.Core as C
 import Ui.Desktop as Desktop

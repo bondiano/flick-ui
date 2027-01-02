@@ -8,7 +8,13 @@ use zgui::prelude::*;
 
 pub(super) type ResultFlag = Rc<Cell<bool>>;
 
-pub(super) fn check(module: &str, window: Window, root: NodeRef, passed: ResultFlag) {
+pub(super) fn check(
+    module: &str,
+    window: Window,
+    root: NodeRef,
+    passed: ResultFlag,
+    document: bool,
+) {
     let name = module.to_owned();
     let desktop = use_window();
     let started = Instant::now();
@@ -125,10 +131,51 @@ pub(super) fn check(module: &str, window: Window, root: NodeRef, passed: ResultF
             ("Main", _) => {
                 text.contains("Flick Desk") && text.contains("Send") && controls.len() >= 4
             }
+            ("Flick Desk", _) => {
+                let Some(field) = tree
+                    .nodes
+                    .values()
+                    .find(|node| node.tag == "input" && attr(node, "aria-label") == Some("Prompt"))
+                else {
+                    return;
+                };
+                let draft = attr(field, "value").unwrap_or_default();
+                let alpha = text.contains("Alpha · transcript");
+                let beta = text.contains("Beta · transcript");
+                match step {
+                    0 if alpha && draft.is_empty() => {
+                        window.emit(field.id, "input", "First".into());
+                    }
+                    1 if alpha && draft == "First" && click("Beta") => {}
+                    2 if beta && draft.is_empty() => {
+                        window.emit(field.id, "input", "Second".into());
+                    }
+                    3 if beta && draft == "Second" && controls.len() >= 2 && click("Reorder") => {
+                        original = controls;
+                    }
+                    4 if beta
+                        && draft == "Second"
+                        && controls.starts_with(&[original[1], original[0]])
+                        && click("Alpha") => {}
+                    5 if alpha && draft == "First" && click("Send") => {}
+                    6 if alpha
+                        && draft.is_empty()
+                        && text.matches("Echo: First").count() == 1
+                        && click("Beta") => {}
+                    7 if beta && draft == "Second" && !text.contains("Echo: First") => {}
+                    _ => return,
+                }
+                step += 1;
+                step == 8
+            }
             _ => false,
         };
         if success {
-            println!("{name} presented, scenario passed");
+            if document {
+                eprintln!("{name} presented, scenario passed");
+            } else {
+                println!("{name} presented, scenario passed");
+            }
             passed.set(true);
             desktop.close();
         }

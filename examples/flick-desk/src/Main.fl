@@ -1,41 +1,19 @@
 module Main exposing (main, live)
 
-import Desk.App as App exposing (Msg(..))
 import Desk.Port as Port exposing (Port)
-import Desk.Sessions as D exposing (Change, Command(..), Sessions)
+import Desk.Root as Root
 import Scope
 import Ui.Desktop as Desktop
-import Ui.Host as Host
-import Ui.Store as Store
-
-publish : Store.Provider Sessions Change -> List Change ->{State} Option Msg
-let publish provider changes =
-  Store.with_provider provider (fun () ->
-    List.each (fun change -> ignore (Store.send change)) changes
-  )
-  None
-
-execute : Store.Provider Sessions Change -> Port -> Command ->{IO, State} Option Msg
-let execute provider port = fun
-  | Write change -> publish provider [change]
-  | Start key prompt -> publish provider (port.start key prompt)
-  | Cancel key ->
-    port.cancel key
-    None
 
 run : Port ->{IO, Alloc, State} Unit
 let run port = scope {
-  let provider = Store.create D.definition (fun () -> ())
-  let mounted = Store.with_provider provider (fun () -> Store.mount App.program)
-  match mounted with
-  | None -> Store.close provider
-  | Some root ->
+  match Root.mount () with
+  | None -> ()
+  | Some (provider, root) ->
     Scope.defer (fun _ -> Desktop.close_root root)
-    Host.track_order root App.order_change
-    if Store.bind provider root Changed then
-      Desktop.run_service_root root (execute provider port) (fun () ->
-        publish provider (port.poll ())
-      )
+    Desktop.run_service_root root (Root.execute provider port) (fun () ->
+      Root.publish provider (port.poll ())
+    )
 }
 
 main : Unit ->{IO, Alloc, State} Unit

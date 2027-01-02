@@ -1,0 +1,12 @@
+module Desk.Window exposing (main)
+
+import App
+import Desk.Port as Port
+import Desk.Root as Root
+import Ui.Desktop.Window as Window
+
+main : Unit ->{IO, Alloc, State, Async; AppError} Unit
+let main () =
+  match Root.mount () with
+  | None -> App.fail "Flick Desk could not attach the session store"
+  | Some (provider, root) -> Window.run_root "Flick Desk" root (Root.execute provider Port.fixture)

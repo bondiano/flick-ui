@@ -45,20 +45,13 @@ waiter. Scope exit revokes the Flick root independently of guest cleanup.
   drops pending input and wakes the reader with empty bytes.
 - The raw module is the ABI layer. Adapter tests alone use numeric fixture IDs.
 
-## Window boundary
+## Native window
 
-Run `flick run --target vm --deny-capability ffi -- window` in the example.
-The standard VM reports `none`. [The pinned WIT](https://github.com/bondiano/flick-lang/blob/v0.5.0/flick-plugin/wit/vm/vm-plugin.wit#L122-L173)
-can inspect and wake an existing window. No import creates a zgui document
-or submits its tree. Even opening a VM graphics window in Flick would leave
-that missing operation. The standard client runtime omits VM plugins.
-
-For stock CLI window integration, a VM host service would need to own the
-main-thread window, return a session-scoped document handle, atomically
-apply a validated v1 batch, report copied events with a versioned wait
-and support idempotent close. Deny imports before main when window or input
-is denied. Drop handles on cancellation, trap and session exit. No native
-pointer should cross WIT. Use the separate desktop renderer for window tests.
+This component renders to memory. The [window package](../ui-desktop-window/README.md)
+uses the same v1 encoding with the pinned stock VM's `host-document` interface.
+It requires a separate renderer and additional capabilities. The memory
+example's `-- window` probe checks for an existing VM graphics window via
+the older `host-window` interface and reports `none` when run on its own.
 
 ## Rebuild
 
@@ -72,9 +65,22 @@ refreshes both lockfiles. Review the binary and lock changes together.
 bash packages/ui-desktop-wasm/build.sh
 cargo test --locked --manifest-path packages/ui-desktop-wasm/adapter/Cargo.toml
 bash packages/ui-desktop-wasm/build.sh --trap-fixture
-FLICK_TEST_TRAP=1 node --test packages/ui-desktop-wasm/test.mjs
+PATH="$PWD/.flick/stock/bin:$PATH" FLICK_TEST_TRAP=1 node --test packages/ui-desktop-wasm/test.mjs
 ```
 
-The test-only component traps on commit. It stays in the Cargo target
-directory. Tests check that the CLI reports the trap before any frame is
-published. Guest counters cannot be inspected after the VM aborts.
+The test-only component stays in the Cargo target directory. Run the
+failure tests with the CLI from the [pinned VM revision](../../desktop/stock/lang.rev).
+The original 0.5.0 release skips Flick finalizers on a plugin fault.
+
+The fixture runs the same image on Reference and Engine with FFI denied.
+One case appends an invalid field after a binding in the first frame.
+The other traps inside Wasm on commit. Neither reaches the application
+callback. A test observer counts `Ui.Host.on_close` and reads the root
+after its deferred close. It expects one release, zero nodes and zero
+bindings. This observer is independent of the failed component.
+
+For plugin images, `FLICK_MEMORY=run.json` records `teardown.heap_objects`
+after the VM releases its outcome and `teardown.native_handles` from the
+native host table after scope cleanup. Both counts must be zero. A second
+plugin error during cleanup preserves the original error and leaves the
+remaining finalizers the unused part of the VM's cleanup budget.

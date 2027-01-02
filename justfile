@@ -165,6 +165,19 @@ test-desktop-wasm:
     flick check --project packages/ui-desktop-wasm/example --warnings-as-errors
     node --test packages/ui-desktop-wasm/test.mjs
 
+# Build the stock desktop CLI and its renderer side by side, outside PATH.
+stock-setup:
+    bash desktop/stock/setup.sh
+
+stock-test:
+    bash desktop/stock/test.sh
+
+stock-smoke:
+    bash desktop/stock/test.sh --window
+
+desk-stock:
+    PATH="$PWD/.flick/stock/bin:$PATH" flick run --target vm --project examples/flick-desk/desktop
+
 # External headless VM. Set FLICK_LANG to a checkout containing v0.5.0.
 desktop-test:
     bash desktop/runner/prepare.sh

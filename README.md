@@ -46,8 +46,10 @@ covers navigation, ANSI output, Unicode widths and restoration.
 For native windows, see [desktop setup and the VM boundary](desktop/README.md).
 `just desktop` runs the counter, `just desktop Editors` opens two keyed fields
 and `just desk` opens the [local session demo](examples/flick-desk/README.md).
-The [stock CLI plugin](packages/ui-desktop-wasm/README.md) renders to memory.
-Native windows currently require the external runner. `just perf` measures
+For the [stock VM window](packages/ui-desktop-window/README.md), run
+`just stock-setup` once and `just desk-stock` to open Flick Desk. The
+[headless Wasm component](packages/ui-desktop-wasm/README.md) also works
+with the 0.5.0 release. `just perf` measures
 the [headless frame budget](bench/desktop/README.md) independently of display refresh.
 
 ## Drawing inside a desktop view

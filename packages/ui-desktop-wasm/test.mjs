@@ -16,8 +16,8 @@ const parked = 'nodes=3 bindings=1 queued=0 closes=0 waiters=1 parks=1 polls=0 c
 const woke = 'nodes=0 bindings=0 queued=0 closes=1 waiters=0 parks=1 polls=1 cancelled=0\n'
 const demo = '0\n1\n2\n' + idle
 
-function flick(cwd, args, refusal) {
-  const result = spawnSync('flick', args, { cwd, encoding: 'utf8', timeout: 90000 })
+function flick(cwd, args, refusal, env = process.env) {
+  const result = spawnSync('flick', args, { cwd, env, encoding: 'utf8', timeout: 90000 })
   assert.ifError(result.error)
   assert.equal(result.signal, null)
   if (refusal) {
@@ -84,9 +84,51 @@ test('a mismatched foreign declaration is rejected before main', t => {
   assert.equal(flick(cwd, run, /binding .Ui.Desktop.Wasm.Raw.close_attachment.*plugin declares/), '')
 })
 
-test('commit trap cannot expose an unpublished initial frame', { skip: !process.env.FLICK_TEST_TRAP }, t => {
-  const cwd = fixture(t, 'adapter/target/trap')
-  for (const tier of tiers) {
-    assert.equal(flick(cwd, [...run, ...tier], /trap|unreachable/i), '')
-  }
-})
+// Observe the production close in the isolated copy. Registered before the
+// root's defer, this observer runs after it and never calls the trapped guest.
+function observeClose(cwd) {
+  const path = join(cwd, '../src/Ui/Desktop/Wasm.fl')
+  const source = readFileSync(path, 'utf8')
+    .replace('import Scope', 'import Host\nimport Ref\nimport Scope')
+    .replace('let root = H.mount program', `let root = H.mount program
+  let releases = Ref.make 0
+  ignore (H.on_close root (fun _ -> Ref.update releases (+ 1)))
+  Scope.defer (fun _ ->
+    let stats = H.stats root
+    Host.raw_stdout_line ("finalizers=" ++ show (Ref.get releases)
+      ++ " nodes=" ++ show stats.live_nodes ++ " bindings=" ++ show stats.live_bindings))`)
+  writeFileSync(path, source)
+}
+
+for (const [failure, component, message] of [
+  ['refusal', 'plugin', /desktop commit refused/],
+  ['trap', 'adapter/target/trap', /ui_desktop.*commit.*trapped/i],
+]) {
+  test(`commit ${failure} publishes nothing and releases the root once`, { skip: !process.env.FLICK_TEST_TRAP }, t => {
+    const cwd = fixture(t, component)
+    observeClose(cwd)
+    if (failure === 'refusal') {
+      // The decoder has already seen a complete binding before the trailing junk.
+      const path = join(cwd, '../src/Ui/Desktop/Wasm.fl')
+      const batch = 'Wire.batch owner (H.snapshot root)'
+      const corrupt = `Bytes.encode_utf8 (Option.with_default "" (Bytes.decode_utf8 (${batch})) ++ "!")`
+      // Check the component before the application can clean up on its own.
+      const refusal = `if not (Raw.commit owner (${corrupt})) then
+      let click = Bytes.encode_utf8 (String.join "\\t" ["v1", show owner, "0", "click", ""])
+      Host.raw_stdout_line ("offer=" ++ show (Raw.offer click))
+      Host.raw_stdout_line (Raw.stats ())`
+      const commit = `if not (Raw.commit owner (${batch})) then`
+      writeFileSync(path, readFileSync(path, 'utf8').replace(commit, refusal))
+    }
+    flick(cwd, ['build', '--offline', '--target', 'vm', '--warnings-as-errors'])
+    for (const tier of tiers) {
+      const log = join(cwd, tier[1] + '.json')
+      const args = [...run, join(cwd, 'dist/main.fvm'), ...tier]
+      const stdout = flick(cwd, args, message, { ...process.env, FLICK_MEMORY: log })
+      const rejected = failure === 'refusal' ? 'offer=0\n' + idle : ''
+      assert.equal(stdout, rejected + 'finalizers=1 nodes=0 bindings=0\n')
+      const report = JSON.parse(readFileSync(log, 'utf8'))
+      assert.deepEqual(report.teardown, { heap_objects: 0, native_handles: 0 })
+    }
+  })
+}

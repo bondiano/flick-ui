@@ -9,6 +9,8 @@ zgui commit `6fabe3ba2758bb132260ca18dd43ec3aa05eaf9b` into `.flick/zgui`.
 
 | Command | What it exercises |
 | --- | --- |
+| `just stock-setup` and `just desk-stock` | [Stock CLI](../packages/ui-desktop-window/README.md) and native Flick Desk |
+| `just stock-test` and `just stock-smoke` | Protocol tests without a display and scripted native windows on both tiers |
 | `just desktop-test` | [External VM](runner/README.md), queued input, shutdown, rejected frames and resource counts |
 | `just desktop` | Counter window, keyboard and pointer activation |
 | `just desktop Editors` | Two controlled fields, reorder and removal |
@@ -51,32 +53,28 @@ Desk is receiving output.
 
 ## Stock VM boundary for #3
 
-Reproduce the two paths from the repository root after setup.
+[Set up the stock CLI and its renderer](../packages/ui-desktop-window/README.md).
+The [Desk manifest](../examples/flick-desk/desktop/flick.toml) selects
+`vm/desktop`. Its entry imports the native window package. The CLI
+links the package component, checks grants and runs the application on
+Engine or Reference. The component uses the optional `host-document` WIT
+import. The renderer owns the OS event loop on its main thread and
+acknowledges complete v1 batches. VM heap references never leave Flick.
 
-```sh
-flick run --target vm --project packages/ui-desktop-wasm/example --deny-capability ffi
-flick run --target vm --project desktop/runner/examples --entry Counter --deny-capability ffi
-flick run --target vm --project desktop/runner/examples --entry Counter --deny-capability ffi --vm-tier reference
-```
-
-The packaged component applies the counter to its memory document. With
-the external runner's UI, the stock 0.5.0 Engine reports FLICK-P012 for
-a foreign operation. Reference reports an unbound `host:desktop.commit`.
-The [VM plugin WIT](https://github.com/bondiano/flick-lang/blob/v0.5.0/flick-plugin/wit/vm/vm-plugin.wit#L122-L173)
-provides input and redraw for an existing window. No operation creates
-a native document or transmits a tree. The client profile omits plugins.
-
-A generic document service in the runtime would need a versioned open
-operation returning an attachment handle, a transactional commit of the
-[v1 batch](../packages/ui-desktop-wasm/README.md), a cancellable wait for
-copied input and idempotent close. Check window and input capabilities at
-link time, dispatch window operations on the main thread and reject stale
-attachment generations. Close must wake waiters even under back pressure.
-Neither Flick callbacks nor device pointers cross the component boundary.
-Until that service is available, the external runner supplies the native
-window. No compiler checkout is patched by these commands.
+The external runner uses an independent embedding interface, `host:desktop`.
+It can also supply the explicitly enabled live provider and measure the
+frame pipeline in-process. The [memory component](../packages/ui-desktop-wasm/README.md)
+remains a standalone CLI fixture requiring neither a display nor a renderer.
 
 ## macOS verification notes
+
+With the [pinned stock CLI](stock/lang.rev), `just stock-smoke` passed
+all six real-window scenarios on Engine and Reference with C FFI denied.
+The counter advanced once. The keyed editor kept focus and its Japanese
+text across a reorder. Flick Desk kept both drafts across a session switch
+and reorder, showed one echo in Alpha and preserved the draft in Beta.
+The scenario sends input through the renderer after presentation and
+closes each window. It uses the local session port.
 
 The external runner used Flick 0.5.0 at
 `cdc54a7aff95c688db2ad49ae2a5711d6c28968f` on an Apple M4 Max. The

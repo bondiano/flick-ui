@@ -3,6 +3,7 @@ mod smoke;
 use crate::{Tree, attr, disabled, input, surface, surface_node};
 use flick_desktop_runner::{Inbox, Input, Runner, SendError};
 pub use profile::profile_desk;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use zgui::prelude::*;
@@ -10,9 +11,15 @@ use zgui::reactive::RenderEffect;
 
 type Service = Box<dyn FnMut(String, String) -> Result<String, String> + Send>;
 type Factory = Box<dyn FnOnce(Inbox) -> Service>;
+type DocumentFailure = Rc<Cell<Option<flick_desktop_runner::Error>>>;
+
+enum Source {
+    Image(String, Option<Factory>),
+    Document(i32, DocumentFailure),
+}
 
 pub fn open(image: String, module: String) -> Result<(), zgui::Error> {
-    run(image, module, None, None, None)
+    run(Source::Image(image, None), module, None, None)
 }
 
 pub fn open_service(
@@ -20,7 +27,33 @@ pub fn open_service(
     module: String,
     factory: impl FnOnce(Inbox) -> Service + 'static,
 ) -> Result<(), zgui::Error> {
-    run(image, module, Some(Box::new(factory)), None, None)
+    run(
+        Source::Image(image, Some(Box::new(factory))),
+        module,
+        None,
+        None,
+    )
+}
+
+pub fn document(owner: i32, title: String) -> Result<(), Box<dyn std::error::Error>> {
+    let probe = (std::env::var("FLICK_DESKTOP_SMOKE").as_deref() == Ok("1"))
+        .then(smoke::ResultFlag::default);
+    // Closing a zgui window normally returns Ok even when its worker failed.
+    // Report that failure to the VM through this subprocess's exit status.
+    let failure = DocumentFailure::default();
+    run(
+        Source::Document(owner, failure.clone()),
+        title,
+        probe.clone(),
+        None,
+    )?;
+    if let Some(error) = failure.take() {
+        return Err(error.into());
+    }
+    if probe.is_some_and(|passed| !passed.get()) {
+        return Err("document smoke scenario failed".into());
+    }
+    Ok(())
 }
 
 fn launch(
@@ -48,7 +81,12 @@ fn launch(
 
 pub fn smoke(image: String, module: String) -> Result<(), Box<dyn std::error::Error>> {
     let result = smoke::ResultFlag::default();
-    run(image, module, None, Some(result.clone()), None)?;
+    run(
+        Source::Image(image, None),
+        module,
+        Some(result.clone()),
+        None,
+    )?;
     if !result.get() {
         return Err("window smoke scenario failed".into());
     }
@@ -56,9 +94,8 @@ pub fn smoke(image: String, module: String) -> Result<(), Box<dyn std::error::Er
 }
 
 fn run(
-    image: String,
+    mut source: Source,
     module: String,
-    mut factory: Option<Factory>,
     probe: Option<smoke::ResultFlag>,
     profile: Option<Rc<profile::Probe>>,
 ) -> Result<(), zgui::Error> {
@@ -77,17 +114,35 @@ fn run(
     app.run(move || {
         let ready = RwSignal::new(0_u64);
         let ui = ui();
-        let runner = launch(&image, &module, factory.take(), move || {
+        let wake = move || {
             ui.post(move || {
                 let _ = ready.try_update(|tick| *tick += 1);
             });
-        });
+        };
+        let (runner, failure) = match &mut source {
+            Source::Image(image, factory) => (launch(image, &module, factory.take(), wake), None),
+            Source::Document(owner, failure) => {
+                (Runner::document(*owner, wake), Some(failure.clone()))
+            }
+        };
         match runner {
-            Ok(runner) => mount(runner, ready, &module, probe.clone(), profile.clone()),
+            Ok(runner) => mount(
+                runner,
+                ready,
+                &module,
+                probe.clone(),
+                profile.clone(),
+                failure,
+            ),
             Err(error) => {
-                eprintln!("{error}");
-                if probe.is_some() || profile.is_some() {
+                if let Some(failure) = failure {
+                    failure.set(Some(error.clone()));
                     use_window().close();
+                } else {
+                    eprintln!("{error}");
+                    if probe.is_some() || profile.is_some() {
+                        use_window().close();
+                    }
                 }
                 AnyView::new(view! { text {{error.to_string()}} })
             }
@@ -109,7 +164,9 @@ fn mount(
     module: &str,
     probe: Option<smoke::ResultFlag>,
     profile: Option<Rc<profile::Probe>>,
+    failure: Option<DocumentFailure>,
 ) -> AnyView {
+    let document = failure.is_some();
     let window = Window {
         tree: RwSignal::new(Arc::new(Tree::default())),
         inbox: StoredValue::new(runner.inbox()),
@@ -121,6 +178,7 @@ fn mount(
     let receipt = profile
         .as_ref()
         .map(|_| RwSignal::new(None::<std::time::Instant>));
+    let desktop = use_window();
     let effect = RenderEffect::new(move |_| {
         ready.track();
         if let Some(frame) = runner.try_frame() {
@@ -154,8 +212,15 @@ fn mount(
         } else if runner.is_closed() {
             window.tree.set(Arc::new(Tree::default()));
             if let Err(error) = runner.close() {
-                eprintln!("{error}");
                 window.status.set(error.to_string());
+                if let Some(failure) = &failure {
+                    failure.set(Some(error));
+                } else {
+                    eprintln!("{error}");
+                }
+            }
+            if document {
+                desktop.close();
             }
         }
     });
@@ -165,7 +230,7 @@ fn mount(
         driver.mount(window, root, receipt);
     }
     if let Some(probe) = probe {
-        smoke::check(module, window, root, probe);
+        smoke::check(module, window, root, probe, document);
     }
     AnyView::new(view! {
         column(class = "root", node_ref = root) {

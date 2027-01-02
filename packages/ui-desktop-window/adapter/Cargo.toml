@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "flick-ui-window"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flick-plugin = { path = "../../../.flick/desktop-sdk/flick-plugin", features = ["vm-guest-desktop"] }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+strip = true
+panic = "abort"

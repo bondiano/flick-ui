@@ -1,0 +1,40 @@
+module Desk.Root exposing (mount, execute, publish)
+
+import Desk.App as App exposing (Msg(..))
+import Desk.Port exposing (Port)
+import Desk.Sessions as D exposing (Change, Command(..), Sessions)
+import Ui.Host as Host
+import Ui.Store as Store
+
+publish : Store.Provider Sessions Change -> List Change ->{State} Option Msg
+let publish provider changes =
+  Store.with_provider provider (fun () ->
+    List.each (fun change -> ignore (Store.send change)) changes
+  )
+  None
+
+execute : Store.Provider Sessions Change -> Port -> Command ->{IO, State} Option Msg
+let execute provider port = fun
+  | Write change -> publish provider [change]
+  | Start key prompt -> publish provider (port.start key prompt)
+  | Cancel key ->
+    port.cancel key
+    None
+
+mount :
+  Unit ->{Alloc, State}
+  Option (Store.Provider Sessions Change, Host.MountedRoot App.Model Msg Command)
+let mount () =
+  let provider = Store.create D.definition (fun () -> ())
+  match Store.with_provider provider (fun () -> Store.mount App.program) with
+  | None ->
+    Store.close provider
+    None
+  | Some root ->
+    Host.track_order root App.order_change
+    if Store.bind provider root Changed then
+      Some (provider, root)
+    else
+      Host.close root
+      Store.close provider
+      None
