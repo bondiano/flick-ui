@@ -74,3 +74,31 @@ attachment generations. Close must wake waiters even under back pressure.
 Neither Flick callbacks nor device pointers cross the component boundary.
 Until that service is available, the external runner supplies the native
 window. No compiler checkout is patched by these commands.
+
+## macOS verification notes
+
+The external runner used Flick 0.5.0 at
+`cdc54a7aff95c688db2ad49ae2a5711d6c28968f` on an Apple M4 Max. The
+window builds used the zgui revision above. The native tests and the
+[frame report](../bench/desktop/README.md) cover different boundaries.
+
+- The macOS accessibility tree exposed the Alpha, Beta, Reorder, Send
+  and Stop buttons, and the Prompt text field. Keyboard input in Alpha
+  and Beta produced different drafts. After Reorder and returning to
+  Alpha, Send produced one local echo and cleared that field. Returning
+  to Beta showed its original draft. Closing the window exited normally.
+  This used the local fixture. No prompt went to a remote service.
+- A separate automated paste into the focused Prompt field left it
+  empty. The keyboard was using a Cyrillic layout. The zgui keymap
+  checks the logical character for shortcuts. The test did not establish
+  whether key translation or clipboard timing caused the failed paste.
+  The scripted Editors scenario injects Japanese text into the inbox.
+  It does not exercise system IME composition or VoiceOver.
+- The Metal test sampled the scene before and after Clear, changed
+  the pass, resized and switched devices. A native pointer check then
+  found that the original listener received no bounds. The revised
+  [surface listener](renderer/src/surface.rs) reads the mounted panel's
+  window-relative rectangle. Repeat the [window check](renderer/GPU.md)
+  when changing the adapter or upgrading zgui. Device replacement in
+  the test is controlled. Live device loss and occlusion need separate
+  checks on graphics hardware.
