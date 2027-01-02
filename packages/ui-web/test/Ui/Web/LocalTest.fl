@@ -1,0 +1,43 @@
+module Ui.Web.LocalTest
+
+import Test exposing (expect, to)
+import Ui.Html as Html
+import Ui.Local as Local
+import Ui.Node as N
+import Ui.Web.Local as Browser
+
+type Filters = Filters
+
+owner : Local.Profile Filters
+let owner = Browser.profile Filters
+
+suite "symbolic local actions" {
+  test "a pure recorder sees the keyed intent without mounting or reading a handle" {
+    let field = Local.target owner "SearchField" ""
+    let row = Local.target owner "SearchField" "1042"
+    let focus = Local.focus owner field
+    let scroll = Local.scroll owner row
+    expect (Local.inspect owner focus) |> to.equal (Local.Focus, { target = "SearchField"; key = "" })
+    expect (Local.inspect owner scroll) |> to.equal (Local.Scroll, { target = "SearchField"; key = "1042" })
+    expect (Browser.project owner focus) |> to.equal { op = "focus"; target = "SearchField"; key = "" }
+    expect (Browser.project owner scroll) |> to.equal { op = "scroll"; target = "SearchField"; key = "1042" }
+  }
+
+  test "HTML carries only the escaped public marker, never the committed lifetime" {
+    let attrs = Browser.attrs owner (Local.target owner "SearchField" "a&b")
+    let owner_scope = { path = [{ component = "PrivateFilters"; key = None }]; generation = 7 }
+    let input : N.Node Unit = N.element N.Input attrs [] []
+    let html = Html.render (N.Boundary owner_scope [input])
+    expect html |> to.equal (Ok "<input data-local-ref=\"SearchField\" data-local-key=\"a&amp;b\">")
+  }
+
+  test "host outcomes are finite and unexpected payloads fail closed" {
+    let replies = [
+      "applied", "absent", "hidden", "replaced", "unsupported", "cancelled", "denied", "failed", "path/to/private",
+    ]
+    expect (List.map Browser.outcome replies) |> to.equal [
+      Local.Applied, Local.Absent, Local.Hidden, Local.Replaced, Local.Unsupported, Local.Cancelled,
+      Local.Denied, Local.Failed, Local.Failed,
+    ]
+  }
+}

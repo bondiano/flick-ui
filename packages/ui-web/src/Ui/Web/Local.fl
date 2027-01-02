@@ -1,0 +1,40 @@
+/// Plain values at the web adapter boundary. Only a committed browser
+/// registry can resolve them. HTML and a preview can render the same attrs.
+module Ui.Web.Local exposing (profile, attrs, Command, project, outcome)
+
+import Ui.Local as Local
+import Ui.Node as N
+
+profile : owner -> Local.Profile owner
+let profile owner = Local.require owner { focus = Local.CanFocus; scroll = Local.CanScroll }
+
+attrs : Local.Profile owner -> Local.Target owner -> List N.Attr
+let attrs owner ref =
+  let value = Local.marker owner ref
+  [
+    { name = "data-local-ref"; value = value.target },
+    { name = "data-local-key"; value = value.key },
+  ]
+
+type alias Command = { op : String; target : String; key : String }
+
+project : Local.Profile owner -> Local.Request owner -> Command
+let project owner request =
+  let (operation, value) = Local.inspect owner request
+  let op =
+    match operation with
+    | Local.Focus -> "focus"
+    | Local.Scroll -> "scroll"
+  { op; target = value.target; key = value.key }
+
+/// An unrecognised host answer cannot report success or leak an error body.
+outcome : String -> Local.Outcome
+let outcome = fun
+  | "applied" -> Local.Applied
+  | "absent" -> Local.Absent
+  | "hidden" -> Local.Hidden
+  | "replaced" -> Local.Replaced
+  | "unsupported" -> Local.Unsupported
+  | "cancelled" -> Local.Cancelled
+  | "denied" -> Local.Denied
+  | _ -> Local.Failed

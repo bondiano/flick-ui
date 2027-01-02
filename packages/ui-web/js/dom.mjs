@@ -6,6 +6,21 @@ import { adopt, bindingsForRoot, handler as eventHandler, patch, edits } from '.
 
 const live = new WeakSet();
 
+// Keep the adapter module out of applications without widgets. Still report
+// a missing required registration once per retained outlet.
+function checkMappings(islands, report) {
+  for (const slot of islands) {
+    const widget = slot.item.widget;
+    if (!widget || widget.optional) {
+      slot.missing = undefined;
+      continue;
+    }
+    if (slot.missing?.type === widget.type && slot.missing.scope === widget.scope) continue;
+    slot.missing = { type: widget.type, scope: widget.scope };
+    report(new Error('Missing widget mapping: ' + widget.type));
+  }
+}
+
 // Only the preceding render can contribute entries to the next one. This
 // bounds retention even for primitive inputs and discarded function closures.
 function bindTemplate(template) {
@@ -55,16 +70,41 @@ function readSnapshot(container, app, id) {
 // and an abort signal for any work started by its command sink.
 export function mount(container, app, {
   project, validate, template, plan, hydrate = false, onError = console.error,
-  onCommand, onCommit, onRestart, deferCommandPaint = false,
+  onCommand, onCommit, onRestart, deferCommandPaint = false, widgets, trace, history, local,
 }) {
+  // Local constants let esbuild discard imported helpers before it links
+  // modules. Imported flags alone would leave the optional code in the bundle.
+  const HYDRATE = typeof __FLICK_DOM_HYDRATE__ === 'undefined' || __FLICK_DOM_HYDRATE__;
+  const OVERLAYS = typeof __FLICK_DOM_OVERLAYS__ === 'undefined' || __FLICK_DOM_OVERLAYS__;
+  const WIDGETS = typeof __FLICK_DOM_WIDGETS__ === 'undefined' || __FLICK_DOM_WIDGETS__;
+  const LOCAL = typeof __FLICK_DOM_LOCAL__ === 'undefined' || __FLICK_DOM_LOCAL__;
+  const TRACE = typeof __FLICK_DOM_TRACE__ === 'undefined' || __FLICK_DOM_TRACE__;
+  const HISTORY = typeof __FLICK_DOM_HISTORY__ === 'undefined' || __FLICK_DOM_HISTORY__;
+  const TEMPLATES = typeof __FLICK_DOM_TEMPLATES__ === 'undefined' || __FLICK_DOM_TEMPLATES__;
+  const PLAN = typeof __FLICK_DOM_PLAN__ === 'undefined' || __FLICK_DOM_PLAN__;
+
   if (live.has(container)) throw new Error('Root already mounted');
+  if ((!HYDRATE && hydrate) || (!TEMPLATES && template) || (!PLAN && plan) ||
+      (!WIDGETS && widgets) || (!LOCAL && local) || (!TRACE && trace) || (!HISTORY && history)) {
+    throw new Error('Requested DOM feature disabled in this build');
+  }
+  if (HYDRATE && hydrate && hydrate !== 'markup' && typeof app.decode !== 'function') {
+    throw new Error('Snapshot hydration requires an application decoder');
+  }
   const id = container.getAttribute('data-ui-root');
+  if (container.hasAttribute('data-ui-layout') &&
+      container.ownerDocument.defaultView.getComputedStyle(container).getPropertyValue('--flick-layout').trim() !== '1') {
+    throw new Error(`Root ${id} requires layout.css with @scope and typed CSS attr() support`);
+  }
   let present;
   const scope = new container.ownerDocument.defaultView.AbortController();
+  const telemetry = TRACE && trace?.attach(container, scope.signal);
   const pending = [];
-  const syncCommands = attachCommands(container, scope.signal);
+  const syncCommands = OVERLAYS && attachCommands(container, scope.signal, trace);
+  let resources;
   let model = app.init;
   let log = app.log;
+  let delivery;
   let bindings = bindingsForRoot();
   let slots = [];
   let active = false;
@@ -72,6 +112,7 @@ export function mount(container, app, {
   let streaming = false;
   let commits = 0;
   const listening = new Set();
+  const targets = LOCAL ? local?.({ container, signal: scope.signal, active: () => active }) : undefined;
 
   function report(error) { onError({ root: id, error }); }
 
@@ -82,12 +123,13 @@ export function mount(container, app, {
     bindings = bindingsForRoot();
     slots = [];
     present = null;
+    if (HISTORY && history) log = delivery = undefined;
     scope.abort();
     container.replaceChildren();
     live.delete(container);
   }
 
-  function commit(next, listeners, nextLog = log) {
+  function commit(next, listeners, nextLog = log, mode, start) {
     log = nextLog;
     model = next;
     bindings = listeners;
@@ -100,19 +142,32 @@ export function mount(container, app, {
         listening.add(name);
       }
     }
-    syncCommands(plan ? bindings : undefined);
+    if (LOCAL) targets?.commit(bindings.refs ?? []);
+    if (OVERLAYS) syncCommands(plan || bindings.islands.size ? bindings : undefined);
     active = true;
     commits++;
-    onCommit?.(model);
+    onCommit?.(model, delivery);
+    delivery = undefined;
+    if (WIDGETS && active && widgets) {
+      resources ??= widgets({ container, signal: scope.signal, report, send, sendOwned, trace });
+      resources.commit(bindings.islands);
+    } else if (WIDGETS && active && bindings.islands.size) checkMappings(bindings.islands, report);
+    if (TRACE) telemetry?.commit(mode, start);
   }
 
   function paint(next, nextLog) {
     active = false;
-    if (!present.point || slots[0].item.controls || !present.point(next, slots[0], edits)) {
+    const start = TRACE && telemetry?.start();
+    const point = PLAN && present.point && !slots[0].item.controls && present.point(next, slots[0], edits);
+    if (!point) {
       const tree = present(next);
       slots = patch(container, slots, tree, bindings);
     }
-    commit(next, bindings, nextLog);
+    commit(next, bindings, nextLog, point ? 'point' : 'full', start);
+  }
+
+  function sendOwned(msg, owner) {
+    dispatch([[msg, undefined, owner]]);
   }
 
   function send(...messages) {
@@ -121,20 +176,29 @@ export function mount(container, app, {
 
   // Keep the bound element with each message through reentrant dispatch.
   // It belongs to the command sink only, never the model or replay log.
+  function record(before, after, msg, commands, prior) {
+    const add = app.record(msg)(commands);
+    if (!HISTORY || !history) return add(prior);
+    delivery = { ...add(app.log).entries[0], seq: prior.next };
+    return history.append(prior, delivery, before, after);
+  }
+
   function batch(messages) {
     let next = model;
     let nextLog = log;
     const commands = [];
-    for (const [msg, source] of messages) {
+    for (const [msg, source, owner] of messages) {
+      const start = TRACE && telemetry?.start();
       const [updated, started] = app.update(next)(msg);
+      if (TRACE) telemetry?.update(Object.is(updated, next), started.length, start);
+      nextLog = record(next, updated, msg, started, nextLog);
       next = updated;
-      nextLog = app.record(msg)(started)(nextLog);
-      for (const cmd of started) commands.push([cmd, source]);
+      for (const cmd of started) commands.push([cmd, source, owner]);
     }
     publish(next, nextLog, commands.length);
-    for (const [cmd, source] of commands) {
+    for (const [cmd, source, owner] of commands) {
       if (!active) break;
-      deliver(cmd, source);
+      deliver(cmd, source, owner);
     }
   }
 
@@ -144,29 +208,38 @@ export function mount(container, app, {
     else paint(next, nextLog);
   }
 
-  function deliver(cmd, source) {
+  function deliver(cmd, source, owner) {
     if (!onCommand) throw new Error('No command sink for this root');
-    onCommand(cmd, scope.signal, source);
+    if (LOCAL && targets) targets.deliver(owner, onCommand, cmd, source);
+    else onCommand(cmd, scope.signal, source);
   }
 
-  function dispatch(messages, msg, source) {
+  function dispatch(messages, msg, source, event) {
     if (!active || messages?.length === 0) return;
+    const owner = LOCAL && targets && source ? bindings.events.get(source)?.item.owner : undefined;
     if (flushing) {
       if (messages) pending.push(...messages);
-      else pending.push([msg, source]);
+      else pending.push([msg, source, owner]);
       return;
     }
+    if (TRACE && telemetry) return telemetry.dispatch(() => flush(messages, msg, source, owner), event);
+    flush(messages, msg, source, owner);
+  }
+
+  function flush(messages, msg, source, owner) {
     flushing = true;
     try {
       if (messages) batch(messages);
       else {
+        const start = TRACE && telemetry?.start();
         const transition = app.update(model)(msg);
         const commands = transition[1];
-        const nextLog = app.record(msg)(commands)(log);
+        if (TRACE) telemetry?.update(Object.is(transition[0], model), commands.length, start);
+        const nextLog = record(model, transition[0], msg, commands, log);
         if (!commands.length) paint(transition[0], nextLog);
         else {
           publish(transition[0], nextLog, commands.length);
-          for (let i = 0; active && i < commands.length; i++) deliver(commands[i], source);
+          for (let i = 0; active && i < commands.length; i++) deliver(commands[i], source, owner);
         }
       }
       while (active && pending.length) batch(pending.splice(0));
@@ -184,17 +257,24 @@ export function mount(container, app, {
     const target = event.target;
     const item = bindings.events.get(target)?.item;
     if (!item || event.relatedTarget) return handle(event);
-    if (item.inline) return dispatch(null, item.message, target);
+    if (PLAN && item.inline) return dispatch(null, item.message, target, event);
     const handler = eventHandler(item, 'click');
     if (!handler) return handle(event);
     const [prevent, msg] = handler('');
     if (prevent) event.preventDefault();
-    if (msg._tag === 'Some') dispatch(null, msg.value, target);
+    if (msg._tag === 'Some') dispatch(null, msg.value, target, event);
+    else if (TRACE) telemetry?.reject();
   }
 
   function handle(event) {
     if (!active) return;
-    if (event.type === 'mousedown') {
+    // Private controls report through the widget decoder. Do not dispatch
+    // their native events a second time through a wrapping application node.
+    if (WIDGETS && bindings.widgetNodes && event.composedPath().some(node => bindings.widgetNodes.has(node))) {
+      if (OVERLAYS && event.type === 'keydown') trapTab(container, event);
+      return;
+    }
+    if (OVERLAYS && event.type === 'mousedown') {
       // Keep the text cursor on a combobox while clicking one of its options.
       if (event.button !== 0) return;
       const owner = container.ownerDocument.activeElement;
@@ -214,19 +294,20 @@ export function mount(container, app, {
       if (event.relatedTarget?.nodeType && node.contains(event.relatedTarget)) break;
       const [prevent, msg] = handler(value);
       if (prevent) event.preventDefault();
-      if (msg._tag === 'Some') dispatch(null, msg.value, node);
+      if (msg._tag === 'Some') dispatch(null, msg.value, node, event);
+      else if (TRACE) telemetry?.reject();
       break;
     }
-    if (key) trapTab(container, event);
+    if (OVERLAYS && key) trapTab(container, event);
   }
 
   function attach() {
-    if (template && plan) throw new Error('Choose one view compiler');
-    if (!template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
+    if (TEMPLATES && PLAN && template && plan) throw new Error('Choose one view compiler');
+    if (PLAN && !template && plan === undefined) plan = app[Symbol.for('flick.ui.view')];
     const render = projector(project, validate);
-    const view = template ? bindTemplate(template) : app.view;
-    present = plan ? compileView(plan, render) : model => render(view(model));
-    if (hydrate && hydrate !== 'markup') {
+    const view = TEMPLATES && template ? bindTemplate(template) : app.view;
+    present = PLAN && plan ? compileView(plan, render) : model => render(view(model));
+    if (HYDRATE && hydrate && hydrate !== 'markup') {
       try {
         model = readSnapshot(container, app, id);
         streaming = true;
@@ -234,13 +315,14 @@ export function mount(container, app, {
         report(error);
       }
     }
+    const start = TRACE && telemetry?.start();
     const tree = present(model);
-    const inputs = [];
+    const inputs = HYDRATE && [];
     let listeners = bindingsForRoot();
     const adopting = streaming || hydrate === 'markup';
-    const matched = adopting && adopt(container, tree, listeners, inputs);
+    const matched = HYDRATE && adopting && adopt(container, tree, listeners, inputs);
     if (matched) slots = matched;
-    if (adopting && !matched) {
+    if (HYDRATE && adopting && !matched) {
       streaming = false;
       listeners = bindingsForRoot();
       inputs.length = 0;
@@ -251,12 +333,14 @@ export function mount(container, app, {
       slots = patch(fragment, [], tree, listeners);
       container.replaceChildren(fragment);
     }
-    commit(model, listeners);
+    if (HISTORY && history) log = history.start(model);
+    commit(model, listeners, log, matched ? 'adopt' : 'full', start);
+    if (!HYDRATE) return;
     if (hydrate && !matched) onRestart?.();
     const messages = [];
     for (const [handler, value, node] of inputs) {
       const msg = handler(value)[1];
-      if (msg._tag === 'Some') messages.push([msg.value, node]);
+      if (msg._tag === 'Some') messages.push([msg.value, node, bindings.events.get(node)?.item.owner]);
     }
     dispatch(messages);
   }
@@ -273,7 +357,7 @@ export function mount(container, app, {
       return false;
     }
     try {
-      paint(next);
+      paint(next, HISTORY ? history?.start(next, log.next, log.oversized, log.lastOversizedBytes) : undefined);
       return true;
     } catch (error) {
       close();
@@ -284,7 +368,8 @@ export function mount(container, app, {
 
   live.add(container);
   try {
-    attach();
+    if (TRACE && trace) trace.with(trace.current ?? trace.begin(), attach);
+    else attach();
   } catch (error) {
     if (!scope.signal.aborted) {
       close();
@@ -293,7 +378,20 @@ export function mount(container, app, {
     throw error;
   }
   return {
-    close, send, applyChunk,
+    close, send, applyChunk: HYDRATE ? applyChunk : () => false, local: targets?.root,
+    forgetHistory() {
+      if (HISTORY && history && active) log = history.start(model, log.next, log.oversized, log.lastOversizedBytes);
+    },
+    // External host controls can use the same synchronous input path. Never
+    // retain the Event in the message log or the reentrant delivery queue.
+    sendEvent(event, message) {
+      if (message === undefined) return TRACE ? telemetry?.reject() : undefined;
+      dispatch(null, message, event.currentTarget, event);
+    },
+    setVisible(visible) {
+      if (LOCAL) targets?.setVisible(visible);
+      if (WIDGETS) resources?.setVisible(visible);
+    },
     get model() { return model; },
     get log() { return log; },
     get commits() { return commits; },

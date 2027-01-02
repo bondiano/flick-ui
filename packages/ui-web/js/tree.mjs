@@ -1,3 +1,4 @@
+import { LOCAL, OVERLAYS, PLAN, WIDGETS } from './features.mjs';
 import { applyPermutation, reorder } from './order.mjs';
 import { compatible } from './projection.mjs';
 
@@ -11,7 +12,7 @@ function attribute(item, name) {
 }
 
 export function handler(item, name) {
-  if (item?.inline && name !== 'click') return;
+  if (PLAN && item?.inline && name !== 'click') return;
   return item?.events.find(event => event.name === name)?.dispatch;
 }
 
@@ -23,12 +24,12 @@ function island(item) {
 // preserved island may also contain dialogs managed by another host.
 export function bindingsForRoot() {
   // Even an otherwise empty root can trap Tab or host combobox options.
-  return { events: new WeakMap(), types: new Set(['click', 'keydown', 'mousedown']),
-    dialogs: new Set(), islands: new Set() };
+  return { events: new WeakMap(), types: new Set(OVERLAYS ? ['click', 'keydown', 'mousedown'] : ['click']),
+    dialogs: OVERLAYS && new Set(), islands: (WIDGETS || OVERLAYS) && new Set() };
 }
 
 function hasEvents(item) {
-  return item?.inline ? item.click : item?.events?.length;
+  return PLAN && item?.inline ? item.click : item?.events?.length;
 }
 
 function track(slot, item, bindings, old) {
@@ -36,12 +37,26 @@ function track(slot, item, bindings, old) {
   // An existing binding follows the slot across moves and message changes.
   if (hasEvents(item)) {
     if (!hasEvents(old)) bindings.events.set(node, slot);
-    if (!item.inline) for (const event of item.events) bindings.types.add(event.name);
+    if (!PLAN || !item.inline) for (const event of item.events) bindings.types.add(event.name);
   } else if (hasEvents(old)) bindings.events.delete(node);
-  if (item.modal) bindings.dialogs.add(node);
-  else if (old?.modal) bindings.dialogs.delete(node);
-  if (item.tag !== undefined && island(item)) bindings.islands.add(node);
-  else if (old && island(old)) bindings.islands.delete(node);
+  if (WIDGETS) {
+    if (item.widget) (bindings.widgetNodes ??= new WeakSet()).add(node);
+    else if (old?.widget) bindings.widgetNodes.delete(node);
+  }
+  if (LOCAL) {
+    if (item.ref) (bindings.refs ??= new Set()).add(slot);
+    else if (old?.ref) bindings.refs.delete(slot);
+  }
+  if (OVERLAYS) {
+    if (item.modal) bindings.dialogs.add(node);
+    else if (old?.modal) bindings.dialogs.delete(node);
+  }
+  if (WIDGETS || OVERLAYS) {
+    // Retain the local projection as well as the node. External markup inside
+    // an island must never select a widget adapter or supply its props.
+    if (item.tag !== undefined && island(item)) bindings.islands.add(slot);
+    else if (old && island(old)) bindings.islands.delete(slot);
+  }
 }
 
 // A slot is a compiled write target. Static shape is resolved once on creation
@@ -54,8 +69,10 @@ function compile(node, item, children, bindings) {
 
 function revoke(slot, bindings) {
   if (hasEvents(slot.item)) bindings.events.delete(slot.node);
-  if (slot.item.modal) bindings.dialogs.delete(slot.node);
-  if (slot.item.tag !== undefined && island(slot.item)) bindings.islands.delete(slot.node);
+  if (WIDGETS && slot.item.widget) bindings.widgetNodes.delete(slot.node);
+  if (LOCAL && slot.item.ref) bindings.refs.delete(slot);
+  if (OVERLAYS && slot.item.modal) bindings.dialogs.delete(slot.node);
+  if ((WIDGETS || OVERLAYS) && slot.item.tag !== undefined && island(slot.item)) bindings.islands.delete(slot);
   if (slot.children) for (const child of slot.children) revoke(child, bindings);
 }
 
@@ -97,7 +114,7 @@ export function adopt(parent, items, bindings, inputs) {
         if (!children) return null;
         // Validate the actual server text first, then retain it just as
         // on a fresh mount. Empty labels still have no Text child.
-        if (item.inline && children.length === 1) children = null;
+        if (PLAN && item.inline && children.length === 1) children = null;
       }
     }
     slots.push(compile(node, item, children, bindings));
@@ -162,7 +179,7 @@ function create(doc, item, bindings) {
   const node = svg.has(item.tag)
     ? doc.createElementNS(namespace(item.tag), item.tag)
     : doc.createElement(item.tag);
-  if (item.inline) {
+  if (PLAN && item.inline) {
     for (const attr of item.shell.attrs) node.setAttribute(attr.name, attr.value);
     node.setAttribute('data-ui-key', item.key);
   } else attributes(node, item);
@@ -184,7 +201,7 @@ function create(doc, item, bindings) {
 function restoreControls(slot) {
   control(slot.node, slot.item);
   if (!slot.children) return;
-  if (slot.item.controlRows) {
+  if (PLAN && slot.item.controlRows) {
     for (const i of slot.item.controlRows) restoreControls(slot.children[i]);
   } else {
     for (const child of slot.children) {
@@ -227,14 +244,14 @@ function update(slot, item, bindings) {
   const { node, item: old } = slot;
   if (item.tag === undefined) {
     if (old.text !== item.text) node.data = item.text;
-  } else if (item.edits && old.children === item.children && slot.children) {
+  } else if (PLAN && item.edits && old.children === item.children && slot.children) {
     // One compiled region owns this array and its static shell. It already
     // validated shape and keys against these exact children.
     if (item.pair) applyPermutation(node, slot.children, item.pair);
     for (const i of item.edits) update(slot.children[i], item.children[i], bindings);
     for (const i of item.controlRows) restoreControls(slot.children[i]);
   } else {
-    if (!old.inline || !item.inline) attributes(node, item, old);
+    if (!PLAN || !old.inline || !item.inline) attributes(node, item, old);
     track(slot, item, bindings, old);
     if (item.tag !== 'textarea') {
       if (!slot.children) {
@@ -253,7 +270,7 @@ function update(slot, item, bindings) {
       } else {
         if (island(old)) node.replaceChildren();
         slot.children = patch(node, slot.children, item.children, bindings);
-        if (item.inline && slot.children.length === 1) {
+        if (PLAN && item.inline && slot.children.length === 1) {
           slot.text = slot.children[0].node;
           slot.children = null;
         }

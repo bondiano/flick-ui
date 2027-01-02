@@ -3,8 +3,10 @@ module Ui.Web exposing (
   Binding,
   Element,
   Renderer,
+  Client,
   Application,
   project,
+  client,
   application,
   Memo,
   Template,
@@ -26,6 +28,7 @@ type alias Binding msg = { name : String; dispatch : String -> (Bool, Option msg
 type alias Element msg item = {
   tag : String
   key : Option String
+  owner : Option Core.InstanceScope
   generated : List N.Attr
   attrs : List N.Attr
   events : List (Binding msg)
@@ -50,10 +53,10 @@ let tag_and_attrs = fun
   | N.Link -> ("a", [])
   | N.Html tag -> (tag, [])
 
-key_attrs : Option String -> List N.Attr
-let key_attrs = fun
-  | Some value -> [attribute "data-ui-key" value]
-  | None -> []
+key_attrs : List N.Attr -> Option String -> List N.Attr
+let key_attrs attrs = fun
+  | Some value -> List.append attrs [attribute "data-ui-key" value]
+  | None -> attrs
 
 snapshot : N.EventKind -> (String, String -> N.EventSnapshot)
 let snapshot = fun
@@ -73,7 +76,11 @@ let binding handler =
     name
     dispatch = fun value ->
       let event = copy value
-      (handler.prevent_default event == N.PreventDefault, handler.to_msg event)
+      let prevent =
+        match handler.prevent_default event with
+        | N.PreventDefault -> true
+        | N.AllowDefault -> false
+      (prevent, handler.to_msg event)
   }
 
 /// A pure subtree builder can be reused only with the same function and input.
@@ -99,28 +106,39 @@ type alias CachedRenderer msg item = {
 
 /// Flatten empty nodes and fragments. The browser HTML parser merges adjacent
 /// text nodes, so the DOM host coalesces them at the same sibling boundary.
-project_cached : forall msg item. CachedRenderer msg item -> N.Node msg -> List item
-let rec project_cached renderer node =
-  let descend = project_cached renderer
+project_at :
+  forall msg item. CachedRenderer msg item -> Option Core.InstanceScope -> N.Node msg -> List item
+let rec project_at renderer owner node =
   match node with
   | N.Empty -> []
   | N.Text value -> if value == "" then [] else [renderer.text value]
-  | N.Fragment children -> List.flat_map descend children
-  | N.Boundary _ children -> List.flat_map descend children
+  | N.Fragment children -> List.flat_map (project_at renderer owner) children
+  | N.Boundary child_owner children ->
+    // A boundary carries its own immutable owner, including its generation.
+    // Unlike a bare element, it never inherits the surrounding scope.
+    renderer.reuse node (fun () -> List.flat_map (project_at renderer (Some child_owner)) children)
   | N.Element spec ->
-    renderer.reuse node (fun () ->
+    let build = fun () ->
       let (tag, attrs) = tag_and_attrs spec.tag
       [
         renderer.element {
           tag
           key = spec.key
-          generated = List.append attrs (key_attrs spec.key)
+          owner
+          generated = key_attrs attrs spec.key
           attrs = spec.attrs
           events = List.map binding spec.events
-          children = List.flat_map descend spec.children
+          children = List.flat_map (project_at renderer owner) spec.children
         },
       ]
-    )
+    // The same Node may be rendered in two different instance lifetimes.
+    // A renderer caching by Node alone can only share unscoped projections.
+    match owner with
+    | Some _ -> build ()
+    | None -> renderer.reuse node build
+
+project_cached : CachedRenderer msg item -> N.Node msg -> List item
+let project_cached renderer = project_at renderer None
 
 project : Renderer msg item -> N.Node msg -> List item
 let project renderer node =
@@ -131,6 +149,17 @@ let project renderer node =
       reuse = fun _ build -> build ()
     }
     node
+
+/// Browser-only roots have no snapshot transport. Their models do not
+/// need to derive Schema, including when adopting markup without state.
+type alias Client model msg cmd = {
+  name : String
+  init : model
+  view : model -> N.Node msg
+  update : model -> msg -> (model, List cmd)
+  log : Log.MessageLog msg cmd
+  record : msg -> List cmd -> Log.MessageLog msg cmd -> Log.MessageLog msg cmd
+}
 
 /// A root with typed state transport. The host never constructs a message
 /// or inspects the representation of a Model.
@@ -173,10 +202,8 @@ let decode codec name root text =
     else
       Err "incompatible root snapshot"
 
-/// Require a Schema for precisely the Model used by the program.
-application : Schema model -> Core.Program model msg (N.Node msg) cmd -> Application model msg cmd
-let application schema program =
-  let codec = Codec.json (Envelope.schema schema)
+client : Core.Program model msg (N.Node msg) cmd -> Client model msg cmd
+let client program =
   let path = Core.root_path program.name
   {
     name = program.name
@@ -188,6 +215,20 @@ let application schema program =
     log = Log.empty
     record = fun msg cmds log ->
       Log.record { path; source = Log.FromHandler; msg; commands = cmds } log
+  }
+
+/// Require a Schema for precisely the Model used by the program.
+application : Schema model -> Core.Program model msg (N.Node msg) cmd -> Application model msg cmd
+let application schema program =
+  let codec = Codec.json (Envelope.schema schema)
+  let base = client program
+  {
+    name = program.name
+    init = program.init
+    view = program.view
+    update = base.update
+    log = base.log
+    record = base.record
     encode = encode codec program.name
     decode = decode (Codec.json schema) program.name
   }
