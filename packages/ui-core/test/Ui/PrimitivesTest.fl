@@ -1,0 +1,101 @@
+module Ui.PrimitivesTest
+
+import Flick.Defect as Defect
+import Test exposing (expect, to)
+import Ui
+import Ui.Core as Core
+import Ui.Host as Host exposing (BindingId(..))
+import Ui.Log as Log
+import Ui.Node as N
+
+type Msg = Increment | Reset | Edit String
+  deriving Eq, Show
+
+type Parent = FromField Msg
+  deriving Eq, Show
+
+counter : Core.Program Int Msg (N.Node Msg) Unit
+let counter =
+  let update = fun count -> fun
+    | Increment -> count + 1
+    | Reset -> 0
+    | Edit _ -> count
+  let view = fun count ->
+    N.row [N.text (show count), N.action Increment "Add", N.action Reset "Reset"]
+  Ui.sandbox { name = "Counter"; init = 0; update; view }
+
+suite "portable authoring primitives" {
+  test "a sandbox records deliveries without commands and replays its model" {
+    let root = Host.mount counter
+    expect (Host.texts root) |> to.equal ["0", "Add", "Reset"]
+    let click = fun index -> Host.dispatch root (BindingId index) N.ClickEvent
+    expect (click 0) |> to.equal N.AllowDefault
+    expect (click 0) |> to.equal N.AllowDefault
+    expect (Host.model root) |> to.equal 2
+    expect (click 1) |> to.equal N.AllowDefault
+    expect (click 0) |> to.equal N.AllowDefault
+    expect (Host.model root) |> to.equal 1
+    let log = Host.log root
+    expect (List.map .msg log.entries) |> to.equal [Increment, Increment, Reset, Increment]
+    expect (List.map .commands log.entries) |> to.equal [[], [], [], []]
+    expect (Log.replay counter.update counter.init log) |> to.equal (1, [])
+    Host.close root
+  }
+
+  test "a key or extra attributes cannot reach through a fragment or boundary" {
+    let owner = { path = Core.root_path "Editor"; generation = 7 }
+    let button = N.action Reset "Reset"
+    let nodes = [N.empty, N.text "Title", N.fragment [button], N.Boundary owner [button]]
+    let apply = fun node -> node |> N.keyed "outer" |> Ui.decorate [{ name = "id"; value = "outer" }] []
+    match List.map apply nodes with
+    | [N.Empty, N.Text "Title", N.Fragment [N.Element a], N.Boundary lifetime [N.Element b]] ->
+      expect lifetime |> to.equal owner
+      expect (a.key, b.key) |> to.equal (None, None)
+      let attrs = [{ name = "type"; value = "button" }]
+      expect (a.attrs, b.attrs) |> to.equal (attrs, attrs)
+    | _ -> Test.mismatch "a modifier changed the node structure"
+  }
+
+  test "map preserves every node shape and only lifts accepted messages" {
+    let owner = { path = Core.root_path "Editor"; generation = 7 }
+    let label = { name = "aria-label"; value = "Search" }
+    let key = N.on_key (fun k -> if k == "Escape" then Some Reset else None)
+    let field =
+      N.text_input "draft" Edit
+      |> Ui.decorate [label] [key]
+      |> Ui.decorate [{ name = "value"; value = "wrong" }] [N.on_input (fun _ -> Reset)]
+      |> N.keyed "query"
+    let tree = N.fragment [N.empty, N.text "Title", N.Boundary owner [field]]
+    match N.map FromField tree with
+    | N.Fragment [N.Empty, N.Text "Title", N.Boundary lifetime [N.Element spec]] ->
+      expect lifetime |> to.equal owner
+      expect spec.tag |> to.equal N.Input
+      expect spec.key |> to.equal (Some "query")
+      expect spec.attrs |> to.equal [{ name = "value"; value = "draft" }, label]
+      expect (List.length spec.children) |> to.equal 0
+      match spec.events with
+      | [input, keyboard] ->
+        expect input.event |> to.equal N.InputChanged
+        expect (input.to_msg (N.InputEvent "new")) |> to.equal (Some (FromField (Edit "new")))
+        expect (input.to_msg N.ClickEvent) |> to.equal None
+        expect (keyboard.to_msg (N.KeyEvent "Escape")) |> to.equal (Some (FromField Reset))
+        expect (keyboard.prevent_default (N.KeyEvent "Escape")) |> to.equal N.PreventDefault
+        expect (keyboard.to_msg (N.KeyEvent "Tab")) |> to.equal None
+        expect (keyboard.prevent_default (N.KeyEvent "Tab")) |> to.equal N.AllowDefault
+      | _ -> Test.mismatch "expected one input and one key binding"
+    | _ -> Test.mismatch "mapping changed the node structure"
+  }
+
+  test "mapping a view never evaluates event handlers or the output mapper" {
+    let binding : N.EventBinding Msg = {
+      event = N.Click
+      to_msg = fun _ -> Defect.defect "event during render"
+      prevent_default = fun _ -> Defect.defect "default decision during render"
+    }
+    let map_msg = fun _ -> Defect.defect "output during render"
+    let node : N.Node Parent = N.map map_msg (N.button [binding] [])
+    match node with
+    | N.Element { events = [event] } -> expect event.event |> to.equal N.Click
+    | _ -> Test.mismatch "expected a single button binding"
+  }
+}

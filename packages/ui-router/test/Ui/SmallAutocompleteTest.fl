@@ -1,0 +1,115 @@
+module Ui.SmallAutocompleteTest
+
+import Ref
+import Test exposing (expect, to)
+import Ui
+import Ui.Core as C
+import Ui.Effects as Fx
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Html as Html
+import Ui.Node as N
+
+type alias Model = { draft : String; results : List String; active : Int }
+type Msg = Edit String | Found (List String) | Move Int | Choose String | Dismiss
+
+closed : String -> Model
+let closed draft = { draft; results = []; active = -1 }
+
+update : Model -> Msg -> C.Next Model String
+let update model = fun
+  | Edit query -> C.with_cmd (closed query) query
+  | Found results -> C.stay { ...model; results; active = -1 }
+  | Move active -> C.stay { ...model; active }
+  | Choose value -> C.stay (closed value)
+  | Dismiss -> C.stay (closed model.draft)
+
+key : Model -> String -> Option Msg
+let key model = fun
+  | "ArrowDown" when model.active + 1 < List.length model.results -> Some (Move (model.active + 1))
+  | "ArrowUp" when model.active > 0 -> Some (Move (model.active - 1))
+  | "Enter" -> Option.map Choose (List.get model.active model.results)
+  | "Escape" when not (List.is_empty model.results) -> Some Dismiss
+  | _ -> None
+
+attr : String -> String -> N.Attr
+let attr name value = { name; value }
+
+option_id : Int -> String
+let option_id index = "city-" ++ show index
+
+option : Int -> Int -> String -> N.Node Msg
+let option active index city =
+  let selected = if active == index then "true" else "false"
+  let attrs = [attr "id" (option_id index), attr "role" "option", attr "aria-selected" selected]
+  N.element N.Stack attrs [N.on_click (Choose city)] [N.text city]
+
+attributes : Model -> List N.Attr
+let attributes model =
+  let expanded = not (List.is_empty model.results)
+  let current =
+    if model.active < 0 then [] else [attr "aria-activedescendant" (option_id model.active)]
+  let attrs = [
+    attr "role" "combobox",
+    attr "aria-label" "City",
+    attr "aria-controls" "cities",
+    attr "aria-autocomplete" "list",
+    attr "aria-expanded" (if expanded then "true" else "false"),
+  ]
+  attrs ++ current
+
+view : Model -> N.Node Msg
+let view model =
+  let input = N.text_input model.draft Edit |> Ui.decorate (attributes model) [N.on_key (key model)]
+  let choices = List.map_indexed (option model.active) model.results
+  let list = [attr "id" "cities", attr "role" "listbox", attr "aria-label" "Cities"]
+  N.stack [input, N.element N.Stack list [] choices]
+
+cities : C.Program Model Msg (N.Node Msg) String
+let cities = { name = "Cities"; init = closed ""; update; view }
+
+suite "small keyboard autocomplete" {
+  test "the decorated field keeps the controlled value and the active option reference" {
+    let model = { draft = "Am"; results = ["Amman"]; active = 0 }
+    let attrs = [{ name = "value"; value = model.draft }] ++ attributes model
+    let explicit = N.element N.Input attrs [N.on_input Edit, N.on_key (key model)] []
+    let field = Html.render explicit |> Result.with_default ""
+    let html = Html.render (view model) |> Result.with_default ""
+    expect (String.contains "aria-activedescendant=\"city-0\"" field) |> to.equal true
+    expect (String.contains field html) |> to.equal true
+    expect (String.contains "id=\"city-0\"" html) |> to.equal true
+  }
+
+  test "only the latest read can populate the list and an unhandled key stays native" {
+    let root = H.mount cities
+    let owner = { path = C.root_path cities.name; generation = -1 }
+    let describe = fun value -> { owner; name = "cities"; policy = C.Latest; value }
+    let calls = Ref.make []
+    let _ = H.manage root {
+      root = owner
+      describe
+      subscriptions = fun _ -> []
+      perform = fun change -> Ref.update calls (List.append _ [change])
+    }
+    let press = fun key_name -> H.dispatch root (BindingId 1) (N.KeyEvent key_name)
+    let _ = H.dispatch root (BindingId 0) (N.InputEvent "A")
+    let _ = H.dispatch root (BindingId 0) (N.InputEvent "Am")
+    expect (Ref.get calls) |> to.equal [
+      Fx.Start { id = 0; request = describe "A" },
+      Fx.Interrupt 0,
+      Fx.Join 0,
+      Fx.Start { id = 1; request = describe "Am" },
+    ]
+    expect (H.resolve root 0 (Found ["Athens"])) |> to.equal false
+    expect (H.texts root) |> to.equal []
+    expect (press "Enter") |> to.equal N.AllowDefault
+    expect (H.resolve root 1 (Found ["Amsterdam", "Amman"])) |> to.equal true
+    expect (H.texts root) |> to.equal ["Amsterdam", "Amman"]
+    expect (press "Tab") |> to.equal N.AllowDefault
+    expect (press "ArrowDown") |> to.equal N.PreventDefault
+    expect (press "ArrowDown") |> to.equal N.PreventDefault
+    expect (press "Enter") |> to.equal N.PreventDefault
+    expect (H.model root) |> to.equal { draft = "Amman"; results = []; active = -1 }
+    expect (List.length (Ref.get calls)) |> to.equal 5
+    H.close root
+  }
+}

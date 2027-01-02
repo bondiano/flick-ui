@@ -1,0 +1,69 @@
+module Ui.SmallRegistrationTest
+
+import Form exposing (Form)
+import Schema
+import Test exposing (expect, to)
+import Ui.Core as C
+import Ui.Form as F
+import Ui.Host as H exposing (BindingId(..))
+import Ui.Html as Html
+import Ui.Log as Log
+import Ui.Node as N
+
+type alias Registration = { email : String; age : Int }
+  deriving Schema, Prelude.Form
+
+type alias Model = F.Model Form.Draft String
+type alias Msg = F.Msg String
+
+/// Enter and a button click both reach the same typed form update.
+view : Model -> N.Node Msg
+let view model =
+  let fields = List.map (F.input "signup" identity model) Registration.form.fields
+  N.element
+    (N.Html "form")
+    []
+    [N.on_submit F.Submit]
+    (fields ++ [F.submit identity model "Sign up"])
+
+signup : C.Program Model Msg (N.Node Msg) (F.Submission Registration)
+let signup = {
+  name = "Registration"
+  init = F.init Registration.form
+  update = F.update Registration.form
+  view
+}
+
+suite "small derived registration" {
+  test "derived fields replace hand-written field descriptors" {
+    let explicit = Form.make Registration.schema "Registration" [
+      Form.spec "email" Schema.string false,
+      Form.spec "age" Schema.int false,
+    ]
+    let draft = [("email", "ada@example.org"), ("age", "31")]
+    let valid = Ok { email = "ada@example.org"; age = 31 }
+    expect (explicit.validate draft) |> to.equal valid
+    expect (Registration.form.validate draft) |> to.equal valid
+  }
+
+  test "incomplete text stays editable and only a valid number enters the payload" {
+    let root = H.mount signup
+    let edit = fun key text -> H.send root Log.FromHandler (F.Input key text)
+    let _ = edit Registration.fields.email "ada@example.org"
+    let _ = edit Registration.fields.age "x"
+    let _ = H.send root Log.FromHandler (F.Touch Registration.fields.age)
+    expect (H.dispatch root (BindingId 0) N.SubmitEvent) |> to.equal N.PreventDefault
+    let html = Html.render (view (H.model root)) |> Result.with_default ""
+    expect (String.contains "aria-describedby=\"signup-age-error\"" html) |> to.equal true
+    expect (String.contains "value=\"ada@example.org\"" html) |> to.equal true
+    expect (String.contains "value=\"x\"" html) |> to.equal true
+    expect (List.flat_map .commands (Log.entries (H.log root))) |> to.equal []
+    let _ = edit Registration.fields.age "31"
+    expect (H.dispatch root (BindingId 5) N.ClickEvent) |> to.equal N.PreventDefault
+    let _ = H.dispatch root (BindingId 0) N.SubmitEvent
+    expect (List.flat_map .commands (Log.entries (H.log root))) |> to.equal [
+      { attempt = 1; payload = { email = "ada@example.org"; age = 31 } },
+    ]
+    H.close root
+  }
+}
