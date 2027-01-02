@@ -150,6 +150,7 @@ impl Resources {
 pub(crate) struct Submissions {
     pub count: usize,
     pub cleared: bool,
+    pub panel: Option<NodeRef>,
 }
 
 struct Painter {
@@ -222,6 +223,15 @@ fn local(pos: [f32; 2], origin: [f32; 2], size: [f32; 2], scale: f32) -> Option<
     Some(format!("{} {}", point[0], point[1]))
 }
 
+// Native dispatch does not populate EventCx::bounds. The bound surface
+// tracks its painted window origin, including ancestor scroll offsets.
+pub(crate) fn pointer(panel: NodeRef, node: &Node, pos: [f32; 2]) -> Option<Input> {
+    let rect = panel.window_bounds()?;
+    let origin = [rect.origin.x.0, rect.origin.y.0];
+    let size = [rect.size.width.0, rect.size.height.0];
+    input(node, "input", local(pos, origin, size, panel.scale())?)
+}
+
 pub(crate) fn view(
     node: RwSignal<Node>,
     probe: Option<StoredValue<Submissions>>,
@@ -246,22 +256,21 @@ pub(crate) fn view(
         }
     });
     on_cleanup_local(move || drop(effect));
-    let scale = use_window().scale();
+    let panel = NodeRef::new();
+    if let Some(probe) = probe {
+        probe.update_value(|frames| frames.panel = Some(panel));
+    }
     AnyView::new(
         zgui::elements::surface()
             .class("gpu-surface")
+            .node_ref(panel)
             .renderer_with_invalidator(painter, &invalidator)
             .on(events::POINTER_DOWN, move |event| {
-                if !event.primary {
+                if !event.primary || event.button != Some(PointerButton::Primary) {
                     return;
                 }
-                let Some(rect) = event.bounds() else { return };
                 let pos = [event.position.x.0, event.position.y.0];
-                let origin = [rect.origin.x.0, rect.origin.y.0];
-                let size = [rect.size.width.0, rect.size.height.0];
-                if let Some(value) = local(pos, origin, size, scale.get_untracked())
-                    && let Some(message) = input(&node.get_untracked(), "input", value)
-                {
+                if let Some(message) = pointer(panel, &node.get_untracked(), pos) {
                     send(message);
                 }
             }),

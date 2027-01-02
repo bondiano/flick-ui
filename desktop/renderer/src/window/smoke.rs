@@ -99,7 +99,28 @@ pub(super) fn check(module: &str, window: Window, root: NodeRef, passed: ResultF
             }
             ("Triangle", 2) => {
                 let witness = window.submissions.unwrap().get_value();
-                text.contains("Clear") && witness.cleared && witness.count == cleared_at
+                assert!(text.contains("Clear") && witness.cleared);
+                assert_eq!(witness.count, cleared_at, "idle scene redrew");
+                let panel = witness.panel.expect("missing surface reference");
+                let rect = panel.window_bounds().expect("unbound surface");
+                let point = [
+                    (rect.origin.x.0 + rect.size.width.0 * 0.25) / panel.scale(),
+                    (rect.origin.y.0 + rect.size.height.0 * 0.5) / panel.scale(),
+                ];
+                let node = tree
+                    .nodes
+                    .values()
+                    .find(|node| crate::surface_node(node))
+                    .unwrap();
+                let event = crate::surface::pointer(panel, node, point).expect("missed surface");
+                assert_eq!(event.value, "250 500");
+                window.send(event);
+                step += 1;
+                false
+            }
+            ("Triangle", 3) => {
+                let witness = window.submissions.unwrap().get_value();
+                !witness.cleared && witness.count == cleared_at + 1
             }
             ("Main", _) => {
                 text.contains("Flick Desk") && text.contains("Send") && controls.len() >= 4

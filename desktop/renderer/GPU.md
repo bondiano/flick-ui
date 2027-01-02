@@ -73,8 +73,9 @@ different scale factors. The apex should stay at the same relative position.
    [on-demand producer](https://github.com/zortax/zgui/blob/6fabe3ba2758bb132260ca18dd43ec3aa05eaf9b/crates/zgui-wgpu/src/lib.rs#L990-L1046)
    redraws after invalidation, resize or device replacement. The renderer
    requests no animation frames. The pointer listener uses the last painted
-   bounds and current scale, then sends one copied `input` snapshot to the
-   current binding. The pure decoder passes a typed `Point` to the application.
+   window-relative bounds and scale of the element's `NodeRef`, then sends
+   one copied `input` snapshot to the current binding. The native dispatcher
+   in this zgui revision leaves the event's own bounds empty. The pure decoder passes a typed `Point` to the application.
    Malformed or out-of-range events produce no message.
 
 ## Separate checks
@@ -95,3 +96,10 @@ checks the former foreground pixel after Clear. This exercises the device
 replacement path without inducing a hardware fault. It cannot certify OS
 window presentation, idle wakeups, occlusion or clipping. Check those in a
 live window separately.
+
+The Triangle scenario in `just desktop-smoke` waits for the initial draw,
+posts Clear from a background worker, and checks that the cleared surface
+stays idle. It then projects an input one quarter across and halfway down
+the actual bound panel. The payload must be `250 500` and one new draw must
+restore the geometry. To check OS input separately, press Clear and click
+the empty upper left quadrant. The new apex should be at the pointer.
