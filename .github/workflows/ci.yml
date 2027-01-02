@@ -77,10 +77,12 @@ jobs:
       FLICK_NO_CHECKOUT_STD: "1"
     steps:
       - uses: actions/checkout@v7
+      - id: vm
+        run: echo "revision=$(cat desktop/runner/lang.rev)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: bondiano/flick-lang
-          ref: cdc54a7aff95c688db2ad49ae2a5711d6c28968f
+          ref: ${{ steps.vm.outputs.revision }}
           path: .flick/lang-src
           persist-credentials: false
       - uses: bondiano/flick-lang@v0.5.0

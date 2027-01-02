@@ -1,0 +1,53 @@
+name: Headless VM frames
+on:
+  push:
+    paths:
+      - 'bench/desktop/**'
+      - 'desktop/runner/**'
+      - 'desktop/Cargo.*'
+      - 'tools/perf/**'
+      - '.github/workflows/perf.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: bondiano/flick-lang@v0.5.0
+        with:
+          version: v0.5.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Check frame and report invariants
+        run: node --test tools/perf/ratchet.test.mjs
+      - name: Measure three fresh processes
+        run: |
+          mkdir -p samples
+          failed=0
+          for run in 1 2 3; do
+            just perf || failed=1
+            just ratchet || failed=1
+            mv bench/desktop/dist/results.json "samples/$run.json"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frame-samples
+          path: samples/*.json
+          if-no-files-found: error

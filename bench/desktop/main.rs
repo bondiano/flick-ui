@@ -5,7 +5,8 @@ use flick_vm::embed::{
 };
 use flick_vm::sandbox::SandboxConfig;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::HashMap;
+mod screen;
+use screen::Screen;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
@@ -35,77 +36,12 @@ unsafe impl GlobalAlloc for Count {
     }
 }
 
-#[derive(Default)]
-struct Screen {
-    cells: HashMap<i32, (i32, String)>,
-    order: Vec<i32>,
-    patches: usize,
-}
-
-impl Screen {
-    fn apply(&mut self, frame: i32, rows: Vec<V>) {
-        self.order.clear();
-        self.patches = 0;
-        for row in rows {
-            let V::Tuple(mut fields) = row else {
-                panic!("expected a row")
-            };
-            let Some(V::String(label)) = fields.pop() else {
-                panic!("expected text")
-            };
-            let [V::Int(key)] = fields.as_slice() else {
-                panic!("expected key")
-            };
-            self.order.push(*key);
-            let cell = self
-                .cells
-                .entry(*key)
-                .or_insert_with(|| (-1, String::new()));
-            assert_ne!(cell.0, frame, "repeated row key");
-            cell.0 = frame;
-            if cell.1 != label {
-                self.patches += 1;
-                cell.1 = label;
-            }
-        }
-        self.cells.retain(|_, (last, _)| *last == frame);
-    }
-
-    fn verify(&self, name: &str, frame: i32) {
-        assert_eq!(self.order.len(), self.cells.len());
-        match name {
-            "list" | "widgets" => {
-                let count = if name == "list" { 10_000 } else { 1_000 };
-                let expected = (0..count).filter(|key| name == "widgets" || (key + frame) % 5 != 0);
-                assert!(expected.eq(self.order.iter().copied()), "wrong keyed order");
-                assert_eq!(self.patches, self.order.len());
-                for key in &self.order {
-                    assert_eq!(self.cells[key].1, (frame + key).to_string());
-                }
-            }
-            "stream" => {
-                let tick = frame % 120;
-                let start = tick * 10_000 / 120;
-                let end = (tick + 1) * 10_000 / 120;
-                let count = end - start;
-                assert_eq!(self.order, [0, 1]);
-                assert_eq!(self.cells[&0].1, count.to_string());
-                assert_eq!(
-                    self.cells[&1].1,
-                    ((start + end - 1) * count / 2).to_string()
-                );
-            }
-            _ => unreachable!(),
-        }
-    }
-}
-
-fn render(vm: &mut EmbeddedVm, view: &ExportedFunction, frame: i32) -> Vec<V> {
+fn render(vm: &mut EmbeddedVm, view: &ExportedFunction, frame: i32) -> V {
     vm.start_call(view, &[V::Int(frame)]).expect("start frame");
     loop {
         match vm.step(65_536).expect("advance frame") {
             EmbedStepOutcome::Yielded { .. } => (),
-            EmbedStepOutcome::Completed(CallOutcome::Returned(V::List(rows))) => return rows,
+            EmbedStepOutcome::Completed(CallOutcome::Returned(rows)) => return rows,
             other => panic!("unexpected frame outcome: {other:?}"),
         }
     }
@@ -120,6 +56,11 @@ fn main() {
         .get(5)
         .map_or(samples, |n| n.parse().expect("list samples"));
     assert!(list_samples > 0 && list_samples <= 1_000_000 - warmup);
+    let module = match args.get(6).map(String::as_str) {
+        Some("reference-list") => "Frames",
+        None | Some("vm-int-columns") => "Columns",
+        other => panic!("unknown executor: {other:?}"),
+    };
     for name in ["list", "widgets", "stream"] {
         let samples = if name == "list" {
             list_samples
@@ -127,14 +68,25 @@ fn main() {
             samples
         };
         let mut vm = EmbeddedVm::new(SandboxConfig::untrusted());
-        vm.load_image_file(&args[1]).expect("load Frames.fvm");
-        let view = vm.lookup_export("Frames", name).expect("frame function");
+        if module == "Columns" {
+            flick_vm::embed::int_columns::register(&mut vm).expect("register column operations");
+        }
+        vm.load_image_file(&args[1])
+            .expect("load frame projections");
+        let view = vm.lookup_export(module, name).expect("frame function");
         let mut screen = Screen::default();
         for frame in 0..(warmup + samples) {
             let allocs = ALLOCATIONS.load(Relaxed);
             let started = Instant::now();
-            let rows = render(&mut vm, &view, frame);
-            screen.apply(frame, rows);
+            match render(&mut vm, &view, frame) {
+                V::Bytes(bytes) if module == "Columns" && name != "stream" => {
+                    screen.apply_packed(frame, &bytes);
+                }
+                V::List(rows) if module == "Frames" || name == "stream" => {
+                    screen.apply(frame, rows)
+                }
+                _ => panic!("unexpected {module}.{name} row format"),
+            }
             let elapsed = started.elapsed().as_nanos();
             let allocated = ALLOCATIONS.load(Relaxed) - allocs;
             screen.verify(name, frame);

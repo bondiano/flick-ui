@@ -1,11 +1,10 @@
 # Desktop VM runner · Внешний хост VM
 
 The Rust workspace under `desktop/` links the public `flick_vm::embed` API from
-Flick 0.5.0. The host owns the event loop. Stock `flick run` has no
+a [pinned revision](lang.rev) based on Flick 0.5.0. The host owns the event loop. Stock `flick run` has no
 `host:desktop` provider. Use the external runner for these examples.
 
-From the repository root, with Flick 0.5.0, Rust and a local Git checkout of
-`bondiano/flick-lang` containing tag `v0.5.0` (defaults to `../flick-lang`):
+From the repository root with Flick 0.5.0, Rust and Git:
 
 ```sh
 export FLICK_NO_CHECKOUT_STD=1
@@ -22,7 +21,10 @@ image=desktop/runner/examples/dist/library.fvm
 ```
 
 Preparation extracts the pinned source revision into ignored
-`.flick/desktop-lang` using Git archive. The headless command prints the
+`.flick/desktop-lang` using Git archive. It prefers a local `FLICK_LANG`
+(default `../flick-lang`) containing that commit. Otherwise it fetches only
+the pinned revision into temporary storage. When upgrading, the previous
+archive is preserved with its revision as a suffix. The headless command prints the
 initial frame, one frame per argument and final resource counts. Scripted
 events must produce a commit. The input format is `binding:event[:value]`.
 Counter goes from 0 to 2. Editors changes B, reverses A and B, removes B,
@@ -66,7 +68,9 @@ then creates a new B. The [renderer](../renderer/) owns native windows.
 
 Команды выше собирают образ из Flick 0.5.0 и запускают его без окна. Путь
 к локальному репозиторию языка задаётся через `FLICK_LANG`. Скрипт извлекает
-только закреплённую ревизию, не меняя рабочую копию языка. Стандартная CLI
+закреплённую в [lang.rev](lang.rev) ревизию на основе 0.5.0. Если её нет
+локально, скрипт скачивает её во временный каталог. Предыдущий архив
+сохраняется с хешем в имени, рабочая копия языка остаётся без изменений. Стандартная CLI
 не предоставляет `host:desktop`. Для окна используется отдельный рендерер.
 
 Приложение вызывает `Ui.Desktop.run`, для команд есть `run_with`, для
