@@ -37,7 +37,7 @@ test('a retired owner cannot deliver to a replacement or resubmit an uncertain w
 });
 
 test('flick dev keeps two keyed drafts and a single write across builds and errors', { timeout: 360000 }, async t => {
-  const { project, start, close } = await scratch();
+  const { project, start, close } = await scratch({ localOrders: true });
   t.after(close);
   const page = await open(t, await start() + '/preview?story=populated');
   page.setDefaultTimeout(90000);
@@ -68,6 +68,11 @@ test('flick dev keeps two keyed drafts and a single write across builds and erro
     assert.match(await stats.innerText(), /Mounts 2 · Subscriptions 2/);
     assert.equal(await page.locator('#story').inputValue(), 'populated');
   };
+  const filters = resolve(project, 'orders/src/Orders/Filters.fl');
+  const template = await readFile(filters, 'utf8');
+  await writeFile(filters, template.replace('Найти', 'Искать'));
+  await page.getByText('Искать', { exact: true }).waitFor();
+  await retained();
   const path = resolve(project, 'src/Note.fl');
   const source = await readFile(path, 'utf8');
   const changed = source.replace('Clear note', 'Discard note');
@@ -101,6 +106,13 @@ test('flick dev keeps two keyed drafts and a single write across builds and erro
   await page.getByText('Discard note', { exact: true }).waitFor();
   assert.equal(await note.inputValue(), '');
   assert.equal(await filter.inputValue(), 'Анна');
+  assert.match(await stats.innerText(), /Writes 1[\s\S]*Unconfirmed #1042/);
+  await note.fill('Stale');
+  await writeFile(path, source.replaceAll('draft', 'memo').replace('Clear note', 'Reset note'));
+  await page.getByText('Reset note', { exact: true }).waitFor();
+  assert.equal(await note.inputValue(), '');
+  assert.equal(await filter.inputValue(), 'Анна');
+  assert.match(await page.locator('#timeline').innerText(), /Editor\[B\].*model or message schema/);
   assert.match(await stats.innerText(), /Writes 1[\s\S]*Unconfirmed #1042/);
   await page.locator('#receipt').click();
   await page.locator('#verify').click();
@@ -146,4 +158,13 @@ test('a changed key and a view read by update both invalidate the owner', () => 
   assert.deepEqual(versions('a', 'one'), versions('a', 'two'));
   assert.notDeepEqual(versions('a', 'one'), versions('b', 'one'));
   assert.notDeepEqual(versions('a', 'one', 'view(x)'), versions('a', 'two', 'view(x)'));
+});
+
+test('a dependency view used by update participates in the behavior version', () => {
+  const versions = (use, label) => contracts(new Map([
+    ['App.js', 'import * as D from "./D.js";\nexport const ' + use + ' = x => D.view(x);'],
+    ['D.js', 'export const view = x => "' + label + '";'],
+  ]), 'App.js');
+  assert.deepEqual(versions('view', 'a'), versions('view', 'b'));
+  assert.notDeepEqual(versions('update', 'a'), versions('update', 'b'));
 });

@@ -9,24 +9,33 @@ function hash(text) {
 // view declaration can be replaced without changing this fingerprint.
 // Unrecognised modules and helpers conservatively invalidate their users.
 export function contracts(files, entry) {
-  const visited = new Set();
+  const graph = new Map();
   const sections = { schema: [], commands: [], behavior: [] };
+  const behavioralViews = new Set();
   function visit(path) {
-    if (visited.has(path)) return;
-    visited.add(path);
+    if (graph.has(path)) return;
     const code = files.get(path);
     if (!code) throw new Error('Missing compiled module ' + path);
-    for (const [, ref] of code.matchAll(/^import .* from "(\.[^"]+)";/gm)) {
-      visit(posix.join(posix.dirname(path), ref));
-    }
     const parts = code.replace(/^\/\/# sourceMappingURL=.*/gm, '').split(/(?=^export const )/m);
-    const body = parts.filter(part => !part.startsWith('export const view = ')).join('');
-    // A view that escapes its application descriptor can also participate
-    // in an update. Fingerprint imported views conservatively.
-    const keepView = path !== entry || /\bview\b/.test(body.replaceAll(/\bview:\s*view\b/g, ''));
+    graph.set(path, parts);
+    const body = parts.filter(part => !part.startsWith('export const view = ')).join('')
+      .replaceAll(/\bview:\s*view\b/g, '');
+    if (/(?<!\.)\bview\b/.test(body)) behavioralViews.add(path);
+    for (const [, alias, ref] of code.matchAll(/^import (?:\* as ([\w$]+)|.+?) from "(\.[^"]+)";/gm)) {
+      const dependency = posix.join(posix.dirname(path), ref);
+      // A call to an imported view from a helper or update can affect
+      // behavior. Only exempt a direct call inside another view.
+      if (!alias || body.includes(alias + '.view') || body.includes(alias + '.program.view')) {
+        behavioralViews.add(dependency);
+      }
+      visit(dependency);
+    }
+  }
+  visit(entry);
+  for (const [path, parts] of graph) {
     for (const part of parts) {
       const name = /^export const ([\w$]+) = /.exec(part)?.[1];
-      if (name === 'view' && !keepView) {
+      if (name === 'view' && !behavioralViews.has(path)) {
         const keys = [...part.matchAll(/\.keyed\(\s*("(?:\\.|[^"\\])*")\s*\)/g)];
         if (keys.length === (part.match(/\.keyed\b/g) ?? []).length) {
           sections.behavior.push(path, ...keys.map(match => match[1]));
@@ -38,7 +47,6 @@ export function contracts(files, entry) {
       sections[key].push(path, part.trim());
     }
   }
-  visit(entry);
   return Object.fromEntries(Object.entries(sections).map(([key, data]) => [key, hash(JSON.stringify(data))]));
 }
 
