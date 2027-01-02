@@ -1,0 +1,95 @@
+/// A single, scope-owned desktop attachment on the VM. The packaged component
+/// owns committed labels, input bindings and a bounded inbox for headless use.
+module Ui.Desktop.Wasm exposing (
+  Attachment,
+  Admission(..),
+  with_root,
+  bindings,
+  offer,
+  step,
+  rendered,
+  close,
+)
+
+import App
+import Bytes
+import Scope
+import Ui.Core exposing (Program)
+import Ui.Desktop.Wasm.Raw as Raw
+import Ui.Desktop.Wasm.Wire as Wire
+import Ui.Host as H exposing (BindingId, MountedRoot)
+import Ui.Node exposing (EventSnapshot, Node)
+
+opaque type Attachment m e c = Attachment Int (MountedRoot m e c)
+
+type Admission = Accepted | Revoked | Overflow | Invalid
+  deriving Eq, Show
+
+bindings : Attachment m e c ->{State} List BindingId
+let bindings = fun
+  | Attachment _ root -> H.binding_ids root
+
+offer : Attachment m e c -> BindingId -> EventSnapshot ->{IO} Admission
+let offer attachment id snapshot =
+  match attachment with
+  | Attachment owner _ ->
+    match Raw.offer (Wire.input owner id snapshot) with
+    | 1 -> Accepted
+    | 0 -> Revoked
+    | -1 -> Overflow
+    | _ -> Invalid
+
+rendered : Attachment m e c ->{IO} String
+let rendered = fun
+  | Attachment owner _ -> Raw.rendered owner
+
+close : Attachment m e c ->{IO, State} Unit
+let close = fun
+  | Attachment owner root ->
+    H.close root
+    ignore (Raw.close_attachment owner)
+
+publish : Attachment m e c ->{IO, State; AppError} Unit
+let publish attachment =
+  match attachment with
+  | Attachment owner root ->
+    if not (Raw.commit owner (Wire.batch owner (H.snapshot root))) then
+      close attachment
+      App.fail "desktop commit refused"
+
+/// Wait for a copied input or close. Only a committed update submits a frame.
+step : Attachment m e c ->{IO, State, Async; AppError} Bool
+let step attachment =
+  match attachment with
+  | Attachment owner root ->
+    let bytes = Raw.receive owner
+    if Bytes.length bytes == 0 then
+      H.close root
+      false
+    else
+      match Wire.decode owner bytes with
+      | None ->
+        close attachment
+        App.fail "invalid desktop input"
+      | Some (id, snapshot) ->
+        let before = (H.stats root).commits
+        ignore (H.dispatch root id snapshot)
+        if (H.stats root).commits != before then publish attachment
+        true
+
+/// The caller sees the attachment only after the initial commit. Keep the
+/// Flick finalizer independent of guest calls, even when the component traps.
+with_root :
+  Program m e (Node e) Unit ->
+  (Attachment m e Unit ->{IO, State, Async; AppError} Unit) ->{IO, Alloc, State, Async; AppError}
+  Unit
+let with_root program use_root = scope {
+  let owner = Raw.open_attachment ()
+  if owner == 0 then App.fail "desktop attachment busy"
+  Scope.defer (fun _ -> ignore (Raw.close_attachment owner))
+  let root = H.mount program
+  Scope.defer (fun _ -> H.close root)
+  let attachment = Attachment owner root
+  publish attachment
+  use_root attachment
+}

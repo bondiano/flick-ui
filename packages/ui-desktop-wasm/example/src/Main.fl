@@ -1,0 +1,107 @@
+/// The VM owns the Model. Every printed frame comes back from the component.
+module Main exposing (main)
+
+import App
+import Bytes
+import Effect
+import Host
+import Platform
+import Ui.Core as C
+import Ui.Desktop.Wasm as Desktop exposing (Admission(..), Attachment)
+import Ui.Desktop.Wasm.Raw as Raw
+import Ui.Desktop.Wasm.Wire as Wire
+import Ui.Host exposing (BindingId(..))
+import Ui.Node as N exposing (EventSnapshot(..), Node)
+
+type Msg = Increment
+
+type alias Counter = Attachment Int Msg Unit
+
+view : Int -> Node Msg
+let view count =
+  let label = N.text (show count)
+  if count < 2 then N.stack [label, N.button [N.on_click Increment] []] else N.stack [label]
+
+counter : C.Program Int Msg (Node Msg) Unit
+let counter = { name = "Counter"; init = 0; update = fun n _ -> C.stay (n + 1); view }
+
+require : Bool -> String ->{; AppError} Unit
+let require ok reason = if not ok then App.fail reason
+
+click : Counter -> BindingId ->{IO, State, Async; AppError} Unit
+let click root id =
+  require (Desktop.offer root id ClickEvent == Accepted) "click rejected"
+  require (Desktop.step root) "unexpected close"
+  Host.raw_stdout_line (Desktop.rendered root)
+
+demo : Counter ->{IO, State, Async; AppError} Unit
+let demo root =
+  Host.raw_stdout_line (Desktop.rendered root)
+  match Desktop.bindings root with
+  | [id] ->
+    click root id
+    click root id
+    require (Desktop.offer root id ClickEvent == Revoked) "revoked click admitted"
+  | _ -> App.fail "expected one counter binding"
+
+burst : Counter ->{IO, State, Async; AppError} Unit
+let burst root =
+  let offer = fun _ -> Desktop.offer root (BindingId 0) ClickEvent
+  List.each_effect (fun i -> require (offer i == Accepted) "early overflow") (List.range 0 32)
+  require (offer 32 == Overflow) "queue did not overflow"
+  Desktop.close root
+  Desktop.close root
+  require (offer 33 == Revoked) "late click admitted"
+  require (not (Desktop.step root)) "queued click survived close"
+
+yield_to_waiter : Unit ->{Async} Unit
+let yield_to_waiter () =
+  Effect.yield_now ()
+  Effect.yield_now ()
+  Effect.yield_now ()
+
+park : Bool -> Counter ->{IO, State, Async; AppError} Unit
+let park stop root = scope owner {
+  let sender =
+    Fiber.spawn
+      owner
+      (fun _ -> ())
+      (task {
+        yield_to_waiter ()
+        Host.raw_stdout_line (Raw.stats ())
+        if stop then
+          ignore (Raw.close_attachment 1)
+        else
+          ignore (Raw.offer (Wire.input 1 (BindingId 0) ClickEvent))
+      })
+  let received = Desktop.step root
+  Fiber.join sender
+  require (received != stop) "wrong wake reason"
+  if received then Host.raw_stdout_line (Desktop.rendered root)
+}
+
+cancel : Counter ->{IO, State, Async; AppError} Unit
+let cancel root = scope owner {
+  let waiter = Fiber.spawn owner (fun _ -> ()) (task { Raw.receive 1 })
+  yield_to_waiter ()
+  Fiber.interrupt waiter
+  click root (BindingId 0)
+}
+
+malformed : Counter ->{IO, State, Async; AppError} Unit
+let malformed root =
+  require (not (Raw.commit 1 (Bytes.encode_utf8 "2:v11:1"))) "partial batch accepted"
+  require (Desktop.offer root (BindingId 0) ClickEvent == Revoked) "partial binding"
+  require (not (Desktop.step root)) "missing close"
+
+main : Unit ->{Host.Arguments, IO, Alloc, State, Async; AppError} Unit
+let main () =
+  match Platform.args () with
+  | ["window"] -> Host.raw_stdout_line (Raw.window_status ())
+  | ["wake"] -> Desktop.with_root counter (park false)
+  | ["stop"] -> Desktop.with_root counter (park true)
+  | ["cancel"] -> Desktop.with_root counter cancel
+  | ["burst"] -> Desktop.with_root counter burst
+  | ["malformed"] -> Desktop.with_root counter malformed
+  | _ -> Desktop.with_root counter demo
+  Host.raw_stdout_line (Raw.stats ())

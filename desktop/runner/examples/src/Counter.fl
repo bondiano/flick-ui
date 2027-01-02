@@ -1,0 +1,18 @@
+module Counter exposing (main)
+
+import Ui.Core as C
+import Ui.Desktop as Desktop
+import Ui.Node exposing (Node, button, on_click, stack, text)
+
+type Msg = Increment
+
+program : C.Program Int Msg (Node Msg) Unit
+let program = {
+  name = "Counter"
+  init = 0
+  update = fun count _ -> C.stay (count + 1)
+  view = fun count -> stack [text (show count), button [on_click Increment] [text "+1"]]
+}
+
+main : Unit ->{IO, Alloc, State} Unit
+let main () = Desktop.run program

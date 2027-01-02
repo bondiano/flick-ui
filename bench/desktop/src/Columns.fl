@@ -1,0 +1,49 @@
+/// Bulk operations use the opt-in integer column service in flick-vm.
+/// The VM runs the same projections as Frames, with one packed result.
+module Columns exposing (list, widgets, stream)
+
+import Bytes exposing (Bytes)
+
+range : Int -> Int -> Bytes
+foreign pure range from "host:int-columns" "range"
+
+add : Int -> Bytes -> Bytes
+foreign pure add from "host:int-columns" "add"
+
+multiply : Int -> Bytes -> Bytes
+foreign pure multiply from "host:int-columns" "multiply"
+
+remainder : Int -> Bytes -> Bytes
+foreign pure remainder from "host:int-columns" "remainder"
+
+sort : Bytes -> Bytes
+foreign pure sort from "host:int-columns" "sort"
+
+select : Bytes -> Bytes -> Bytes
+foreign pure select from "host:int-columns" "select"
+
+decimal_pairs : Bytes -> Bytes -> Bytes
+foreign pure decimal_pairs from "host:int-columns" "decimal_pairs"
+
+sum : Bytes -> Int
+foreign pure sum from "host:int-columns" "sum"
+
+list : Int -> Bytes
+let list frame =
+  let rows = range 0 10000 |> multiply 197 |> add frame |> remainder 10000 |> sort
+  let mask = add frame rows |> remainder 5
+  let keys = select mask rows
+  decimal_pairs keys (add frame keys)
+
+widgets : Int -> Bytes
+let widgets frame =
+  let keys = range 0 1000
+  decimal_pairs keys (add frame keys)
+
+stream : Int -> List (Int, String)
+let stream frame =
+  let tick = frame % 120
+  let start = tick * 10000 / 120
+  let stop = (tick + 1) * 10000 / 120
+  let events = range start stop
+  [(0, show (Bytes.length events / 4)), (1, show (sum events))]

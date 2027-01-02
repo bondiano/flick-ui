@@ -53,7 +53,9 @@ test-web = [
   "node --test packages/ui-web/test/web.test.mjs packages/ui-web/test/go-stream.test.mjs packages/ui-router/test/router.test.mjs",
   "node bench/web/orders.mjs --smoke",
   "node --expose-gc bench/web/history.mjs --smoke",
-  "node --test tools/devtools/test/devtools.test.mjs tools/devtools/test/kit.test.mjs tools/devtools/test/orders-book.test.mjs",
+  "node --test tools/devtools/test/devtools.test.mjs tools/devtools/test/kit.test.mjs tools/devtools/test/orders-book.test.mjs tools/devtools/test/preview.test.mjs",
 ]
 contracts = "node --test packages/ui-core/test/contracts.test.mjs"
-ci = ["@lint", "@build", "@test", "@contracts", "@test-web"]
+test-terminal = "bash packages/ui-terminal/test.sh"
+test-desktop-wasm = "node --test packages/ui-desktop-wasm/test.mjs"
+ci = ["@lint", "@build", "@test", "@contracts", "@test-web", "@test-terminal", "@test-desktop-wasm"]

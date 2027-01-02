@@ -1,0 +1,71 @@
+/// Pure data for a zgui-owned surface. Positions are local thousandths of
+/// width and height, measured from the top left. Colours are packed RGB.
+module Ui.Gpu exposing (
+  Point,
+  Triangle,
+  Pass(..),
+  Scene,
+  SurfaceError(..),
+  Host(..),
+  surface,
+)
+
+import Int
+import Ui.Node as N exposing (EventSnapshot(..), Node)
+
+type alias Point = { x : Int; y : Int }
+type alias Triangle = { a : Point; b : Point; c : Point; fill : Int }
+type Pass = Flat | Invert
+type alias Scene = { clear : Int; pass : Pass; triangles : List Triangle }
+type SurfaceError = UnsupportedHost String | TooManyTriangles | InvalidScene
+  deriving Eq, Show
+
+type Host = Zgui | Unsupported String
+
+valid : Point -> Bool
+let valid p = p.x >= 0 && p.x <= 1000 && p.y >= 0 && p.y <= 1000
+
+rgb : Int -> Bool
+let rgb n = n >= 0 && n <= 16777215
+
+check : Triangle -> Bool
+let check t = valid t.a && valid t.b && valid t.c && rgb t.fill
+
+point : Point -> String
+let point p = show p.x ++ " " ++ show p.y
+
+triangle : Triangle -> String
+let triangle t = String.join " " [point t.a, point t.b, point t.c, show t.fill]
+
+encode : Scene -> String
+let encode scene =
+  let shader =
+    match scene.pass with
+    | Flat -> "flat"
+    | Invert -> "invert"
+  String.join " " (List.append ["v1", shader, show scene.clear] (List.map triangle scene.triangles))
+
+pointer : (Point -> msg) -> EventSnapshot -> Option msg
+let pointer send = fun
+  | InputEvent value ->
+    match List.map Int.parse (String.split " " value) with
+    | [Some x, Some y] when valid { x; y } -> Some (send { x; y })
+    | _ -> None
+  | ClickEvent | KeyEvent _ | SubmitEvent | FocusEvent | BlurEvent | EnterEvent | LeaveEvent -> None
+
+surface : Host -> Scene -> (Point -> msg) -> Result SurfaceError (Node msg)
+let surface host scene send =
+  match host with
+  | Unsupported name -> Err (UnsupportedHost name)
+  | Zgui ->
+    if List.length scene.triangles > 1024 then
+      Err TooManyTriangles
+    else if not (rgb scene.clear && List.all check scene.triangles) then
+      Err InvalidScene
+    else
+      let binding = {
+        event = N.InputChanged
+        to_msg = pointer send
+        prevent_default = fun _ -> N.AllowDefault
+      }
+      Ok (N.element N.Stack [{ name = "data-gpu-scene"; value = encode scene }] [binding] [])

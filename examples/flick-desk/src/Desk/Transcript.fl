@@ -1,0 +1,19 @@
+module Desk.Transcript exposing (Props, Model, Msg(..), Output, Cmd, init, update, view, program)
+
+import Ui.Component
+import Ui.Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component Transcript {
+  props { title : String; content : String }
+  state { collapsed = false }
+
+  on Toggle = if collapsed then set { collapsed = false } else set { collapsed = true }
+
+  view = ui {
+    stack
+      button { on_click = Toggle } (text props.title)
+      text props.content
+  }
+}

@@ -1,0 +1,74 @@
+module Ui.OrderTest
+
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as H exposing (BindingId(..), NodeId(..))
+import Ui.Log as Log
+import Ui.Node as N
+
+type Msg = Move | Choose String
+  deriving Eq, Show
+
+view : Bool -> N.Node Msg
+let view swapped =
+  let item = fun name -> N.keyed name (N.button [N.on_click (Choose name)] [N.text name])
+  let keys = if swapped then ["c", "a", "b"] else ["a", "b", "c"]
+  N.stack [N.button [N.on_click Move] [N.text "move"], N.row (List.map item keys)]
+
+program : Core.Program Bool Msg (N.Node Msg) String
+let program = {
+  name = "Order"
+  init = false
+  update = fun model msg ->
+    match msg with
+    | Move -> Core.stay (not model)
+    | Choose name -> Core.with_cmd model name
+  view
+}
+
+suite "keyed order commits" {
+  test "publish a complete permutation and keep the original handlers and focus" {
+    let root = H.mount program
+    expect (H.set_focus root (Some (NodeId 8))) |> to.equal true
+    H.track_order root (fun before after ->
+      if before == after then None else Some { path = [0, 1]; keys = ["c", "a", "b"] }
+    )
+    let _ = H.dispatch root (BindingId 0) N.ClickEvent
+    expect (H.texts root) |> to.equal ["move", "c", "a", "b"]
+    expect (H.order_since root 1) |> to.equal (Some (NodeId 3, [NodeId 8, NodeId 4, NodeId 6]))
+    expect (H.order_since root 0) |> to.equal None
+    expect (H.focused root) |> to.equal (Some (NodeId 8))
+    let _ = H.dispatch root (BindingId 3) N.ClickEvent
+    expect (H.order_since root 2) |> to.equal None
+    expect (Log.replay program.update false (H.log root)) |> to.equal (true, ["c"])
+    H.close root
+    expect (H.order_since root 2) |> to.equal None
+  }
+
+  test "invalid hints reconcile the full view without losing a child" {
+    let check = fun hint ->
+      let root = H.mount program
+      H.track_order root (fun _ _ -> Some hint)
+      let _ = H.dispatch root (BindingId 0) N.ClickEvent
+      expect (H.texts root) |> to.equal ["move", "c", "a", "b"]
+      expect (H.order_since root 1) |> to.equal None
+      H.close root
+    check { path = [0, 1]; keys = ["c", "a", "a"] }
+    check { path = [0, 1]; keys = ["c", "d", "b"] }
+    check { path = [0, 1]; keys = ["c", "a"] }
+    check { path = [0, 5]; keys = ["c", "a", "b"] }
+  }
+
+  test "a batched update must not publish the last move as the whole batch" {
+    let root = H.mount program
+    H.track_order root (fun _ after ->
+      Some { path = [0, 1]; keys = if after then ["c", "a", "b"] else ["a", "b", "c"] }
+    )
+    let _ = H.enqueue root Log.FromHandler Move
+    let _ = H.enqueue root Log.FromHandler Move
+    H.flush root
+    expect (H.order_since root 1) |> to.equal None
+    expect (H.texts root) |> to.equal ["move", "a", "b", "c"]
+    H.close root
+  }
+}

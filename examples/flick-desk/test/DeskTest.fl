@@ -1,0 +1,115 @@
+module DeskTest
+
+import Desk.App as App exposing (Msg(..))
+import Desk.Port as Port
+import Desk.Sessions as D exposing (Change(..), Command(..), ResultEvent(..))
+import Test exposing (expect, to)
+import Ui.Core as Core
+import Ui.Host as Host
+import Ui.Node as Node
+import Ui.Store as Store
+import Ui.Test.Scene as Scene exposing (Selector(..))
+import Ui.Test.Story as Story
+
+suite "Desk" {
+  test "controlled drafts, stable rows and deterministic service" {
+    let provider = Store.create D.definition (fun () -> ())
+    let root = Host.mount (App.program D.definition.init)
+    Host.track_order root App.order_change
+    expect (Store.bind provider root Changed) |> to.equal true
+    let requests = fun () -> Story.commands root (Core.root_path "Desk")
+    let publish = fun change ->
+      Store.with_provider provider (fun () -> expect (Store.send change) |> to.equal true)
+    let alpha = (Scene.find root (Text "Alpha")).id
+    ignore (Scene.type_text root (Label "Prompt") "first")
+    expect (requests ()) |> to.equal [Write (Draft "Alpha" "first")]
+    publish (Draft "Alpha" "first")
+    ignore (Scene.click root (Text "Beta"))
+    Scene.expect_attr root (Label "Prompt") "value" (Some "")
+    ignore (Scene.type_text root (Label "Prompt") "second")
+    expect (requests ()) |> to.equal [Write (Draft "Beta" "second")]
+    publish (Draft "Beta" "second")
+    let before = (Host.stats root).commits
+    let beta = (Scene.find root (Text "Beta")).id
+    ignore (Scene.click root (Text "Reorder"))
+    expect (Option.map (fun (_, ids) -> ids) (Host.order_since root before))
+      |> to.equal (Some [beta, alpha])
+    Scene.expect_attr root (Label "Prompt") "value" (Some "second")
+    expect (Scene.find root (Text "Alpha")).id |> to.equal alpha
+    ignore (Scene.click root (Text "Alpha"))
+    Scene.expect_attr root (Label "Prompt") "value" (Some "first")
+    let key = { id = "Alpha"; generation = 1 }
+    ignore (Scene.click root (Text "Send"))
+    expect (requests ()) |> to.equal [Write (Begin key "first")]
+    publish (Begin key "first")
+    expect (requests ()) |> to.equal [Start key "first"]
+    List.each publish (Port.fixture.start key "first")
+    Scene.expect_text root ["Flick Desk", "Beta", "Alpha", "Reorder", "Close session", "Alpha · transcript", "> first\nEcho: first\n", "Send", "Stop"]
+    ignore (Scene.click root (Text "Beta"))
+    Scene.expect_attr root (Label "Prompt") "value" (Some "second")
+    Host.close root
+    Store.with_provider provider (fun () ->
+      expect (Store.send (Deliver key (Output "late"))) |> to.equal false
+    )
+  }
+
+  test "a stopped owner cannot publish into the next generation" {
+    let root = Host.mount (App.program D.definition.init)
+    let first = { id = "Alpha"; generation = 1 }
+    let next = { id = "Alpha"; generation = 2 }
+    Story.send root (Changed (Begin first "one"))
+    ignore (Scene.click root (Text "Beta"))
+    Story.send root (Changed (Deliver first (Output "background")))
+    ignore (Scene.click root (Text "Alpha"))
+    ignore (Scene.click root (Text "Stop"))
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal [Write (End first)]
+    Story.send root (Changed (End first))
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal [Cancel first]
+    Story.send root (Changed (Begin next "two"))
+    Story.send root (Changed (Deliver first (Output "late")))
+    Story.send root (Changed (Deliver first (Exited 1)))
+    Story.send root (Changed (Deliver next (Output "new")))
+    Scene.expect_text root ["Flick Desk", "Alpha", "Beta", "Reorder", "Close session", "Alpha · running", "> one\nbackground\nStopped\n> two\nnew\n", "Send", "Stop"]
+    Host.close root
+  }
+}
+
+suite "Session lifetime" {
+  test "closing a row cancels the subscription and discards late output" {
+    let root = Host.mount (App.program D.definition.init)
+    let key = { id = "Alpha"; generation = 1 }
+    Story.send root (Changed (Begin key "working"))
+    ignore (Scene.click root (Text "Close session"))
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal [Write (Close key)]
+    Story.send root (Changed (Close key))
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal [Cancel key]
+    Story.send root (Changed (Deliver key (Output "late")))
+    Scene.expect_text root ["Flick Desk", "Beta", "Reorder", "Beta · transcript", "", "Send", "Stop"]
+    Host.close root
+  }
+}
+
+suite "Selection bindings" {
+  test "a switch revokes all actions from the old session" {
+    let root = Host.mount (App.program D.definition.init)
+    let selectors = [
+      Label "Prompt",
+      Text "Send",
+      Text "Stop",
+      Text "Close session",
+      Text "Alpha · transcript",
+    ]
+    let old = List.flat_map (fun selector -> (Scene.find root selector).events) selectors
+    expect (List.length old) |> to.equal 5
+    ignore (Scene.click root (Text "Beta"))
+    let before = (Host.stats root).commits
+    List.each (fun (event, id) ->
+      let snapshot = if event == Node.InputChanged then Node.InputEvent "old" else Node.ClickEvent
+      ignore (Host.dispatch root id snapshot)
+    ) old
+    expect (Host.stats root).commits |> to.equal before
+    Scene.expect_attr root (Label "Prompt") "value" (Some "")
+    expect (Story.commands root (Core.root_path "Desk")) |> to.equal []
+    Host.close root
+  }
+}

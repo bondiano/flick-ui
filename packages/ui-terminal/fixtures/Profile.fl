@@ -1,0 +1,17 @@
+module Profile exposing (good, bad)
+
+import Ui.Core as Core
+import Ui.Node as N
+import Ui.Terminal as Terminal
+
+web_only : String -> N.Node Unit
+let web_only label = N.element (N.Html "article") [] [] [N.text label]
+
+program : (Unit -> N.Node Unit) -> Core.Program Unit Unit (N.Node Unit) Unit
+let program view = { name = "Profile"; init = (); update = fun () () -> Core.stay (); view }
+
+good : Unit ->{Alloc} Terminal.Session
+let good () = Terminal.mount (program (fun () -> N.text "portable")) (fun _ _ -> None)
+
+bad : Unit ->{Alloc} Terminal.Session
+let bad () = Terminal.mount (program (fun () -> web_only "Web")) (fun _ _ -> None)

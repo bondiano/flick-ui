@@ -7,6 +7,7 @@ source-dir = "src"
 
 [dependencies]
 std = "0.5.0"
+orders = { path = "../../packages/ui-web/examples/orders" }
 ui-web = { path = "../../packages/ui-web" }
 ui-core = { path = "../../packages/ui-core" }
 

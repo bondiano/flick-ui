@@ -28,7 +28,7 @@ function release(name, entry, hosts = []) {
       throw new Error('Optional adapter in the basic release: ' + url.pathname);
     }
     const source = readFileSync(url, 'utf8');
-    if (/devtools|__orders|orders-inspector|x-flick-peer|explain_render|simulate_latency|\/mcp\b|inspectRoot|show_entry|message_schema|createTrace|trace\.mjs|opentelemetry/i.test(source)) {
+    if (/devtools|preview-widget|preview\/changes|UI_BUILD|FLICK_UI_PREVIEW|__orders|orders-inspector|x-flick-peer|explain_render|simulate_latency|\/mcp\b|inspectRoot|show_entry|message_schema|createTrace|trace\.mjs|opentelemetry/i.test(source)) {
       throw new Error('Inspector or collector code in ' + url.pathname);
     }
     sources.set(url.href, source);

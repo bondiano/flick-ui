@@ -31,7 +31,7 @@ type Phase =
   | Checking Shipment
   | Refreshing Shipment
   | Stale Shipment
-  deriving Eq, Show
+  deriving Eq, Show, Schema
 
 type alias Model = {
   filters : Filters.Model
@@ -39,7 +39,7 @@ type alias Model = {
   phase : Phase
   count : Int
   revision : Int
-}
+} deriving Schema
 
 type Msg =
   | Filter Filters.Msg

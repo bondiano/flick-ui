@@ -1,0 +1,73 @@
+/// A closure-free preorder traversal shared by the VM desktop adapters.
+module Ui.Desktop.Frame exposing (Box, boxes, event)
+
+import Ui.Host exposing (BindingId(..), NodeId(..), ViewNode(..))
+import Ui.Node exposing (ElementKind(..), EventKind(..), EventSnapshot(..))
+
+type alias Box = {
+  id : Int
+  parent : Int
+  tag : String
+  text : String
+  attrs : List (String, String)
+  events : List (String, Int)
+}
+
+element_name : ElementKind -> String
+let element_name = fun
+  | Stack -> "stack"
+  | Row -> "row"
+  | ListNode -> "list"
+  | Button -> "button"
+  | Input -> "input"
+  | Image -> "image"
+  | Link -> "link"
+  | Scroll -> "scroll"
+  | Html tag -> "html:" ++ tag
+
+event_name : EventKind -> String
+let event_name = fun
+  | Click -> "click"
+  | InputChanged -> "input"
+  | Submit -> "submit"
+  | KeyDown -> "key"
+  | FocusIn -> "focus"
+  | FocusOut -> "blur"
+  | PointerEnter -> "enter"
+  | PointerLeave -> "leave"
+
+event : String -> String -> Option EventSnapshot
+let event name value =
+  match name with
+  | "click" -> Some ClickEvent
+  | "input" -> Some (InputEvent value)
+  | "submit" -> Some SubmitEvent
+  | "key" -> Some (KeyEvent value)
+  | "focus" -> Some FocusEvent
+  | "blur" -> Some BlurEvent
+  | "enter" -> Some EnterEvent
+  | "leave" -> Some LeaveEvent
+  | _ -> None
+
+node_id : NodeId -> Int
+let node_id = fun
+  | NodeId id -> id
+
+binding : (EventKind, BindingId) -> (String, Int)
+let binding = fun
+  | (tag, BindingId id) -> (event_name tag, id)
+
+boxes : Int -> ViewNode -> List Box
+let rec boxes parent = fun
+  | ViewText id text -> [{ id = node_id id; parent; tag = "text"; text; attrs = []; events = [] }]
+  | ViewBox el children ->
+    let id = node_id el.id
+    let box = {
+      id
+      parent
+      tag = element_name el.tag
+      text = ""
+      attrs = List.map (fun attr -> (attr.name, attr.value)) el.attrs
+      events = List.map binding el.events
+    }
+    List.append [box] (List.flat_map (boxes id) children)

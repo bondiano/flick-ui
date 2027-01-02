@@ -1,0 +1,19 @@
+module Service exposing (main)
+
+import Ui.Core as C
+import Ui.Desktop as Desktop
+import Ui.Node exposing (text)
+
+type Msg = Start String | Complete String
+
+update : String -> Msg -> C.Next String String
+let update _ = fun
+  | Start payload -> C.with_cmd "working" payload
+  | Complete value -> C.stay value
+
+main : Unit ->{IO, Alloc, State} Unit
+let main () =
+  Desktop.run_service
+    { name = "Service"; init = "idle"; update; view = text }
+    (fun payload -> Some (Complete (Desktop.request "echo" payload)))
+    (fun _ -> Some (Start (Desktop.request "read" "next")))

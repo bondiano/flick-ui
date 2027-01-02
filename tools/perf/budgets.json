@@ -1,0 +1,35 @@
+{
+  "list": {
+    "p99Ms": 8.3,
+    "enforce": true,
+    "observed": {
+      "samples": 120,
+      "p50Ms": 0.260307,
+      "p99Ms": 0.357276,
+      "allocationsPerFrame": 203
+    },
+    "report": "bench/desktop/linux-x64/1.json"
+  },
+  "widgets": {
+    "p99Ms": 8.3,
+    "enforce": true,
+    "observed": {
+      "samples": 120,
+      "p50Ms": 0.031801,
+      "p99Ms": 0.047958,
+      "allocationsPerFrame": 83
+    },
+    "report": "bench/desktop/linux-x64/3.json"
+  },
+  "stream": {
+    "p99Ms": 8.3,
+    "enforce": true,
+    "observed": {
+      "samples": 120,
+      "p50Ms": 0.020296,
+      "p99Ms": 0.043875,
+      "allocationsPerFrame": 120
+    },
+    "report": "bench/desktop/linux-x64/3.json"
+  }
+}

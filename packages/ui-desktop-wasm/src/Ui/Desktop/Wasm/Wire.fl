@@ -1,0 +1,65 @@
+/// Only copied values cross the component. Frame fields use UTF-8 byte lengths.
+module Ui.Desktop.Wasm.Wire exposing (batch, input, decode)
+
+import Bytes exposing (Bytes)
+import Int
+import Ui.Desktop.Frame as Frame exposing (Box)
+import Ui.Host exposing (BindingId(..), ViewNode)
+import Ui.Node exposing (EventSnapshot(..))
+
+field : String -> String
+let field value = show (Bytes.length (Bytes.encode_utf8 value)) ++ ":" ++ value
+
+number : Int -> String
+let number n = field (show n)
+
+attribute : (String, String) -> String
+let attribute = fun
+  | (key, value) -> field key ++ field value
+
+binding : (String, Int) -> String
+let binding = fun
+  | (name, id) -> field name ++ number id
+
+row : Box -> String
+let row box =
+  number box.id
+    ++ number box.parent
+    ++ field box.tag
+    ++ field box.text
+    ++ number (List.length box.attrs)
+    ++ String.join "" (List.map attribute box.attrs)
+    ++ number (List.length box.events)
+    ++ String.join "" (List.map binding box.events)
+
+batch : Int -> List ViewNode -> Bytes
+let batch owner nodes =
+  let rows = List.flat_map (Frame.boxes (-1)) nodes
+  let header = field "v1" ++ number owner ++ number (List.length rows)
+  Bytes.encode_utf8 (header ++ String.join "" (List.map row rows))
+
+parts : EventSnapshot -> (String, String)
+let parts = fun
+  | ClickEvent -> ("click", "")
+  | InputEvent value -> ("input", value)
+  | KeyEvent key -> ("key", key)
+  | SubmitEvent -> ("submit", "")
+  | FocusEvent -> ("focus", "")
+  | BlurEvent -> ("blur", "")
+  | EnterEvent -> ("enter", "")
+  | LeaveEvent -> ("leave", "")
+
+input : Int -> BindingId -> EventSnapshot -> Bytes
+let input owner = fun
+  | BindingId id -> fun snapshot ->
+    let (name, value) = parts snapshot
+    Bytes.encode_utf8 (String.join "\t" ["v1", show owner, show id, name, value])
+
+decode : Int -> Bytes -> Option (BindingId, EventSnapshot)
+let decode owner bytes =
+  match Option.map (String.split "\t") (Bytes.decode_utf8 bytes) with
+  | Some ["v1", tag, id, name, ...values] when tag == show owner ->
+    match (Int.parse id, Frame.event name (String.join "\t" values)) with
+    | (Some key, Some snapshot) -> Some (BindingId key, snapshot)
+    | _ -> None
+  | _ -> None

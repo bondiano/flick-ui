@@ -27,6 +27,8 @@ setup:
     flick install --locked --project targets/demo
     flick install --locked --project targets/demo/checks
     pnpm --dir targets/demo install --frozen-lockfile
+    flick install --locked --project packages/ui-terminal
+    flick install --locked --project packages/ui-desktop-wasm/example
     flick install --locked --project tools/devtools
     flick install --locked --project formal/runner
     flick install --locked --project packages/ui-web/fixtures/go
@@ -38,6 +40,7 @@ setup:
     flick install --locked --project {{orders_dir}}
     flick install --locked --project {{orders_dir}}/http
     flick install --locked --project {{orders_dir}}/host
+    pnpm --dir packages/ui-terminal install --frozen-lockfile
     pnpm --dir tools/devtools install --frozen-lockfile
     pnpm --dir packages/ui-kit install --frozen-lockfile
     pnpm --dir formal/runner install --frozen-lockfile
@@ -51,6 +54,8 @@ install-offline:
     flick install --locked --offline
     flick install --locked --offline --project targets/demo
     flick install --locked --offline --project targets/demo/checks
+    flick install --locked --offline --project packages/ui-terminal
+    flick install --locked --offline --project packages/ui-desktop-wasm/example
     flick install --locked --offline --project tools/devtools
     flick install --locked --offline --project formal/runner
     flick install --locked --offline --project packages/ui-web/fixtures/go
@@ -146,6 +151,69 @@ test-web: build test-go orders-build
     # flick dev watches path dependencies, including the Go fixtures built above.
     node --test tools/devtools/test/*.test.mjs
 
+# Exercise ANSI output, keyboard input and restoration in a pseudo-terminal.
+test-terminal:
+    bash packages/ui-terminal/test.sh
+
+# Run the keyboard-driven demo on the current TTY.
+terminal:
+    bash packages/ui-terminal/test.sh --run
+
+# Exercise the packaged component through both stock CLI execution tiers.
+test-desktop-wasm:
+    flick fmt --check packages/ui-desktop-wasm/src packages/ui-desktop-wasm/example/src desktop/runner/flick/src
+    flick check --project packages/ui-desktop-wasm/example --warnings-as-errors
+    node --test packages/ui-desktop-wasm/test.mjs
+
+# External headless VM. Set FLICK_LANG to a checkout containing v0.5.0.
+desktop-test:
+    bash desktop/runner/prepare.sh
+    flick install --locked --project desktop/runner/examples
+    flick fmt --check desktop/runner/examples/src bench/desktop/src
+    flick build --project desktop/runner/examples --target vm --warnings-as-errors
+    cargo fmt --manifest-path desktop/Cargo.toml --check
+    cargo test --locked --manifest-path desktop/Cargo.toml
+    node --test tools/perf/ratchet.test.mjs tools/perf/desk.test.mjs
+
+# Compile the window, check VM scenes, and test the renderer without a display.
+renderer-test:
+    bash desktop/renderer/test.sh
+
+# Render four real windows on a graphics host, then close each one.
+desktop-smoke:
+    bash desktop/renderer/smoke.sh
+
+# Open an external zgui window with Counter, Editors or Triangle.
+desktop module="Counter":
+    bash desktop/renderer/run.sh {{quote(module)}}
+
+# Run Desk with a scripted provider in tests or open its local demo.
+desk-test:
+    bash examples/flick-desk/test.sh
+
+desk *args:
+    bash examples/flick-desk/run.sh {{args}}
+
+# Measure real Desk frames through Metal presentation on macOS.
+desk-perf warmup="60" samples="600" clock="display":
+    bash examples/flick-desk/profile.sh {{quote(warmup)}} {{quote(samples)}} {{quote(clock)}}
+
+# Benchmark a headless VM. Raw samples are in bench/desktop/dist/results.json.
+perf:
+    bash bench/desktop/run.sh
+
+ratchet:
+    node tools/perf/ratchet.mjs
+
+# Keep the preview tab and active roots alive across flick dev restarts.
+preview *args:
+    flick build -p ui-kit --target js --warnings-as-errors
+    node tools/devtools/preview.mjs {{args}}
+
+# Fresh flick dev processes and end-to-end caption edits in Chromium.
+preview-perf:
+    node tools/devtools/measure.mjs
+
 # Start the inspector, MCP endpoint, isolated Orders pages and kit gallery.
 dev *args: orders-build
     flick build -p ui-kit --target js --warnings-as-errors
@@ -161,6 +229,9 @@ syntax-build:
     flick install --offline --project {{orders_dir}}
     flick install --offline --project {{orders_dir}}/http
     flick install --offline --project {{orders_dir}}/host
+    flick install --offline --project tools/devtools
+    flick install --offline --project examples/flick-desk
+    flick install --offline --project desktop/renderer/flick/example
 
 # Inspect compiler expansion without creating any source files.
 orders-expand:
@@ -252,7 +323,7 @@ model: lean
     node formal/differential.mjs
 
 # Include the headless browser checks in the JS end-to-end entry point.
-e2e-js: test-js test-web
+e2e-js: test-js test-web test-terminal
 
 # Report module sizes and complete release payloads including the JS runtime.
 bundle-size: build orders-build
@@ -263,7 +334,7 @@ bundle-size: build orders-build
     node tools/components/size.mjs
 
 # Full local and CI gate. Formal checks have their own toolchain.
-ci: check build test contracts test-web orders-test orders-bench-smoke native-demo
+ci: check build test contracts test-web test-terminal test-desktop-wasm orders-test orders-bench-smoke native-demo
 
 # Independent portable expectations, also executed by the mobile hosts.
 native-demo:

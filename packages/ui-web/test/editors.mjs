@@ -58,7 +58,8 @@ export async function checkEditors(t, root) {
     const { validate } = await import('/dist/Ui/Html.js');
     const { app } = await import('/dist/Ui/EditorExample.js');
     const [left, right] = document.querySelectorAll('input');
-    left.setSelectionRange(2, 2);
+    // Chromium's default caret direction varies by platform.
+    left.setSelectionRange(2, 2, 'forward');
     right.setSelectionRange(1, 3, 'backward');
     window.original = [left, right];
     window.editors = mount(document.querySelector('main'), app, {
@@ -69,7 +70,7 @@ export async function checkEditors(t, root) {
     window.original.indexOf(node), node.value, node === document.activeElement,
     node.selectionStart, node.selectionEnd, node.selectionDirection,
   ]));
-  const first = [0, 'Анна', false, 2, 2, 'none'];
+  const first = [0, 'Анна', false, 2, 2, 'forward'];
   const second = [1, 'Илья', true, 1, 3, 'backward'];
   assert.deepEqual(await state(), [first, second]);
   assert.equal(await page.evaluate(() => editors.log.entries.length), 2);

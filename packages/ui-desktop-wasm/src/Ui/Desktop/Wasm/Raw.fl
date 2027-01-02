@@ -1,0 +1,45 @@
+/// Keep the bindings exported. VM images store the interfaces of exports.
+module Ui.Desktop.Wasm.Raw exposing (
+  open_attachment,
+  close_attachment,
+  commit,
+  offer,
+  receive,
+  rendered,
+  stats,
+  window_status,
+)
+
+import Bytes exposing (Bytes)
+
+open_attachment : Unit ->{IO} Int
+foreign open_attachment from "plugin:ui_desktop" "open_attachment"
+  arity 1
+
+close_attachment : Int ->{IO} Bool
+foreign close_attachment from "plugin:ui_desktop" "close_attachment"
+  arity 1
+
+commit : Int -> Bytes ->{IO} Bool
+foreign commit from "plugin:ui_desktop" "commit"
+  arity 2
+
+offer : Bytes ->{IO} Int
+foreign offer from "plugin:ui_desktop" "offer"
+  arity 1
+
+receive : Int ->{IO, Async} Bytes
+foreign receive from "plugin:ui_desktop" "receive"
+  arity 1
+
+rendered : Int ->{IO} String
+foreign rendered from "plugin:ui_desktop" "rendered"
+  arity 1
+
+stats : Unit ->{IO} String
+foreign stats from "plugin:ui_desktop" "stats"
+  arity 1
+
+window_status : Unit ->{IO} String
+foreign window_status from "plugin:ui_desktop" "window_status"
+  arity 1

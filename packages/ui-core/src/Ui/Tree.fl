@@ -17,6 +17,7 @@ module Ui.Tree exposing (
   managed,
   subscriptions,
   render,
+  rebind,
   replay,
 )
 
@@ -178,6 +179,26 @@ let initial app =
   rebuild app.define 0 [
     { owner; parent = None; model = spec.init; spec; emit = identity; failed = None },
   ]
+
+/// Refresh definitions after checking the data and behaviour contracts.
+/// Keep child models private. Removing a parent from the reuse set also
+/// fences descendants because a fresh parent has a distinct generation.
+rebind :
+  App props model msg cmd ->
+  List InstanceScope ->
+  Snapshot props model msg cmd ->
+  Result String (Snapshot props model msg cmd)
+let rebind app reset snapshot =
+  let spec = app.define app.root
+  match snapshot with
+  | (_, [], _) -> Err "tree is closed"
+  | (next, [root, ...children], _) ->
+    if root.owner != root_scope spec.name || List.contains root.owner reset then
+      Err "root replacement requires a fresh attachment"
+    else
+      let kept = List.filter (fun child -> not (List.contains child.owner reset)) children
+      let current = { ...root; spec; emit = identity }
+      Ok (rebuild app.define next ([current] ++ kept))
 
 render : Snapshot props model msg cmd -> Node (Message msg)
 let render = fun

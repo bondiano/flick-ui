@@ -1,0 +1,23 @@
+module Desk.Composer exposing (Props, Model, Msg(..), Output, Cmd, init, update, view, program)
+
+import Ui.Component
+import Ui.Core
+import Ui.Node
+import Ui.Syntax exposing (plugin component)
+
+component Composer {
+  props { draft : String; busy : Bool }
+  state { hint = "Enter a prompt" }
+
+  on Edit value = if value == "" then set { hint = "Enter a prompt" } else set { hint = "Draft" }
+  on Send = set { hint = "Enter a prompt" }
+  on Stop = set { hint = "Stopped" }
+
+  view = ui {
+    stack
+      input { label = "Prompt"; value = props.draft; on_input = Edit; placeholder = hint }
+      row
+        button { on_click = Send; disabled = props.busy } (text "Send")
+        button { on_click = Stop } (text "Stop")
+  }
+}

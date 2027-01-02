@@ -1,0 +1,137 @@
+module Desk.App exposing (Model, Msg(..), program, order_change)
+
+import Desk.Composer as C
+import Desk.Selection as S
+import Desk.Sessions as D exposing (Change(..), Command(..), Session, Sessions)
+import Desk.Transcript as T
+import Ui.Core as Core
+import Ui.Host exposing (ChildOrder)
+import Ui.Node as N exposing (Node)
+import Ui.Store as Store
+
+type alias Model = {
+  selection : S.Model
+  composer : C.Model
+  transcript : T.Model
+  sessions : Sessions
+}
+
+type Msg = Select String S.Msg | Compose C.Msg | Read T.Msg | CloseSession | Changed Change
+
+row_props : String -> S.Props
+let row_props id = { id; caption = id }
+
+composer_props : Session -> C.Props
+let composer_props item = { draft = item.draft; busy = item.running }
+
+transcript_props : Model -> Session -> T.Props
+let transcript_props model item = {
+  title = item.key.id ++ (if item.running then " · running" else " · transcript")
+  content = if model.transcript.collapsed then "…" else item.transcript
+}
+
+row : S.Model -> Session -> Node Msg
+let row selection item =
+  let id = item.key.id
+  let node = S.view (row_props id) selection
+  N.fragment (N.map_nodes (Select id) [N.keyed id node])
+
+ordered_sessions : Bool -> Sessions -> Sessions
+let ordered_sessions reversed sessions = if reversed then List.reverse sessions else sessions
+
+// Only the session row (second child of the outer stack) depends on reversed.
+// Its buttons always select their captured session ID, regardless of position.
+order_change : Model -> Model -> Option ChildOrder
+let order_change before after =
+  let reversed = after.selection.reversed
+  let selection = { ...before.selection; reversed }
+  if before.selection.reversed == reversed || { ...before; selection } != after then
+    None
+  else
+    let keys = List.map .key.id (ordered_sessions reversed after.sessions)
+    Some { path = [0, 1]; keys }
+
+draw : Model ->{Store.Read Sessions} Node Msg
+let draw model =
+  let selected = model.selection.selected
+  let sessions = Option.with_default [] (Store.read ())
+  let ordered = ordered_sessions model.selection.reversed sessions
+  match D.find sessions selected with
+  | None -> N.empty
+  | Some item ->
+    let reverse = N.button [N.on_click (Select selected S.Reverse)] [N.text "Reorder"]
+    let transcript = T.view (transcript_props model item) model.transcript
+    let composer = C.view (composer_props item) model.composer
+    let close =
+      if List.length sessions > 1 then
+        N.button [N.on_click CloseSession] [N.text "Close session"]
+      else
+        N.empty
+    N.stack [
+      N.text "Flick Desk",
+      N.row (List.map (row model.selection) ordered),
+      reverse,
+      N.keyed
+        item.key.id
+        (N.stack [
+          close,
+          N.fragment (N.map_nodes Read [transcript]),
+          N.fragment (N.map_nodes Compose [composer]),
+        ]),
+    ]
+
+compose : Model -> Session -> C.Msg -> Core.Next Model Command
+let compose model item event =
+  let composer = Core.next_model (C.update (composer_props item) model.composer event)
+  let next = { ...model; composer }
+  match event with
+  | C.Edit value ->
+    let change = Draft item.key.id value
+    let sessions = D.definition.update model.sessions change
+    Core.with_cmd { ...next; sessions } (Write change)
+  | C.Send ->
+    if item.running || String.trim item.draft == "" then
+      Core.stay model
+    else
+      Core.with_cmd next (Write (Begin (D.owner item) item.draft))
+  | C.Stop -> if item.running then Core.with_cmd next (Write (End item.key)) else Core.stay model
+
+changed : Model -> Change -> Core.Next Model Command
+let changed model change =
+  let sessions = D.definition.update model.sessions change
+  let next = { ...model; sessions }
+  if sessions == model.sessions then
+    Core.stay model
+  else
+    match change with
+    | Begin key prompt -> Core.with_cmd next (Start key prompt)
+    | End key -> Core.with_cmd next (Cancel key)
+    | Close key ->
+      let id = Option.with_default "" (Option.map .key.id (List.head sessions))
+      let selection = Core.next_model (S.update (row_props id) model.selection S.Choose)
+      Core.with_cmd { ...next; selection; composer = C.init; transcript = T.init } (Cancel key)
+    | Draft _ _ -> Core.stay next
+    | Deliver _ _ -> Core.stay next
+
+update : Model -> Msg -> Core.Next Model Command
+let update model msg =
+  match (msg, D.find model.sessions model.selection.selected) with
+  | (Changed change, _) -> changed model change
+  | (Select id event, _) ->
+    let selection = Core.next_model (S.update (row_props id) model.selection event)
+    let composer = if selection.selected == model.selection.selected then model.composer else C.init
+    Core.stay { ...model; selection; composer }
+  | (CloseSession, Some item) -> Core.with_cmd model (Write (Close item.key))
+  | (Compose event, Some item) -> compose model item event
+  | (Read event, Some item) ->
+    let transcript = Core.next_model (T.update (transcript_props model item) model.transcript event)
+    Core.stay { ...model; transcript }
+  | (_, None) -> Core.stay model
+
+program : Sessions -> Core.Program Model Msg (Node Msg) Command
+let program sessions = {
+  name = "Desk"
+  init = { selection = S.init; composer = C.init; transcript = T.init; sessions }
+  update
+  view = fun model -> Store.snapshot model.sessions (fun () -> draw model)
+}

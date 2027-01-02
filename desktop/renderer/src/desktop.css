@@ -1,0 +1,21 @@
+:root {
+    background-color: #f5f6f8;
+    color: #172338;
+    font-family: sans-serif;
+    font-size: 16px;
+}
+.root { padding: 28px; }
+column, row { gap: 12px; }
+scroll { max-height: 340px; overflow: auto; }
+control, field {
+    padding: 10px 14px;
+    border-radius: 6px;
+    border: 1px solid #9faab8;
+    background-color: #fff;
+}
+control { background-color: #244669; color: #fff; }
+control:hover { background-color: #325d86; }
+control:disabled { background-color: #69798a; }
+field:focus, control:focus-visible { border-color: #ed8e32; }
+.error { color: #a71b20; }
+.gpu-surface { width: 360px; height: 240px; }

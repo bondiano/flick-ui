@@ -1,0 +1,13 @@
+# Written by `flick install`; do not edit it by hand.
+version = 1
+
+[[package]]
+name = "std"
+version = "0.5.0"
+source = "git+https://github.com/bondiano/flick-lang?tag=std-v0.5.0&subdir=packages/std"
+checksum = "sha256:84d887e4fd7fe6e97f55ad7275fd8c0914173020233d5c193af45c4df3a51993"
+
+[[vm-plugin]]
+name = "ui-desktop-wasm"
+component = "../plugin/component.wasm"
+checksum = "sha256:4d5a3a74a69e14a3929256b1021e7c2069864a5bca7103dd5398ddefa745fec9"

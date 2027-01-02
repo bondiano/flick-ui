@@ -1,0 +1,43 @@
+/// Independent keyed editor for private notes alongside a live Orders filter.
+module Note exposing (app, messages)
+
+import Inspector
+import Ui.Core as C
+import Ui.Node as N
+import Ui.Web as Web
+
+type alias Model = { draft : String }
+  deriving Schema
+
+type Msg = Edit String | Clear
+  deriving Schema
+
+messages : Inspector.Messages Msg
+let messages = Inspector.messages Msg.schema
+
+update : Model -> Msg -> C.Next Model Unit
+let update model = fun
+  | Edit draft -> C.stay { ...model; draft }
+  | Clear -> C.stay { draft = "" }
+
+view : Model -> N.Node Msg
+let view model =
+  N.keyed
+    "note"
+    (N.row [
+      N.element
+        N.Input
+        [{ name = "aria-label"; value = "Order note" }, { name = "value"; value = model.draft }]
+        [N.on_input Edit]
+        [],
+      N.button [N.on_click Clear] [N.text "Clear note"],
+    ])
+
+app : Web.Application Model Msg Unit
+let app =
+  Web.application Model.schema {
+    name = "Note"
+    init = { draft = "" }
+    update
+    view
+  }

@@ -56,7 +56,7 @@ const imports = Object.fromEntries(runtimeFiles
   .filter(file => /^(core|rt)\/[\w/.-]+\.js$/.test(file))
   .map(file => ['@flick-lang/runtime/' + file.slice(0, -3), '/runtime/' + file]));
 
-async function serveFile(path, res, dist) {
+async function serveFile(path, res, dist, preview) {
   if (path === '/') path = '/public/index.html';
   if (path === '/kit') path = '/public/kit.html';
   const [, dir, file] = path.match(/^\/(\w+)\/([\w./-]+)$/) ?? [];
@@ -65,11 +65,12 @@ async function serveFile(path, res, dist) {
   const type = target.endsWith('.html') ? 'text/html' : target.endsWith('.css') ? 'text/css' : 'text/javascript';
   const base = dir === 'dist' ? dist : new URL(assets[dir], import.meta.url);
   let body = await readFile(new URL(target, base));
-  if (type === 'text/html') body = body.toString().replace('<!-- imports -->', JSON.stringify({ imports }));
+  if (type === 'text/html') body = body.toString().replace('<!-- imports -->', JSON.stringify({ imports }))
+    .replace('<!-- preview -->', preview ? '<a href="/preview">Preview ↗</a>' : '');
   res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(body);
 }
 
-export async function listen({ port = 0, allowDispatch = false, allowFaults = false,
+export async function listen({ builds, port = 0, allowDispatch = false, allowFaults = false,
   sessionTTL = 15 * 60 * 1000, dist = new URL(assets.dist, import.meta.url) } = {}) {
   const sessions = new Map();
   const server = createServer((req, res) => {
@@ -83,6 +84,8 @@ export async function listen({ port = 0, allowDispatch = false, allowFaults = fa
     }
     async function route() {
       const url = new URL(req.url, origin);
+      if (builds?.route(req, res, url)) return;
+      if (builds && url.pathname === '/preview') return serveFile('/public/preview.html', res, dist);
       if (url.pathname === '/mcp') return mcp(req, res, sessions, allowDispatch, allowFaults);
       if (req.method === 'POST' && url.pathname === '/reply' && req.headers.origin === origin) {
         const reply = await readJson(req);
@@ -98,7 +101,7 @@ export async function listen({ port = 0, allowDispatch = false, allowFaults = fa
         if (root?.startsWith('orders-') && !/^[a-f0-9]{64}$/.test(pair)) return res.writeHead(403).end();
         return connect(sessions, root, res, pair, sessionTTL);
       }
-      return serveFile(url.pathname, res, dist);
+      return serveFile(url.pathname, res, dist, builds);
     }
     route().catch(error => res.writeHead(error.code === 'ENOENT' ? 404 : 400).end());
   });

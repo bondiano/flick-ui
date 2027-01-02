@@ -128,3 +128,35 @@ test('bad page placements and private references underline the offending source'
   ].map(([from, to, ...expected]) => [source.replace(from, to), ...expected]);
   await diagnostics(t, cases, components);
 });
+
+const layout = `module Orders.Layout exposing (view)
+
+import Ui.Node exposing (Node)
+import Ui.Syntax exposing (plugin ui)
+
+view : String -> Node Unit
+let view caption =
+  let panel = Ui.Node.keyed "canvas" (Ui.Node.text caption)
+  ui {
+    stack
+      text "Пример"
+      node panel
+      text "Below"
+  }
+`;
+
+test('a standalone layout places a typed local node between two portable siblings', async t => {
+  const { put, flick, expand } = await fixture(t);
+  await put('Layout', layout);
+  await flick('check', '--warnings-as-errors');
+  const code = await expand('Layout');
+  assert.match(code, /Ui\.Node\.stack[\s\S]*Ui\.Node\.text "Пример"[\s\S]*panel[\s\S]*Ui\.Node\.text "Below"/);
+});
+
+test('a node insertion is a leaf with one name, and a standalone layout has no component refs', async t => {
+  await diagnostics(t, [
+    [layout.replace('node panel', 'node "panel"'), /local node name/, '"panel"'],
+    [layout.replace('node panel', 'node panel\n        text "Wrong"'), /another child/, 'text'],
+    [layout.replace('node panel', 'input { ref = Field }'), /requires a component/, 'Field'],
+  ]);
+});

@@ -34,32 +34,30 @@ just wgpu-preview    # check six GPU frames and save PNGs in examples/wgpu/dist/
 just wgpu-motion     # replay pointer moves and clicks as GIF and MP4
 ```
 
+## Preview, terminal and desktop
+
+Run `just preview` and open [Orders](http://127.0.0.1:4174/preview?story=populated).
+Edit a caption while a field has a selection. The [preview guide](tools/devtools/README.md#preview-and-hot-reload)
+covers incompatible changes, diagnostic recovery and held responses.
+
+Run `just terminal` in a TTY. The [terminal guide](packages/ui-terminal/README.md)
+covers navigation, ANSI output, Unicode widths and restoration.
+
+For native windows, see [desktop setup and the VM boundary](desktop/README.md).
+`just desktop` runs the counter, `just desktop Editors` opens two keyed fields
+and `just desk` opens the [local session demo](examples/flick-desk/README.md).
+The [stock CLI plugin](packages/ui-desktop-wasm/README.md) renders to memory.
+Native windows currently require the external runner. `just perf` measures
+the [headless frame budget](bench/desktop/README.md) independently of display refresh.
+
 ## Drawing inside a desktop view
 
-**Planned in [#28](https://github.com/bondiano/flick-ui/issues/28).** `Gpu.surface` will let a Flick app draw with wgpu directly inside `ui {}`, alongside ordinary widgets in the same zgui window. This API sketch targets the native `client` and `dev` VM builds. The drawing helpers and sizing props are provisional.
-
-```text
-import Ui.Gpu as Gpu
-
-view model = ui {
-  stack { gap = Space.s }
-    text "Preview"
-    Gpu.surface {
-      key = "plot"
-      width = 320
-      height = 180
-      scene = Gpu.scene [
-        Gpu.clear model.background,
-        Gpu.triangles model.vertices,
-      ]
-      on_pointer = Pointer
-    }
-    button { on_click = Clear } (text "Clear")
-}
-```
-
-`Pointer` carries coordinates relative to the surface. Clicking **Clear** empties
-`model.vertices`, leaving the background visible. See the [desktop rendering contract](./docs/architecture.md#gpu-surfaces-on-the-desktop-vm) for how the host handles input and GPU resources.
+Run `just desktop Triangle` after desktop setup. The
+[example](desktop/renderer/flick/example/src/Triangle.fl) passes a pure scene
+and a typed pointer message to `Ui.Gpu.surface`. Click to move the apex.
+Clear removes the geometry and keeps the background and controls.
+The [renderer guide](desktop/renderer/GPU.md) explains the bounded scene
+format, device ownership and offscreen pixel test.
 
 ## Repository layout
 
@@ -110,6 +108,8 @@ and [allocation profiles](bench/web/retention.md) for the corresponding costs an
 just setup     # install Flick std and JS runtime dependencies
 just dev       # counter inspector at / and kit gallery at /kit on 127.0.0.1:4174
 just dev --allow-faults # enable isolated latency, loss and disconnect controls
+just preview   # hot reload for Counter and Orders at /preview
+just terminal  # interactive terminal demo
 just orders    # run the orders demo on the printed loopback address
 just orders-void # run the live page with Void sessions and middleware
 just orders-void-test # check real upgrades, session revocation and Chromium

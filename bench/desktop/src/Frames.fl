@@ -1,0 +1,21 @@
+/// A row is a stable key and its current text. The Rust host retains and
+/// compares the projected cells, samples the frame and only then verifies it.
+module Frames exposing (list, widgets, stream)
+
+list : Int -> List (Int, String)
+let list frame =
+  let rows = List.initialize 10000 (fun i -> (i * 197 + frame) % 10000) |> List.sort
+  [for key <- rows if (key + frame) % 5 != 0 yield (key, show (key + frame))]
+
+widgets : Int -> List (Int, String)
+let widgets frame = List.initialize 1000 (fun i -> (i, show (frame + i)))
+
+/// Each virtual second has 120 frames, exactly 10,000 events. The payload is
+/// the monotonic event index within the second, so gaps change the sum.
+stream : Int -> List (Int, String)
+let stream frame =
+  let tick = frame % 120
+  let start = tick * 10000 / 120
+  let stop = (tick + 1) * 10000 / 120
+  let events = List.range start stop
+  [(0, show (List.length events)), (1, show (List.sum events))]

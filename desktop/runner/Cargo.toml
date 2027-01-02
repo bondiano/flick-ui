@@ -1,0 +1,12 @@
+[package]
+name = "flick-desktop-runner"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flick-vm = { path = "../../.flick/desktop-lang/vm/flick-vm", version = "=0.5.0", default-features = false }
+
+[[bin]]
+name = "desktop-perf"
+path = "../../bench/desktop/main.rs"

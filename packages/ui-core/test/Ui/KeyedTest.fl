@@ -92,6 +92,20 @@ suite "keyed reconciliation" {
     expect (Host.ops root) |> to.equal closed
   }
 
+  test "a gap in registration order cannot redirect refreshed handlers" {
+    let labels = fun
+      | 0 -> [row "a", row "b", row "c"]
+      | _ -> [N.keyed "b" (button "second"), N.keyed "c" (button "third")]
+    let root = mount labels
+    let _ = advance root
+    expect (Host.binding_ids root) |> to.equal [BindingId 0, BindingId 2, BindingId 3]
+    expect (Host.dispatch root (BindingId 2) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "second"
+    expect (Host.dispatch root (BindingId 3) ClickEvent) |> to.equal PreventDefault
+    expect (Host.model root).picked |> to.equal "third"
+    Host.close root
+  }
+
   test "unkeyed siblings keep their absolute slot and never consume a keyed node" {
     let mixed = fun
       | 0 -> [row "", button "plain", row "b"]

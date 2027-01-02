@@ -26,7 +26,7 @@ let allowed tag =
     Ok
       (["bind", "value", "on_input", "ref", "label", "placeholder", "maxlength", "disabled"] ++ box)
   | "button" -> Ok (["type", "on_click", "label", "disabled"] ++ box)
-  | "text" -> Ok []
+  | "text" | "node" -> Ok []
   | _ -> Err (S.error ("Unsupported view element " ++ tag.text) tag.span)
 
 field_base : Word -> Bool
@@ -114,6 +114,9 @@ let button_text left words =
 content : Word -> List Word -> Parsed (Option Word)
 let content tag words =
   match (tag.text, words) with
+  | ("node", [name, ...tail]) when name.indent == -1 && field_name name && name.text != "_" ->
+    Ok (Some name, tail)
+  | ("node", _) -> expected "a local node name" tag words
   | ("text", _) -> Result.map (fun (text, rest) -> (Some text, rest)) (value tag words)
   | ("button", [left, ...rest]) when left.text == "(" && left.indent == -1 -> button_text left rest
   | _ -> Ok (None, words)

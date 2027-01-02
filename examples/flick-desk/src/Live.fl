@@ -1,0 +1,6 @@
+module Live exposing (main)
+
+import Main
+
+main : Unit ->{IO, Alloc, State} Unit
+let main () = Main.live ()

@@ -50,6 +50,14 @@ let bool at value = expr at (B.ExprBoolean value)
 hole : B.Span -> B.Span -> Code
 let hole at span = expr at (B.ExprHole span)
 
+/// Preserve the lexical scope of a user expression inside a generated tree.
+parsed : B.Span -> Result B.Diagnostic Code
+let parsed at =
+  match B.compiler_parse_expr at.start at.end with
+  | Err err -> Err err
+  | Ok h when h.span.start == at.start && h.span.end == at.end -> Ok (hole at h.span)
+  | Ok _ -> Err (S.error "Expected one Flick expression" at)
+
 var : B.Span -> String -> Code
 let var at label = pat at (B.PatVar label)
 

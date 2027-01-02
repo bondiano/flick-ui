@@ -5,6 +5,7 @@ module Syntax.Page exposing (expand)
 import Plugin.Bindings as B
 import Plugin.Source as S
 import Syntax.Build as A exposing (Code)
+import Syntax.View as View
 import Syntax.Read as R exposing (Word)
 
 type alias Parsed a = Result B.Diagnostic (a, List Word)
@@ -265,4 +266,14 @@ expand : B.Block -> Result B.Diagnostic B.Arena
 let expand block =
   let at = S.whole block
   let (args, body) = R.split block
-  if List.is_empty args then page at body else Err (S.error "Expected ui { ... }" at)
+  if not (List.is_empty args) then
+    Err (S.error "Expected ui { ... }" at)
+  else if List.contains (R.word 0 body) ["stack", "row"] then
+    match View.lower block body [] with
+    | Err d -> Err d
+    | Ok view ->
+      match view.refs with
+      | [(_, span), ..._] -> Err (S.error "A ref requires a component" span)
+      | [] -> Ok (A.finish_expr view.node)
+  else
+    page at body

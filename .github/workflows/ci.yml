@@ -66,3 +66,48 @@ jobs:
 
       - name: Compare reference model with Flick VM and JavaScript
         run: just model
+
+  desktop:
+    name: External VM, Desk and zgui
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      FLICK_LANG: .flick/lang-src
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/target
+      FLICK_NO_CHECKOUT_STD: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - id: vm
+        run: echo "revision=$(cat desktop/runner/lang.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: bondiano/flick-lang
+          ref: ${{ steps.vm.outputs.revision }}
+          path: .flick/lang-src
+          persist-credentials: false
+      - uses: bondiano/flick-lang@v0.5.0
+        with:
+          version: v0.5.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Check pinned hosts without a display or live agent
+        run: |
+          bash desktop/renderer/prepare.sh
+          just desktop-test
+          just desk-test
+          just renderer-test
+          cargo test --locked --manifest-path packages/ui-desktop-wasm/adapter/Cargo.toml
+      - name: Check both VM tiers on a trapping component and guard browser dependencies
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          flick install --locked --project packages/ui-desktop-wasm/example
+          bash packages/ui-desktop-wasm/build.sh --trap-fixture
+          FLICK_TEST_TRAP=1 just test-desktop-wasm
+          # The upstream test invokes cargo tree. Run it without compiling a second native VM.
+          export CARGO_MANIFEST_DIR="$PWD/.flick/desktop-lang/vm/flick-vm"
+          rustc --edition 2024 --test "$CARGO_MANIFEST_DIR/tests/wasm_deps.rs" -o .flick/wasm-deps
+          .flick/wasm-deps

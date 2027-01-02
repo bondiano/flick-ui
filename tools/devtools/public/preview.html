@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Preview · Flick DevTools</title>
+<link rel="stylesheet" href="/public/preview.css">
+<script type="importmap"><!-- imports --></script>
+<header><a href="/">flick / DevTools</a><strong>Preview</strong>
+  <label>Story <select id="story">
+    <option value="counter">Counter</option>
+    <option value="populated">Orders · Populated</option>
+    <option value="loading">Orders · Loading</option>
+    <option value="empty">Orders · Empty</option>
+    <option value="rejected">Orders · Rejected</option>
+    <option value="uncertain">Orders · Uncertain write</option>
+  </select></label>
+  <button id="restart">Restart preview</button>
+</header>
+<main>
+  <div id="diagnostic" role="alert" hidden></div>
+  <div id="stage"></div>
+  <aside aria-label="Preview controls">
+    <h2>Isolated fixture</h2>
+    <div id="actions">
+      <button id="reverse">Reverse editors</button>
+      <button id="reply">Deliver response</button>
+      <button id="lose">Lose response</button>
+      <button id="receipt">Check receipt</button>
+    </div>
+    <button id="pause">Pause delivery</button>
+    <button id="verify">Verify replay</button>
+    <button id="previous">Inspect previous state</button>
+    <pre id="history" hidden></pre>
+    <output id="stats"></output>
+    <output id="size"></output>
+    <h2>Timeline</h2>
+    <ol id="timeline" aria-live="polite"></ol>
+  </aside>
+</main>
+<script type="module" src="/public/preview.mjs"></script>
+</html>

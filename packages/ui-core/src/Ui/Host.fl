@@ -8,6 +8,9 @@ module Ui.Host exposing (
   MountedRoot,
   mount,
   mount_runtime,
+  ChildOrder,
+  track_order,
+  order_since,
   scopes,
   on_scope_close,
   on_close,
@@ -24,6 +27,7 @@ module Ui.Host exposing (
   enqueue,
   flush,
   try_mount,
+  try_attach,
   ViewElement,
   ViewNode(..),
   snapshot,
@@ -92,7 +96,7 @@ type alias MountedElement = {
   tag : ElementKind
   key : Option String
   attrs : List Attr
-  binding_ids : List BindingId
+  events : List (EventKind, BindingId)
   children : List MountedNode
 }
 
@@ -133,7 +137,15 @@ type alias Runtime model msg cmd = {
   release : model -> model
 }
 
+/// Child indices from the root container and the complete new key order.
+/// As in reconciliation, fragments and empty nodes consume no sibling slot.
+type alias ChildOrder = { path : List Int; keys : List String }
+
+type alias Move = (NodeId, List NodeId)
+
 type alias RootState model msg cmd = {
+  projection : Option (model -> model -> Option ChildOrder)
+  moved : Option Move
   runtime : Runtime model msg cmd
   model : model
   tree : MountedNode
@@ -184,10 +196,13 @@ let register_binding node_id binding acc =
   (List.append ids [id], next)
 
 register_events :
-  NodeId -> List (EventBinding msg) -> PatchState msg -> (List BindingId, PatchState msg)
+  NodeId ->
+  List (EventBinding msg) ->
+  PatchState msg ->
+  (List (EventKind, BindingId), PatchState msg)
 let register_events node_id events state =
   let (ids, state1) = List.fold_left (register_binding node_id _2 _1) ([], state) events
-  (ids, push_op (SetEvents node_id ids) state1)
+  (List.zip (List.map .event events) ids, push_op (SetEvents node_id ids) state1)
 
 apply_initial_attrs : NodeId -> List Attr -> PatchState msg -> PatchState msg
 let apply_initial_attrs node_id attrs state =
@@ -235,7 +250,7 @@ rec {
       let (id, state1) = alloc_node state
       let state2 = push_op (CreateElement id spec.tag) state1
       let state3 = apply_initial_attrs id spec.attrs state2
-      let (b_ids, state4) =
+      let (events, state4) =
         if List.is_empty spec.events then ([], state3) else register_events id spec.events state3
       let (children, state5) = mount_children spec.children state4
       let mounted =
@@ -244,7 +259,7 @@ rec {
           tag = spec.tag
           key = spec.key
           attrs = spec.attrs
-          binding_ids = b_ids
+          events
           children
         }
       (mounted, state5)
@@ -283,23 +298,6 @@ let rec unmount_node node state =
     let pending = List.append cleared.pending (List.flat_map .finalizers closing)
     { ...cleared; lifetimes; pending }
 
-event_kind_matches : List (ActiveBinding msg) -> Bool -> (BindingId, EventBinding msg) -> Bool
-let event_kind_matches table ok pair =
-  if ok then
-    let (bid, ev) = pair
-    match List.find (_.id == bid) table with
-    | Some active -> active.binding.event == ev.event
-    | None -> false
-  else
-    false
-
-same_event_kinds : List BindingId -> List (EventBinding msg) -> List (ActiveBinding msg) -> Bool
-let same_event_kinds ids events table =
-  if List.length ids != List.length events then
-    false
-  else
-    List.fold_left (event_kind_matches table) true (List.zip ids events)
-
 update_binding_entry : BindingId -> EventBinding msg -> ActiveBinding msg -> ActiveBinding msg
 let update_binding_entry bid next_binding active =
   if active.id == bid then ({ ...active; binding = next_binding }) else active
@@ -307,27 +305,36 @@ let update_binding_entry bid next_binding active =
 replace_binding_payload :
   BindingId -> EventBinding msg -> List (ActiveBinding msg) -> List (ActiveBinding msg)
 let replace_binding_payload bid next_binding table =
-  List.map (update_binding_entry bid next_binding) table
+  // IDs start at zero. Removing an earlier binding shifts later slots.
+  let (BindingId index) = bid
+  match List.get index table with
+  | Some active when active.id == bid -> List.set index { ...active; binding = next_binding } table
+  | _ -> List.map (update_binding_entry bid next_binding) table
 
 apply_binding_pair :
-  List (ActiveBinding msg) -> (BindingId, EventBinding msg) -> List (ActiveBinding msg)
+  List (ActiveBinding msg) -> ((EventKind, BindingId), EventBinding msg) -> List (ActiveBinding msg)
 let apply_binding_pair tbl pair =
-  let (bid, ev) = pair
+  let ((_, bid), ev) = pair
   replace_binding_payload bid ev tbl
 
 patch_events :
   NodeId ->
-  List BindingId ->
+  List (EventKind, BindingId) ->
   List (EventBinding msg) ->
   PatchState msg ->
-  (List BindingId, PatchState msg)
-let patch_events node_id old_ids next_events state =
-  if same_event_kinds old_ids next_events state.bindings then
-    let updated = List.fold_left apply_binding_pair state.bindings (List.zip old_ids next_events)
-    (old_ids, { ...state; bindings = updated })
-  else
-    let state1 = drop_node_bindings node_id state
-    register_events node_id next_events state1
+  (List (EventKind, BindingId), PatchState msg)
+let patch_events node_id old next state =
+  match (old, next) with
+  | ([], []) -> ([], state)
+  | ([(event, bid)], [binding]) when event == binding.event ->
+    let bindings = replace_binding_payload bid binding state.bindings
+    (old, { ...state; bindings })
+  | _ ->
+    if List.map (fun (event, _) -> event) old == List.map .event next then
+      let bindings = List.fold_left apply_binding_pair state.bindings (List.zip old next)
+      (old, { ...state; bindings })
+    else
+      register_events node_id next (drop_node_bindings node_id state)
 
 patch_attrs : NodeId -> List Attr -> List Attr -> PatchState msg -> PatchState msg
 let patch_attrs node_id old_attrs next_attrs state =
@@ -364,11 +371,10 @@ let node_slot index = fun
 
 // Each old slot can be claimed once. Even malformed duplicate keys must
 // neither share a binding nor leave an unreachable node mounted.
-align_children : List MountedNode -> List (Node msg) -> (List MountedNode, List MountedNode)
-let align_children old next =
+index_children : List MountedNode -> List Slot -> (List MountedNode, List MountedNode)
+let index_children old slots =
   let entries = List.map_indexed (fun i node -> (mounted_slot i node, (i, node))) old
   let index = HashMap.from_list EqHash.canonical entries
-  let slots = List.map_indexed node_slot next
   let (used, aligned) =
     List.map_accum
       HashSet.empty
@@ -384,17 +390,79 @@ let align_children old next =
       entries
   (aligned, stale)
 
+align_children : List MountedNode -> List (Node msg) -> (List MountedNode, List MountedNode)
+let align_children old next =
+  let previous = List.map_indexed mounted_slot old
+  let current = List.map_indexed node_slot next
+  if previous == current then
+    (old, [])
+  else
+    // A changed pair can only be an exact swap if the two slots are distinct.
+    // Positional slots retain their indices and cannot qualify.
+    match (previous, current) with
+    | ([a, b], [x, y]) when a == y && b == x -> (List.reverse old, [])
+    | _ -> index_children old current
+
+// Claim each old key exactly once. Reuse the normal keyed matcher, including
+// its duplicate-key handling, for permutations longer than a simple swap.
+ordered_children : List MountedNode -> List String -> Option (List MountedNode, List NodeId)
+let ordered_children old keys =
+  if List.length old != List.length keys then
+    None
+  else
+    match (old, keys) with
+    | ([MElement a, MElement b], [x, y]) when x != y && a.key == Some y && b.key == Some x ->
+      Some (List.reverse old, [b.id, a.id])
+    | _ ->
+      let (aligned, stale) = index_children old (List.map ByKey keys)
+      let ids =
+        List.filter_map
+          (fun
+            | MElement child -> Some child.id
+            | MEmpty -> None
+            | MText _ _ -> None
+            | MFragment _ -> None
+            | MBoundary _ _ -> None
+          )
+          aligned
+      if List.is_empty stale && List.length ids == List.length keys then
+        Some (aligned, ids)
+      else
+        None
+
+move_at : List MountedNode -> List Int -> List String -> Option (List MountedNode, Move)
+let rec move_at nodes path keys =
+  match path with
+  | [] -> None
+  | [index, ...rest] ->
+    match List.get index nodes with
+    | Some (MElement el) ->
+      let replace = fun children -> List.set index (MElement { ...el; children }) nodes
+      if List.is_empty rest then
+        Option.map
+          (fun (children, ids) -> (replace children, (el.id, ids)))
+          (ordered_children el.children keys)
+      else
+        Option.map
+          (fun (children, moved) -> (replace children, moved))
+          (move_at el.children rest keys)
+    | _ -> None
+
 rec {
   patch_children :
     forall msg.
     List MountedNode -> List (Node msg) -> PatchState msg -> (List MountedNode, PatchState msg)
   let patch_children old_list next_list state =
-    let children = siblings next_list
-    let (aligned, stale) =
-      if List.map_indexed mounted_slot old_list == List.map_indexed node_slot children then
-        (old_list, [])
-      else
-        align_children old_list children
+    match (old_list, next_list) with
+    | ([], []) -> ([], state)
+    | ([MText _ prev], [Text value]) when prev == value -> (old_list, state)
+    | _ -> patch_siblings old_list (siblings next_list) state
+
+  patch_siblings :
+    forall msg.
+    List MountedNode -> List (Node msg) -> PatchState msg -> (List MountedNode, PatchState msg)
+  let patch_siblings old_list children state =
+    let (aligned, stale) = align_children old_list children
     let cleared = List.fold_left (unmount_node _2 _1) state stale
     let (patch, mounted) =
       List.map_accum
@@ -420,7 +488,7 @@ rec {
     | (MElement el, Element spec) ->
       if el.tag == spec.tag && el.key == spec.key then
         let state1 = patch_attrs el.id el.attrs spec.attrs state
-        let (b_ids, state2) = patch_events el.id el.binding_ids spec.events state1
+        let (events, state2) = patch_events el.id el.events spec.events state1
         let (children, state3) = patch_children el.children spec.children state2
         let mounted =
           MElement {
@@ -428,7 +496,7 @@ rec {
             tag = spec.tag
             key = spec.key
             attrs = spec.attrs
-            binding_ids = b_ids
+            events
             children
           }
         (mounted, state3)
@@ -474,6 +542,8 @@ let prepare ready runtime initial =
   }
   let (tree, patch) = mount_node (Fragment [runtime.view initial]) initial_patch
   let state = {
+    projection = None
+    moved = None
     runtime
     model = initial
     tree
@@ -515,6 +585,34 @@ let program_runtime program =
 mount : Program model msg (Node msg) cmd ->{Alloc} MountedRoot model msg cmd
 let mount program = mount_runtime (program_runtime program) program.init
 
+/// Opt in only when the two models produce identical content and handler
+/// behavior except for one keyed sibling permutation. Return None otherwise.
+/// Invalid paths, missing children and duplicate keys fall back to a full patch.
+track_order : MountedRoot model msg cmd -> (model -> model -> Option ChildOrder) ->{State} Unit
+let track_order root project =
+  match root with
+  | MountedRoot cell ->
+    Ref.modify cell (fun st ->
+      if st.closed then ((), st) else ((), { ...st; projection = Some project })
+    )
+
+/// A delta is valid only against the immediately preceding committed tree.
+order_since : MountedRoot model msg cmd -> Int ->{State} Option (NodeId, List NodeId)
+let order_since root previous =
+  match root with
+  | MountedRoot cell ->
+    let st = Ref.get cell
+    if st.closed || not st.ready || st.commits != previous + 1 then None else st.moved
+
+project_order : RootState model msg cmd -> model -> Option (List MountedNode, Move)
+let project_order st model =
+  match (st.projection, st.tree) with
+  | (Some project, MFragment nodes) ->
+    match project st.model model with
+    | Some order -> move_at nodes order.path order.keys
+    | None -> None
+  | _ -> None
+
 refresh : Int -> RootState model msg cmd -> RootState model msg cmd
 let refresh seq st =
   match st.driver with
@@ -543,8 +641,12 @@ let reduce st (source, msg) =
   | [] -> st
   | [first, ...rest] ->
     let deliveries = List.append [{ ...first; source }] rest
-    let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
-    let updated = { ...st; model; tree; patch }
+    let updated =
+      match project_order st model with
+      | Some (nodes, move) -> { ...st; model; tree = MFragment nodes; moved = Some move }
+      | None ->
+        let (tree, patch) = patch_node st.tree (Fragment [st.runtime.view model]) st.patch
+        { ...st; model; tree; patch; moved = None }
     List.fold_left record_delivery (refresh (Log.length st.log) updated) deliveries
 
 batch : RootState model msg cmd -> List (MsgSource, msg) -> RootState model msg cmd
@@ -553,7 +655,8 @@ let batch st messages =
   if Log.length next.log == Log.length st.log then
     st
   else
-    { ...next; patch = commit next.patch; commits = st.commits + 1 }
+    let moved = if List.length messages == 1 then next.moved else None
+    { ...next; moved; patch = commit next.patch; commits = st.commits + 1 }
 
 apply_message : RootState model msg cmd -> MsgSource -> msg -> RootState model msg cmd
 let apply_message st source msg = batch st [(source, msg)]
@@ -591,6 +694,8 @@ let close_state st =
       {
         ...st
         tree = MEmpty
+        projection = None
+        moved = None
         activity = Fx.shutdown (Log.length st.log) st.activity
         queue = []
         model = st.runtime.release st.model
@@ -843,13 +948,9 @@ type alias ViewElement = {
 type ViewNode = ViewText NodeId String | ViewBox ViewElement (List ViewNode)
   deriving Eq, Show
 
-element_events : NodeId -> List (ActiveBinding msg) -> List (EventKind, BindingId)
-let element_events id bindings =
-  List.map (fun entry -> (entry.binding.event, entry.id)) (List.filter (_.node_id == id) bindings)
-
-view_nodes : forall msg. List (ActiveBinding msg) -> MountedNode -> List ViewNode
-let rec view_nodes bindings node =
-  let children = List.flat_map (view_nodes bindings)
+view_nodes : MountedNode -> List ViewNode
+let rec view_nodes node =
+  let children = List.flat_map view_nodes
   match node with
   | MEmpty -> []
   | MText id value -> [ViewText id value]
@@ -860,7 +961,7 @@ let rec view_nodes bindings node =
       id = el.id
       tag = el.tag
       attrs = el.attrs
-      events = element_events el.id bindings
+      events = el.events
     }
     [ViewBox box (children el.children)]
 
@@ -871,7 +972,7 @@ let snapshot root =
   match root with
   | MountedRoot cell ->
     let st = Ref.get cell
-    if st.closed || not st.ready then [] else view_nodes st.patch.bindings st.tree
+    if st.closed || not st.ready then [] else view_nodes st.tree
 
 /// Observable data for queries, in document order, with no handler closures.
 type alias ElementInfo = {
@@ -883,10 +984,9 @@ type alias ElementInfo = {
   events : List (EventKind, BindingId)
 }
 
-collect_elements :
-  forall msg. List (ActiveBinding msg) -> List NodeId -> MountedNode -> List ElementInfo
-let rec collect_elements bindings ancestors node =
-  let children = fun parents -> List.flat_map (collect_elements bindings parents)
+collect_elements : List NodeId -> MountedNode -> List ElementInfo
+let rec collect_elements ancestors node =
+  let children = fun parents -> List.flat_map (collect_elements parents)
   match node with
   | MEmpty -> []
   | MText _ _ -> []
@@ -899,7 +999,7 @@ let rec collect_elements bindings ancestors node =
       tag = el.tag
       attrs = el.attrs
       texts = collect_texts node
-      events = element_events el.id bindings
+      events = el.events
     }
     List.append [info] (children (List.append [el.id] ancestors) el.children)
 
@@ -909,7 +1009,7 @@ let elements root =
   match root with
   | MountedRoot cell ->
     let st = Ref.get cell
-    collect_elements st.patch.bindings [] st.tree
+    collect_elements [] st.tree
 
 /// Active node identity survives keyed moves and expires on removal.
 focused : MountedRoot model msg cmd ->{State} Option NodeId
@@ -926,7 +1026,7 @@ let set_focus root target =
       let present =
         match target with
         | None -> true
-        | Some id -> List.any (_.id == id) (collect_elements st.patch.bindings [] st.tree)
+        | Some id -> List.any (_.id == id) (collect_elements [] st.tree)
       if st.closed || not st.ready || not present then
         (false, st)
       else
@@ -1038,3 +1138,17 @@ let try_mount program attach =
             (true, { ...st; ready = true; commits = 1; patch = commit st.patch })
         )
       if live then Ok root else Err "attachment closed"
+
+/// Stage the initial batch for a fallible renderer. The callback receives
+/// no root or handler closures. IDs become dispatchable only on success.
+try_attach :
+  Program model msg (Node msg) cmd ->
+  (List ViewNode ->{State} Result String Unit) ->{Alloc, State}
+  Result String (MountedRoot model msg cmd)
+let try_attach program attach =
+  try_mount program (fun root ->
+    match root with
+    | MountedRoot cell ->
+      let st = Ref.get cell
+      attach (view_nodes st.tree)
+  )
