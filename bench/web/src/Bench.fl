@@ -5,10 +5,8 @@ import Ui.Node as N
 import Ui.Web as Web
 
 type alias Row = { id : String; index : Int; label : String; selected : Bool }
-  deriving Schema
 
 type alias Model = { rows : List Row }
-  deriving Schema
 
 type Msg = Create | Update | Swap | Clear | Toggle Int
 
@@ -58,5 +56,5 @@ let view model =
     N.stack (List.map row model.rows),
   ]
 
-app : Web.Application Model Msg String
-let app = Web.application Model.schema { name = "Rows"; init = { rows = [] }; view; update }
+app : Web.Client Model Msg String
+let app = Web.client { name = "Rows"; init = { rows = [] }; view; update }

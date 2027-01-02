@@ -40,7 +40,10 @@ function emitters(module, source, { types, lang }, values) {
   const bindings = new Set([...source.matchAll(/^(?:export )?const ([\w$]+) = /gm)].map(m => m[1]));
   const directory = posix.dirname(module.name.replaceAll('.', '/'));
   const imports = [...source.matchAll(/^import \* as ([\w$]+) from "(\.[^"]+)";$/gm)];
-  const node = imports.find(([, , path]) => posix.join(directory, path) === 'Ui/Node.js')?.[1];
+  const imported = file => imports.find(([, , path]) => posix.join(directory, path) === file)?.[1];
+  const ui = imported('Ui.js');
+  const node = imported('Ui/Node.js');
+  const layoutModule = imported('Ui/Layout.js');
   const standardMap = lang.find(item => item.lang === 'list_map' && item.package === 'std');
   let nextArg = 0;
 
@@ -48,7 +51,9 @@ function emitters(module, source, { types, lang }, values) {
     const { name } = ref;
     requireShape(identifier.test(name), 'mangled symbol');
     const apply = fn => fn + args.map(value => '(' + value + ')').join('');
+    if (ref.module === 'Ui' && name === 'decorate' && ui) return apply(ui + '.decorate');
     if (ref.module === 'Ui.Node' && node) return apply(node + '.' + name);
+    if (ref.module === 'Ui.Layout' && layoutModule) return apply(layoutModule + '.' + name);
     requireShape(ref.module === module.name, 'external reference ' + ref.module);
     if (bindings.has(name)) return apply(name);
     const direct = name + '$' + args.length;
@@ -68,6 +73,13 @@ function emitters(module, source, { types, lang }, values) {
     if (Number.isInteger(k.Lit?.Int)) return quote(k.Lit.Int);
     if (typeof k.Lit?.Bool === 'boolean') return quote(k.Lit.Bool);
     if (k.List) return '[' + k.List.map(emit).join(', ') + ']';
+    // Read both fields of an attribute so a changed accessible name
+    // invalidates its control independently from neighbouring lists.
+    if (k.Record?.length === 2) {
+      const { name, value } = Object.fromEntries(k.Record);
+      requireShape(name && value, 'unsupported record');
+      return '({ name: ' + emit(name) + ', value: ' + emit(value) + ' })';
+    }
     const type = types[expr.ty]?.Named;
     if (k.Binary?.[0] === 'Concat' && type?.module === 'Prelude' && type.name === 'String') {
       return '(' + emit(k.Binary[1]) + ' + ' + emit(k.Binary[2]) + ')';
@@ -157,20 +169,27 @@ function emitters(module, source, { types, lang }, values) {
     }
   }
 
-  // A class on a list container must not hide its List.map dependency.
-  // Build the shell through Ui.Node so projection still validates it.
+  // A static layout uses the same constructors as the full view. Never freeze
+  // a model-dependent hint into a shell that is built only once.
   function container({ name, ref, args }) {
     if (['Ui.Node.stack', 'Ui.Node.row'].includes(name) && args.length === 1) return reference(ref);
+    if (['Ui.Layout.row', 'Ui.Layout.stack'].includes(name) && args.length === 2) {
+      const hints = expression(args[0], new Map(), new Set());
+      return reference(ref, [hints]);
+    }
     if (name !== 'Ui.Node.element' || args.length !== 4) return;
     const tag = args[0].kind.Con;
     if (tag?.module !== 'Ui.Node' || !['Stack', 'Row'].includes(tag.name)) return;
     const attrs = args[1].kind.List;
-    if (args[2].kind.List?.length !== 0 || attrs?.length !== 1) return;
-    const fields = Object.fromEntries(attrs[0].kind.Record ?? []);
-    const value = fields.value?.kind.Lit?.String;
-    if (fields.name?.kind.Lit?.String !== 'class') return;
-    requireShape(typeof value === 'string', 'dynamic class');
-    return reference(ref, [reference(tag), quote([{ name: 'class', value }]), '[]']);
+    if (args[2].kind.List?.length !== 0 || !attrs) return;
+    const literals = attrs.map(attr => {
+      const fields = Object.fromEntries(attr.kind.Record ?? []);
+      const name = fields.name?.kind.Lit?.String;
+      const value = fields.value?.kind.Lit?.String;
+      requireShape(typeof name === 'string' && typeof value === 'string', 'dynamic attribute');
+      return { name, value };
+    });
+    return reference(ref, [reference(tag), quote(literals), '[]']);
   }
 
   function layout(expr, env) {
@@ -227,9 +246,17 @@ export function infer(module, source, program) {
     if (!identifier.test(app) || !source.includes('export const ' + app + ' = ')) continue;
     try {
       const init = call(body);
-      if (init.name !== 'Ui.Web.application') continue;
+      if (init.name !== 'Ui.Web.application' && init.name !== 'Ui.Web.client') continue;
       requireShape(!/^(?:export )?const globalThis = /m.test(source), 'shadowed globalThis');
-      const fields = init.args[1]?.kind.Record;
+      const argument = init.args[init.name === 'Ui.Web.client' ? 0 : 1];
+      requireShape(argument, 'missing program');
+      const local = argument.kind.Global;
+      const definition = local?.module === module.name ? values.get(local.name) : argument;
+      requireShape(definition, 'indirect program');
+      // The sandbox adapter wraps update but passes view through unchanged.
+      // Only unwrap the resolved library function, never a user helper by name.
+      const adapter = call(definition);
+      const fields = (adapter.name === 'Ui.sandbox' ? adapter.args[0] : definition)?.kind.Record;
       const view = fields?.find(([key]) => key === 'view')?.[1];
       const global = view?.kind.Global;
       const fn = global?.module === module.name ? values.get(global.name) : view;
