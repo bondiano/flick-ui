@@ -15,6 +15,7 @@ module Ui.Command exposing (
   active,
   waiting,
   history,
+  since,
   take_events,
   starts,
 )
@@ -39,13 +40,15 @@ type alias Pool cmd = {
   running : List (Run cmd)
   pending : List (Request cmd)
   events : List (Event cmd)
+  event_count : Int
   closed : Bool
 }
 
 type StateOf cmd = Scheduler (Pool cmd)
 
 empty : StateOf cmd
-let empty = Scheduler { next = 0; running = []; pending = []; events = []; closed = false }
+let empty =
+  Scheduler { next = 0; running = []; pending = []; events = []; event_count = 0; closed = false }
 
 active : StateOf cmd -> List (Run cmd)
 let active = fun
@@ -59,11 +62,20 @@ history : StateOf cmd -> List (Event cmd)
 let history = fun
   | Scheduler pool -> List.reverse pool.events
 
+/// Delta for an uninterrupted sequence of transitions. After take_events
+/// start a fresh comparison from the drained state.
+since : StateOf cmd -> StateOf cmd -> List (Event cmd)
+let since (Scheduler before) (Scheduler after) =
+  List.reverse (List.take (after.event_count - before.event_count) after.events)
+
 /// Drain a host's private scheduler after a transition. The returned state
 /// keeps its running work, queue and next ID without retaining past payloads.
 take_events : StateOf cmd -> (List (Event cmd), StateOf cmd)
 let take_events = fun
-  | Scheduler pool -> (List.reverse pool.events, Scheduler { ...pool; events = [] })
+  | Scheduler pool -> (
+    List.reverse pool.events,
+    Scheduler { ...pool; events = []; event_count = 0 },
+  )
 
 starts : List (Event cmd) -> List (Run cmd)
 let starts events =
@@ -80,7 +92,11 @@ same : Request cmd -> Request cmd -> Bool
 let same a b = a.owner == b.owner && a.name == b.name
 
 record : Event cmd -> Pool cmd -> Pool cmd
-let record event pool = { ...pool; events = List.append [event] pool.events }
+let record event pool = {
+  ...pool
+  events = List.append [event] pool.events
+  event_count = pool.event_count + 1
+}
 
 start : Request cmd -> Pool cmd -> Pool cmd
 let start request pool =

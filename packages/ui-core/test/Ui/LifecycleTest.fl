@@ -1,0 +1,61 @@
+module Ui.LifecycleTest
+
+import Test exposing (expect, to)
+import Ui.Life as Life
+import Ui.Lifecycle as L exposing (Event(..), Signal(..))
+
+suite "local lifecycle" {
+  test "commit samples visibility once and a background reconnect waits for visibility" {
+    expect (L.step L.initial (Network true)) |> to.equal { state = L.initial; events = [] }
+    let first = L.step L.initial (Commit false false)
+    expect first.events |> to.equal [Mounted, Hidden]
+    expect (L.step first.state (Commit true true)) |> to.equal { state = first.state; events = [] }
+    let connected = L.step first.state (Network true)
+    expect connected.events |> to.equal [Online]
+    let shown = L.step connected.state (Visibility true)
+    expect shown.events |> to.equal [Visible, Resumed]
+    let offline = L.step shown.state (Network false)
+    expect offline.events |> to.equal [Offline]
+    let online = L.step offline.state (Network true)
+    expect online.events |> to.equal [Online, Resumed]
+    expect (L.step online.state (Network true)).events |> to.equal []
+    let closed = L.step online.state Close
+    expect closed.events |> to.equal [Closed]
+    expect (L.step closed.state Close).events |> to.equal []
+    expect (L.step closed.state (Commit true true)).state |> to.equal closed.state
+  }
+
+  test "both page and visibility must recover in either order" {
+    let first = L.step L.initial (Commit true true)
+    expect first.events |> to.equal [Mounted, Visible]
+    let away = L.step first.state (Page false)
+    expect away.events |> to.equal [Hidden]
+    let obscured = L.step away.state (Visibility false)
+    expect obscured.events |> to.equal []
+    let attached = L.step obscured.state (Page true)
+    expect attached.events |> to.equal []
+    expect (L.step attached.state (Visibility true)).events |> to.equal [Visible, Resumed]
+    let shown = L.step obscured.state (Visibility true)
+    expect shown.events |> to.equal []
+    expect (L.step shown.state (Page true)).events |> to.equal [Visible, Resumed]
+  }
+
+  test "local edges preserve declaration order and cannot be raised by a server notification" {
+    let feed = Life.source "visible"
+    let declarations = [
+      Life.resumed "resume",
+      Life.hidden "pause",
+      Life.visible "show",
+      Life.mounted "mount",
+      Life.online "online",
+      Life.offline "offline",
+      Life.visible "paint",
+      Life.on feed "refresh",
+    ]
+    expect (Life.initial declarations) |> to.equal ["mount"]
+    expect (Life.message feed declarations) |> to.equal (Some "refresh")
+    let edges = [Mounted, Hidden, Offline, Online, Visible, Resumed, Closed]
+    expect (Life.events edges declarations)
+    |> to.equal ["mount", "pause", "offline", "online", "show", "paint", "resume"]
+  }
+}
